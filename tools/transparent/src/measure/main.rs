@@ -25,21 +25,21 @@ use zakura_pir_publisher::transparent as transparent_shard;
 mod workload;
 
 /// One block's indexed events, as the journal holds them.
-type JournalBlock = (u64, Vec<(ScriptBytes, TransparentEvent)>);
+type JournalBlock = (u64, Vec<(transparent_filter::LookupKey, TransparentEvent)>);
 
 use clap::Parser;
 use pir_query_server::transparent::history::service::{router, ServiceConfig, ServiceState};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use transparent_events::TransparentEvent;
-use transparent_filter::{ScriptBytes, ShardMap};
+use transparent_filter::{LookupKey, ShardMap};
 use transparent_shard::manifest::ShardManifest;
 use transparent_shared::history::shardset::{ShardSet, DEFAULT_RETAIN_REVISIONS};
 use transparent_shared::journal::events::EventStore;
 use workload::{ScriptCensus, Workload};
 use zakura_pir_client::transparent::engine::client::Table;
 use zakura_pir_client::transparent::engine::ledger::Ledger;
-use zakura_pir_client::transparent::engine::sync::{sync, GeometryParams, ServiceGeometry};
+use zakura_pir_client::transparent::engine::sync::{sync_keys, GeometryParams, ServiceGeometry};
 use zakura_pir_client::transparent::engine::transport::{
     refusal, BoxError, FilterSource, ShardTransport,
 };
@@ -223,8 +223,8 @@ fn scan_journal(
             .events_at(height)?
             .ok_or_else(|| format!("height {height} is missing"))?;
         if height >= from_height {
-            for (script, _) in &events {
-                census.observe(script.as_slice());
+            for (key, _) in &events {
+                census.observe(key);
             }
         }
         blocks.push((height, events));
@@ -235,19 +235,20 @@ fn scan_journal(
 /// The independent result: the journal replayed directly, with no retrieval.
 fn traverse(
     blocks: &[JournalBlock],
-    wallet: &[ScriptBytes],
+    wallet: &[LookupKey],
     from_height: u64,
 ) -> Result<Ledger, BoxError> {
-    let wanted: std::collections::BTreeSet<&[u8]> =
-        wallet.iter().map(|script| script.as_slice()).collect();
+    let wanted: std::collections::BTreeSet<_> = wallet.iter().collect();
     let mut events: Vec<(Vec<u8>, TransparentEvent)> = Vec::new();
     for (height, block) in blocks {
         if *height < from_height {
             continue;
         }
-        for (script, event) in block {
-            if wanted.contains(script.as_slice()) {
-                events.push((script.as_slice().to_vec(), *event));
+        for (key, event) in block {
+            if let Some(table_key) = key.to_table_key() {
+                if wanted.contains(key) {
+                    events.push((table_key.into_owned(), *event));
+                }
             }
         }
     }
@@ -453,7 +454,7 @@ async fn main() -> Result<(), BoxError> {
                 client,
             };
             let mut filters = shard_filters;
-            sync(
+            sync_keys(
                 &map,
                 map_bytes,
                 &geometry,

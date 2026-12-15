@@ -73,7 +73,7 @@ impl Scanner {
             })
             .collect();
         Ok(Self {
-            scripts: scripts.iter().map(|s| s.script.clone()).collect(),
+            scripts: scripts.iter().map(|s| s.script.to_vec()).collect(),
             owned,
             next,
             through,
@@ -133,6 +133,7 @@ impl Scanner {
                                 input_index: u32::try_from(index)?,
                                 spent_txid: previous,
                                 spent_output_index: input.prevout_index,
+                                pq: false,
                             }),
                         });
                     }
@@ -153,6 +154,7 @@ impl Scanner {
                                 output_index,
                                 value: output.value,
                                 coinbase: tx.index == 0,
+                                pq: false,
                             }),
                         });
                     }

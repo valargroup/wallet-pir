@@ -2,7 +2,7 @@
 use zakura_pir_client::transparent::filter as transparent_filter;
 use zakura_pir_client::transparent::filter::ParentClientExt as _;
 use zakura_pir_protocol::transparent::events as transparent_events;
-use zakura_pir_publisher::transparent::filter::build_range_filter;
+use zakura_pir_publisher::transparent::filter::build_range_filter_keys_for;
 use zakura_pir_publisher::transparent::filter::ParentPublisherExt as _;
 
 use anyhow::{ensure, Context, Result};
@@ -95,7 +95,7 @@ fn write_json(path: impl AsRef<Path>, v: &impl Serialize) -> Result<()> {
 fn read_json<T: serde::de::DeserializeOwned>(path: impl AsRef<Path>) -> Result<T> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
-fn scripts(path: impl AsRef<Path>) -> Result<BTreeSet<Vec<u8>>> {
+fn scripts(path: impl AsRef<Path>) -> Result<BTreeSet<LookupKey>> {
     let raw = fs::read(path)?;
     let mut rest = raw.as_slice();
     let mut result = BTreeSet::new();
@@ -104,7 +104,7 @@ fn scripts(path: impl AsRef<Path>) -> Result<BTreeSet<Vec<u8>>> {
         let n = u32::from_le_bytes(rest[..4].try_into()?) as usize;
         rest = &rest[4..];
         ensure!(rest.len() >= n, "truncated script");
-        result.insert(rest[..n].to_vec());
+        result.insert(LookupKey::from_table_key(&rest[..n]).context("invalid child table key")?);
         rest = &rest[n..];
     }
     Ok(result)
@@ -152,14 +152,17 @@ fn extract(data_dir: &Path, publication: &Path, sample_path: &Path, out: &Path) 
         );
         let mut set = BTreeSet::new();
         for h in c.start_height..=c.end_height {
-            for (s, e) in journal.events_at(h)?.context("missing journal block")? {
+            for (k, e) in journal.events_at(h)?.context("missing journal block")? {
                 ensure!(u64::from(e.height()) == h, "event height mismatch");
-                if s.is_filter_element() {
-                    set.insert(s.as_slice().to_vec());
+                if k.is_filter_element() {
+                    set.insert(k);
                 }
             }
         }
-        let owned: Vec<_> = set.iter().cloned().map(ScriptBytes::new).collect();
+        let profile =
+            zakura_pir_protocol::transparent::filter::profile::range_profile(&map.profile)
+                .context("unsupported range filter profile")?;
+        let owned: Vec<_> = set.iter().cloned().collect();
         let key = ShardKey::derive(
             &map.profile,
             genesis,
@@ -168,7 +171,7 @@ fn extract(data_dir: &Path, publication: &Path, sample_path: &Path, out: &Path) 
             c.end_height,
             BlockHash::from_display_hex(&c.terminal_block_hash)?,
         );
-        let bytes = build_range_filter(key, &owned)?.0;
+        let bytes = build_range_filter_keys_for(profile, key, &owned)?.0;
         ensure!(
             filter_hash(&bytes).to_display_hex() == c.filter_hash,
             "reconstructed filter mismatch at {}",
@@ -181,9 +184,10 @@ fn extract(data_dir: &Path, publication: &Path, sample_path: &Path, out: &Path) 
             &bytes,
         )?;
         let mut f = fs::File::create(out.join("scripts").join(format!("{}.bin", c.shard_id)))?;
-        for s in &set {
-            f.write_all(&(s.len() as u32).to_le_bytes())?;
-            f.write_all(s)?;
+        for k in &set {
+            let raw = k.to_table_key().expect("checked filter element");
+            f.write_all(&(raw.len() as u32).to_le_bytes())?;
+            f.write_all(&raw)?;
         }
         sizes.push((c.manifest_digest.clone(), bytes.len() as u64));
         eprintln!(
@@ -316,13 +320,13 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
     splits.extend(stress.iter().map(|_| "stress".to_string()));
     sample.clients.extend(stress);
 
-    let wallet_scripts: Vec<Vec<Vec<u8>>> = sample
+    let wallet_scripts: Vec<Vec<LookupKey>> = sample
         .clients
         .iter()
         .map(|w| {
             w.scripts
                 .iter()
-                .map(|s| hex::decode(s).map_err(anyhow::Error::from))
+                .map(|s| transparent_tools::sample_key(s))
                 .collect::<Result<_>>()
         })
         .collect::<Result<_>>()?;
@@ -375,6 +379,13 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
             .filter(|c| c.geometry == tier && c.sealed)
             .cloned()
             .collect();
+        let child_keys = children
+            .iter()
+            .map(|c| {
+                let keys = scripts(dataset.join("scripts").join(format!("{}.bin", c.shard_id)))?;
+                Ok((c.shard_id, keys))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         for k in ks {
             let mut manifests: Vec<_> = [100, 1000, 10000]
                 .iter()
@@ -391,9 +402,9 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
                 let mut union = BTreeSet::new();
                 let mut entries = 0;
                 for c in group {
-                    let set = scripts(dataset.join("scripts").join(format!("{}.bin", c.shard_id)))?;
+                    let set = &child_keys[&c.shard_id];
                     entries += set.len();
-                    union.extend(set);
+                    union.extend(set.iter().cloned());
                 }
                 // Absence verified against the exact union. Fixed seed, no workload tuning.
                 let absent: Vec<Vec<u8>> = (0..)
@@ -404,7 +415,7 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
                         s.extend([0x88, 0xac]);
                         s
                     })
-                    .filter(|s| !union.contains(s))
+                    .filter(|s| !union.contains(&LookupKey::legacy(s.clone())))
                     .take(absent_count)
                     .collect();
                 for (j, m) in [100, 1000, 10000].into_iter().enumerate() {
@@ -422,8 +433,8 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
                     let bytes = p.build(&union)?;
                     let validated = p.validate(&bytes)?;
                     // Full set check with sorted mapped values, including legitimate collisions.
-                    let owned: Vec<_> = union.iter().cloned().map(ScriptBytes::new).collect();
-                    let mapped = matching::map_wallet_scripts_keyed(&validated, p.keys()?, &owned);
+                    let owned: Vec<_> = union.iter().cloned().collect();
+                    let mapped = matching::map_wallet_keys_keyed(&validated, p.keys()?, &owned);
                     ensure!(
                         mapped
                             .iter()
@@ -584,12 +595,15 @@ fn export_seeds(data_dir: &Path, map_path: &Path, sample_path: &Path, out: &Path
         }
     }
     for height in map.start_height..=through {
-        for (s, e) in journal.events_at(height)?.context("missing seed block")? {
+        for (k, e) in journal.events_at(height)?.context("missing seed block")? {
             ensure!(
                 u64::from(e.height()) == height,
                 "seed event height mismatch"
             );
-            if let Some(events) = wanted.get_mut(s.as_slice()) {
+            let Some(table_key) = k.to_table_key() else {
+                continue;
+            };
+            if let Some(events) = wanted.get_mut(table_key.as_ref()) {
                 events.push(e);
             }
         }
@@ -661,6 +675,7 @@ mod seed_tests {
             output_index: 0,
             value: 7,
             coinbase: false,
+            pq: false,
         });
         let spend = TransparentEvent::Spend(SpendEvent {
             metadata: None,
@@ -670,27 +685,20 @@ mod seed_tests {
             input_index: 0,
             spent_txid: Txid([3; 32]),
             spent_output_index: 0,
+            pq: false,
         });
-        let mut events = Vec::new();
-        let mut blocks = Vec::new();
-        for (i, event) in [receive, spend].iter().enumerate() {
-            blocks.extend([i as u8 + 1; 32]);
-            blocks.extend((events.len() as u64).to_le_bytes());
-            blocks.extend(1u64.to_le_bytes());
-            events.extend(1u16.to_le_bytes());
-            events.extend(&script);
-            events.extend(event.to_bytes().unwrap());
+        let mut store = EventStore::open(&journal, &genesis, 0).unwrap();
+        for (i, event) in [receive, spend].into_iter().enumerate() {
+            store
+                .append_block(
+                    i as u64,
+                    BlockHash([i as u8 + 1; 32]),
+                    &[(LookupKey::legacy(script.clone()), event)],
+                )
+                .unwrap();
         }
-        fs::write(journal.join("events.bin"), &events).unwrap();
-        fs::write(journal.join("blocks.bin"), &blocks).unwrap();
-        let mut checkpoint = (events.len() as u64).to_le_bytes().to_vec();
-        checkpoint.extend((blocks.len() as u64).to_le_bytes());
-        fs::write(journal.join("checkpoint.bin"), checkpoint).unwrap();
-        write_json(
-            journal.join("meta.json"),
-            &json!({"version":2,"genesis_hash":genesis,"start_height":0}),
-        )
-        .unwrap();
+        store.commit().unwrap();
+        drop(store);
         let child = ShardMapEntry {
             shard_id: 0,
             geometry: "decoupled-2k-8k".into(),

@@ -5,8 +5,7 @@
 //! A sidecar holds each transaction's v2x source record: whole-transaction
 //! metadata, every output, and every input with the output it spends.
 //! Published v2 entries are derived from it when read, so changing what an
-//! entry holds is a republish rather than a new ingest. Earlier v1 sidecars
-//! are read only for the oversized history events they carry.
+//! entry holds is a republish rather than a new ingest.
 use zakura_pir_protocol::transparent::events as transparent_events;
 use zakura_pir_protocol::transparent::filter as transparent_filter;
 use zakura_pir_protocol::transparent::shard as transparent_shard;
@@ -17,67 +16,40 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
-use transparent_events::{decode_varint, encode_varint, TransparentEvent, Txid, MAX_EVENT_BYTES};
-use transparent_filter::{BlockHash, ScriptBytes};
+use transparent_events::{TransparentEvent, Txid};
+use transparent_filter::{BlockHash, LookupKey};
 use transparent_shard::txid::DisplayRecord;
 use transparent_shard::txid_v2x::TransparentDisplayRecordV2x;
-// Conservative envelope bound over a 2 MB canonical block, including txid and
-// length headers for every indexed transaction. Never allocate from disk length.
-const MAX_BLOCK_DISPLAY_BYTES: usize = 8_000_076;
-pub const JOURNAL_SCRIPT_LIMIT: usize = 10_000;
-type IndexedEvents = Vec<(ScriptBytes, TransparentEvent)>;
+type IndexedEvents = Vec<(LookupKey, TransparentEvent)>;
 
-/// One sidecar family: its directory, envelope magic and block size bound.
-/// v1 is read only for oversized history events; v2x is written and read.
-pub struct Envelope {
-    dir: &'static str,
-    magic: &'static [u8; 8],
-    max_bytes: usize,
+/// The bytes that `DisplayInput.script` stores for `key`: legacy keys carry
+/// their raw locking script; PQ keys carry the 35-byte `OP_RETURN`-prefixed
+/// canonical table key (`0x6a || format || scheme || commitment`), which cannot
+/// alias any spendable legacy script.
+fn display_input_script_matches(key: &LookupKey, script: &[u8]) -> bool {
+    match key {
+        LookupKey::Legacy(legacy) => script == legacy.as_slice(),
+        LookupKey::Pq(pq) => {
+            script.len() == 35 && script[0] == 0x6a && &script[1..] == pq.as_bytes()
+        }
+    }
 }
-pub const V1: Envelope = Envelope {
-    dir: "display-v1",
-    magic: b"TPIRTX01",
-    max_bytes: MAX_BLOCK_DISPLAY_BYTES,
-};
+
 /// The source sidecars `event-ingest --txid-display` writes. Prevout scripts
 /// are not bounded by the block size, so neither is this envelope; the bound
 /// stops the ingest loudly instead of truncating.
 pub const V2X_DIR: &str = "display-v2x";
-const V2X: Envelope = Envelope {
-    dir: V2X_DIR,
-    magic: b"TPIRTX2X",
-    max_bytes: 256 << 20,
-};
+const MAGIC: &[u8; 8] = b"TPIRTX2X";
+const MAX_BYTES: usize = 256 << 20;
 
 pub fn write(
     dir: &Path,
     hash: BlockHash,
     records: &[TransparentDisplayRecordV2x],
 ) -> Result<(), EventStoreError> {
-    write_with_events(dir, hash, records, &[])
-}
-/// Writes the block's source records, plus the events whose scripts the
-/// journal cannot store. Event bytes use the shared event codec unchanged;
-/// those scripts stay outside the private history profile but remain in the
-/// public filter and the source records.
-pub fn write_with_events(
-    dir: &Path,
-    hash: BlockHash,
-    records: &[TransparentDisplayRecordV2x],
-    oversized: &[(ScriptBytes, TransparentEvent)],
-) -> Result<(), EventStoreError> {
     let payloads = records.iter().map(|r| (r.record.txid, r.encode()));
-    write_envelope(&V2X, dir, hash, payloads, oversized)
-}
-pub fn write_envelope(
-    envelope: &Envelope,
-    dir: &Path,
-    hash: BlockHash,
-    payloads: impl ExactSizeIterator<Item = (Txid, Result<Vec<u8>, transparent_shard::txid::Error>)>,
-    oversized: &[(ScriptBytes, TransparentEvent)],
-) -> Result<(), EventStoreError> {
     let bound = || EventStoreError::Invariant("display block size bound".into());
-    let mut bytes = envelope.magic.to_vec();
+    let mut bytes = MAGIC.to_vec();
     bytes.extend(hash.internal_bytes());
     bytes.extend((payloads.len() as u32).to_le_bytes());
     let mut ids = std::collections::BTreeSet::new();
@@ -89,34 +61,24 @@ pub fn write_envelope(
         bytes.extend(txid.0);
         bytes.extend((payload.len() as u32).to_le_bytes());
         bytes.extend(payload);
-        if bytes.len() > envelope.max_bytes {
-            return Err(bound());
-        }
-    }
-    encode_varint(oversized.len() as u64, &mut bytes);
-    for (script, event) in oversized {
-        if !(JOURNAL_SCRIPT_LIMIT + 1..=2_000_000).contains(&script.as_slice().len()) {
-            return Err(EventStoreError::Invariant("sidecar script extent".into()));
-        }
-        event.validate_metadata()?;
-        encode_varint(script.as_slice().len() as u64, &mut bytes);
-        bytes.extend(script.as_slice());
-        let event = event.to_bytes()?;
-        encode_varint(event.len() as u64, &mut bytes);
-        bytes.extend(event);
-        if bytes.len() > envelope.max_bytes {
+        if bytes.len() > MAX_BYTES {
             return Err(bound());
         }
     }
     bytes.extend(Sha256::digest(&bytes));
-    if bytes.len() > envelope.max_bytes {
+    if bytes.len() > MAX_BYTES {
         return Err(bound());
     }
-    let dir = dir.join(envelope.dir);
-    std::fs::create_dir_all(&dir)?;
+    let sidecars = dir.join(V2X_DIR);
+    if !sidecars.try_exists()? {
+        std::fs::create_dir_all(&sidecars)?;
+        // Persist the directory entry once, before the first sidecar.
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    let dir = sidecars;
     let path = dir.join(format!("{}.bin", hash.to_display_hex()));
     if path.exists() {
-        if bounded_read(&path, envelope.max_bytes)? != bytes {
+        if bounded_read(&path, MAX_BYTES)? != bytes {
             return Err(EventStoreError::Invariant(
                 "display sidecar contradiction".into(),
             ));
@@ -129,7 +91,6 @@ pub fn write_envelope(
     file.sync_all()?;
     std::fs::rename(tmp, path)?;
     std::fs::File::open(&dir)?.sync_all()?;
-    std::fs::File::open(dir.parent().unwrap())?.sync_all()?;
     Ok(())
 }
 /// The block's published entries, derived from its source records.
@@ -148,54 +109,10 @@ pub fn read_sources(
     dir: &Path,
     hash: BlockHash,
 ) -> Result<Vec<TransparentDisplayRecordV2x>, EventStoreError> {
-    Ok(read_envelope(&V2X, dir, hash, TransparentDisplayRecordV2x::decode)?.0)
-}
-/// Restore metadata from already committed source sidecars when a version-2
-/// journal's fixed event records cannot encode it. No source record is inferred.
-pub fn restore_metadata(
-    dir: &Path,
-    hash: BlockHash,
-    events: &mut [(ScriptBytes, TransparentEvent)],
-) -> Result<(), EventStoreError> {
-    if !dir
-        .join(V2X_DIR)
-        .join(format!("{}.bin", hash.to_display_hex()))
-        .exists()
-    {
-        return Ok(());
-    }
-    let records = read_sources(dir, hash)?;
-    let metadata: std::collections::BTreeMap<_, _> = records
-        .iter()
-        .map(|r| (r.record.txid, r.record.metadata))
-        .collect();
-    for (_, event) in events {
-        let (id, target) = match event {
-            TransparentEvent::Receive(event) => (event.txid, &mut event.metadata),
-            TransparentEvent::Spend(event) => (event.spending_txid, &mut event.metadata),
-        };
-        if let Some(value) = metadata.get(&id) {
-            if target.is_some_and(|old| old != *value) {
-                return Err(EventStoreError::Invariant(
-                    "display/event metadata contradiction".into(),
-                ));
-            }
-            *target = Some(*value);
-        }
-    }
-    Ok(())
-}
-
-pub fn read_envelope<R>(
-    envelope: &Envelope,
-    dir: &Path,
-    hash: BlockHash,
-    decode: impl Fn(Txid, &[u8]) -> Result<R, transparent_shard::txid::Error>,
-) -> Result<(Vec<R>, IndexedEvents), EventStoreError> {
     let bytes = bounded_read(
-        &dir.join(envelope.dir)
+        &dir.join(V2X_DIR)
             .join(format!("{}.bin", hash.to_display_hex())),
-        envelope.max_bytes,
+        MAX_BYTES,
     )?;
     let fail = || EventStoreError::Invariant("invalid display sidecar".into());
     if bytes.len() < 76 {
@@ -205,10 +122,7 @@ pub fn read_envelope<R>(
     if Sha256::digest(bytes).as_slice() != digest {
         return Err(fail());
     }
-    if bytes.len() < 44
-        || bytes[..8] != envelope.magic[..]
-        || bytes[8..40] != hash.internal_bytes()[..]
-    {
+    if bytes.len() < 44 || bytes[..8] != MAGIC[..] || bytes[8..40] != hash.internal_bytes()[..] {
         return Err(fail());
     }
     let count = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
@@ -228,91 +142,84 @@ pub fn read_envelope<R>(
         if !ids.insert(txid.0) {
             return Err(fail());
         }
-        records.push(decode(txid, payload).map_err(|e| EventStoreError::Invariant(e.to_string()))?);
+        records.push(
+            TransparentDisplayRecordV2x::decode(txid, payload)
+                .map_err(|e| EventStoreError::Invariant(e.to_string()))?,
+        );
         at = end;
-    }
-    let (count, n) = decode_varint(
-        bytes.get(at..).ok_or_else(fail)?,
-        envelope.max_bytes as u64 / JOURNAL_SCRIPT_LIMIT as u64,
-    )?;
-    at += n;
-    let mut oversized = Vec::new();
-    for _ in 0..count {
-        let (length, n) = decode_varint(bytes.get(at..).ok_or_else(fail)?, 2_000_000)?;
-        at += n;
-        if length as usize <= JOURNAL_SCRIPT_LIMIT {
-            return Err(fail());
-        }
-        let script = bytes
-            .get(at..at + length as usize)
-            .ok_or_else(fail)?
-            .to_vec();
-        at += length as usize;
-        let (length, n) = decode_varint(bytes.get(at..).ok_or_else(fail)?, MAX_EVENT_BYTES as u64)?;
-        at += n;
-        let event =
-            TransparentEvent::from_bytes(bytes.get(at..at + length as usize).ok_or_else(fail)?)?;
-        at += length as usize;
-        oversized.push((ScriptBytes::new(script), event));
     }
     if at != bytes.len() {
         return Err(fail());
     }
-    Ok((records, oversized))
+    Ok(records)
 }
-/// Events whose scripts exceed the journal's ceiling, kept in the block's
-/// sidecar. A block without a sidecar has none, so a journal copy must carry
-/// every committed block's sidecar. Existing history journals keep them in v1
-/// sidecars, whose display records are skipped unread.
-pub fn oversized_events(dir: &Path, hash: BlockHash) -> Result<IndexedEvents, EventStoreError> {
-    let name = format!("{}.bin", hash.to_display_hex());
-    if dir.join(V2X.dir).join(&name).exists() {
-        return Ok(read_envelope(&V2X, dir, hash, |_, _| Ok(()))?.1);
-    }
-    if dir.join(V1.dir).join(&name).exists() {
-        return Ok(read_envelope(&V1, dir, hash, |_, _| Ok(()))?.1);
-    }
-    Ok(Vec::new())
-}
-/// Each source record's metadata and outputs against the receive events,
-/// plus: every spend event names the
-/// listed input at its index, with the same outpoint and script, and every
-/// listed input with an indexable script has exactly one spend event.
+
+/// Require exactly one event for each indexable output and input.
 pub fn validate_events(
     records: &[TransparentDisplayRecordV2x],
-    events: &[(ScriptBytes, TransparentEvent)],
+    events: &[(LookupKey, TransparentEvent)],
 ) -> Result<(), EventStoreError> {
-    validate_record_events(records.iter().map(|r| &r.record), events)?;
-    let contradiction = || EventStoreError::Invariant("display/spend contradiction".into());
+    let contradiction = || EventStoreError::Invariant("display/event contradiction".into());
     let by_id: std::collections::BTreeMap<_, _> =
         records.iter().map(|r| (r.record.txid.0, r)).collect();
+    if by_id.len() != records.len() {
+        return Err(contradiction());
+    }
     let mut spent = std::collections::BTreeSet::new();
-    for (script, event) in events {
-        let TransparentEvent::Spend(spend) = event else {
-            continue;
+    let mut received = std::collections::BTreeSet::new();
+    for (key, event) in events {
+        let record = by_id.get(&event.txid().0).ok_or_else(contradiction)?;
+        if key.is_pq() != event.is_pq() || event.metadata() != Some(record.record.metadata) {
+            return Err(contradiction());
+        }
+        let spend = match event {
+            TransparentEvent::Receive(receive) => {
+                let index = receive.output_index as usize;
+                let output = record.record.outputs.get(index).ok_or_else(contradiction)?;
+                if output.value != receive.value
+                    || receive.coinbase != record.record.coinbase
+                    || !key.is_filter_element()
+                    || *key != record.output_key(index).map_err(|_| contradiction())?
+                    || !received.insert((receive.txid.0, index))
+                {
+                    return Err(contradiction());
+                }
+                continue;
+            }
+            TransparentEvent::Spend(spend) => spend,
         };
-        let record = by_id
-            .get(&spend.spending_txid.0)
-            .ok_or_else(|| EventStoreError::Invariant("event missing display record".into()))?;
         let input = record
             .inputs
             .get(spend.input_index as usize)
             .ok_or_else(contradiction)?;
-        if input.prevout_txid != spend.spent_txid
+        if !key.is_filter_element()
+            || input.prevout_txid != spend.spent_txid
             || input.prevout_index != spend.spent_output_index
-            || input.script != script.as_slice()
+            || !display_input_script_matches(key, &input.script)
             || !spent.insert((spend.spending_txid.0, spend.input_index))
         {
             return Err(contradiction());
         }
     }
-    let indexable = records
-        .iter()
-        .flat_map(|r| &r.inputs)
-        .filter(|i| ScriptBytes::new(i.script.clone()).is_filter_element())
-        .count();
-    if indexable != spent.len() {
-        return Err(contradiction());
+    for record in records {
+        let id = record.record.txid.0;
+        for index in 0..record.record.outputs.len() {
+            if !received.contains(&(id, index))
+                && record
+                    .output_key(index)
+                    .map_err(|_| contradiction())?
+                    .is_filter_element()
+            {
+                return Err(contradiction());
+            }
+        }
+        for (index, input) in record.inputs.iter().enumerate() {
+            if !spent.contains(&(id, index as u32))
+                && LookupKey::from_table_key(&input.script).is_some()
+            {
+                return Err(contradiction());
+            }
+        }
     }
     Ok(())
 }
@@ -334,10 +241,13 @@ pub fn implied_events(
         let record = &source.record;
         let metadata = Some(record.metadata);
         for (output_index, output) in record.outputs.iter().enumerate() {
-            let script = ScriptBytes::new(output.script.clone());
-            if script.is_filter_element() {
+            let key = source
+                .output_key(output_index)
+                .map_err(|e| EventStoreError::Invariant(e.to_string()))?;
+            if key.is_filter_element() {
+                let pq = key.is_pq();
                 events.push((
-                    script,
+                    key,
                     TransparentEvent::Receive(ReceiveEvent {
                         metadata,
                         height,
@@ -346,15 +256,16 @@ pub fn implied_events(
                         output_index: output_index as u32,
                         value: output.value,
                         coinbase: record.coinbase,
+                        pq,
                     }),
                 ));
             }
         }
         for (input_index, input) in source.inputs.iter().enumerate() {
-            let script = ScriptBytes::new(input.script.clone());
-            if script.is_filter_element() {
+            if let Some(key) = LookupKey::from_table_key(&input.script) {
+                let pq = key.is_pq();
                 events.push((
-                    script,
+                    key,
                     TransparentEvent::Spend(SpendEvent {
                         metadata,
                         height,
@@ -363,43 +274,13 @@ pub fn implied_events(
                         input_index: input_index as u32,
                         spent_txid: input.prevout_txid,
                         spent_output_index: input.prevout_index,
+                        pq,
                     }),
                 ));
             }
         }
     }
     Ok(events)
-}
-fn validate_record_events<'a>(
-    records: impl Iterator<Item = &'a transparent_shard::txid_v1::TransparentDisplayRecord>,
-    events: &[(ScriptBytes, TransparentEvent)],
-) -> Result<(), EventStoreError> {
-    let by_id: std::collections::BTreeMap<_, _> = records.map(|r| (r.txid.0, r)).collect();
-    for (script, event) in events {
-        let record = by_id
-            .get(&event.txid().0)
-            .ok_or_else(|| EventStoreError::Invariant("event missing display record".into()))?;
-        if event.metadata() != Some(record.metadata) {
-            return Err(EventStoreError::Invariant(
-                "display/event metadata contradiction".into(),
-            ));
-        }
-        if let TransparentEvent::Receive(receive) = event {
-            let output = record
-                .outputs
-                .get(receive.output_index as usize)
-                .ok_or_else(|| EventStoreError::Invariant("display output missing".into()))?;
-            if output.value != receive.value
-                || output.script != script.as_slice()
-                || receive.coinbase != record.coinbase
-            {
-                return Err(EventStoreError::Invariant(
-                    "display/receive contradiction".into(),
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 fn bounded_read(path: &Path, max_bytes: usize) -> Result<Vec<u8>, EventStoreError> {
     let mut bytes = Vec::new();
@@ -427,6 +308,8 @@ mod tests {
     use transparent_shard::txid_v2x::DisplayInput;
     fn source(output_script: Vec<u8>) -> TransparentDisplayRecordV2x {
         TransparentDisplayRecordV2x {
+            nsm_burn: 0,
+            pq_output_formats: vec![],
             record: TransparentDisplayRecord {
                 txid: Txid([1; 32]),
                 coinbase: false,
@@ -452,7 +335,7 @@ mod tests {
         let metadata = Some(r.record.metadata);
         vec![
             (
-                ScriptBytes::new(r.record.outputs[0].script.clone()),
+                LookupKey::Legacy(ScriptBytes::new(r.record.outputs[0].script.clone())),
                 TransparentEvent::Receive(ReceiveEvent {
                     height: 1,
                     txid: r.record.txid,
@@ -461,10 +344,11 @@ mod tests {
                     value: 7,
                     coinbase: false,
                     metadata,
+                    pq: false,
                 }),
             ),
             (
-                ScriptBytes::new(vec![0x53]),
+                LookupKey::Legacy(ScriptBytes::new(vec![0x53])),
                 TransparentEvent::Spend(SpendEvent {
                     height: 1,
                     spending_txid: r.record.txid,
@@ -473,6 +357,7 @@ mod tests {
                     spent_txid: Txid([8; 32]),
                     spent_output_index: 4,
                     metadata,
+                    pq: false,
                 }),
             ),
         ]
@@ -527,25 +412,67 @@ mod tests {
     }
 
     #[test]
-    fn version_two_append_preserves_source_metadata_without_converting_event_bytes() {
+    fn pq_events_validate_against_display_payloads() {
+        let mut out_payload = vec![0x01];
+        out_payload.extend_from_slice(&[0xaa; 32]);
+        let mut in_payload = vec![0x6a, 0x00, 0x01];
+        in_payload.extend_from_slice(&[0xbb; 32]);
+        let mut r = source(out_payload);
+        r.inputs[0].script = in_payload;
+        r.pq_output_formats = vec![0];
+        let metadata = Some(r.record.metadata);
+        let pq_events = vec![
+            (
+                LookupKey::pq(0x00, 0x01, [0xaa; 32]),
+                TransparentEvent::Receive(ReceiveEvent {
+                    height: 1,
+                    txid: r.record.txid,
+                    transaction_index: 0,
+                    output_index: 0,
+                    value: 7,
+                    coinbase: false,
+                    metadata,
+                    pq: true,
+                }),
+            ),
+            (
+                LookupKey::pq(0x00, 0x01, [0xbb; 32]),
+                TransparentEvent::Spend(SpendEvent {
+                    height: 1,
+                    spending_txid: r.record.txid,
+                    transaction_index: 0,
+                    input_index: 0,
+                    spent_txid: Txid([8; 32]),
+                    spent_output_index: 4,
+                    metadata,
+                    pq: true,
+                }),
+            ),
+        ];
+        validate_events(std::slice::from_ref(&r), &pq_events).unwrap();
+        assert_eq!(
+            implied_events(1, std::slice::from_ref(&r)).unwrap(),
+            pq_events
+        );
+        let mut changed = r.clone();
+        changed.pq_output_formats[0] = 7;
+        assert!(validate_events(std::slice::from_ref(&changed), &pq_events).is_err());
+        assert_eq!(
+            implied_events(1, &[changed]).unwrap()[0].0,
+            LookupKey::pq(7, 1, [0xaa; 32])
+        );
+        // Dropping the PQ spend event must be rejected.
+        assert!(validate_events(std::slice::from_ref(&r), &pq_events[..1]).is_err());
         let temp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            temp.path().join("meta.json"),
-            br#"{"version":2,"genesis_hash":"aa","start_height":1}"#,
-        )
-        .unwrap();
-        let record = source(vec![0x51]);
-        let expected = events(&record);
-        let hash = BlockHash::from_internal_bytes([2; 32]);
+        let hash = BlockHash::from_internal_bytes([9; 32]);
         let mut store = EventStore::open(temp.path(), "aa", 1).unwrap();
         store
-            .append_block_with_display(1, hash, &expected, &[record])
+            .append_block_with_display(1, hash, &pq_events, &[r])
             .unwrap();
         store.commit().unwrap();
         drop(store);
         let store = EventStore::open_existing(temp.path()).unwrap();
-        assert_eq!(store.version(), 2);
-        assert_eq!(store.events_at(1).unwrap(), Some(expected));
+        assert_eq!(store.events_at(1).unwrap(), Some(pq_events));
         assert_eq!(store.display_at(1).unwrap().len(), 1);
     }
 
@@ -651,53 +578,24 @@ mod tests {
         .unwrap();
         assert!(store.display_at(1).is_err()); // Missing sidecars cannot manufacture coverage.
     }
-    /// History journals written before v2x keep oversized-script events in
-    /// `display-v1` sidecars; they must still reach `events_at`, and their
-    /// display records are never read.
     #[test]
-    fn oversized_events_are_read_from_v1_sidecars() {
-        let temp = tempfile::tempdir().unwrap();
-        let hash = BlockHash::from_internal_bytes([6; 32]);
-        let script = vec![0x51; 20_000];
-        let event = TransparentEvent::Receive(ReceiveEvent {
-            height: 1,
-            txid: Txid([1; 32]),
-            transaction_index: 0,
-            output_index: 0,
-            value: 7,
-            coinbase: false,
-            metadata: None,
-        });
-        // A v1 sidecar: one opaque record payload, then the oversized event.
-        let mut bytes = V1.magic.to_vec();
-        bytes.extend(hash.internal_bytes());
-        bytes.extend(1u32.to_le_bytes());
-        bytes.extend([1u8; 32]);
-        bytes.extend(5u32.to_le_bytes());
-        bytes.extend([9u8; 5]);
-        encode_varint(1, &mut bytes);
-        encode_varint(script.len() as u64, &mut bytes);
-        bytes.extend(&script);
-        let raw = event.to_bytes().unwrap();
-        encode_varint(raw.len() as u64, &mut bytes);
-        bytes.extend(raw);
-        bytes.extend(Sha256::digest(&bytes));
-        let dir = temp.path().join(V1.dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{}.bin", hash.to_display_hex()));
-        std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(
-            oversized_events(temp.path(), hash).unwrap(),
-            vec![(ScriptBytes::new(script), event)]
-        );
-        assert!(read(temp.path(), hash).is_err(), "no source sidecar");
-        // A corrupted v1 sidecar is refused, not treated as empty.
-        bytes[50] ^= 1;
-        std::fs::write(&path, &bytes).unwrap();
-        assert!(oversized_events(temp.path(), hash).is_err());
-        let other = BlockHash::from_internal_bytes([7; 32]);
-        assert!(oversized_events(temp.path(), other).unwrap().is_empty());
+    fn receives_require_one_event_per_indexable_output() {
+        let record = source(vec![0x51]);
+        let all = events(&record);
+        let records = std::slice::from_ref(&record);
+        assert!(validate_events(records, &all[1..]).is_err());
+        let mut duplicate = all.clone();
+        duplicate.push(all[0].clone());
+        assert!(validate_events(records, &duplicate).is_err());
+        for script in [vec![], vec![0x6a; 35]] {
+            let unindexed = source(script);
+            validate_events(std::slice::from_ref(&unindexed), &all[1..]).unwrap();
+            assert!(
+                validate_events(std::slice::from_ref(&unindexed), &events(&unindexed)).is_err()
+            );
+        }
     }
+
     #[test]
     fn large_raw_script_remains_in_display_and_filter_projection() {
         let temp = tempfile::tempdir().unwrap();
@@ -705,13 +603,12 @@ mod tests {
         let events = events(&r);
         let mut store =
             EventStore::open(temp.path(), transparent_filter::MAINNET_GENESIS_DISPLAY, 1).unwrap();
+        let hash = BlockHash::from_internal_bytes([2; 32]);
+        store.append_block(1, hash, &events).unwrap();
+        store.rollback_to(None).unwrap();
+        assert!(!temp.path().join(V2X_DIR).exists());
         store
-            .append_block_with_display(
-                1,
-                BlockHash::from_internal_bytes([2; 32]),
-                &events,
-                std::slice::from_ref(&r),
-            )
+            .append_block_with_display(1, hash, &events, std::slice::from_ref(&r))
             .unwrap();
         store.commit().unwrap();
         drop(store);
@@ -720,10 +617,6 @@ mod tests {
             store.display_at(1).unwrap(),
             vec![r.display_record().unwrap()]
         );
-        let mut read_back = store.events_at(1).unwrap().unwrap();
-        let mut expected = events.clone();
-        read_back.sort_by_key(|(s, _)| s.as_slice().len());
-        expected.sort_by_key(|(s, _)| s.as_slice().len());
-        assert_eq!(read_back, expected);
+        assert_eq!(store.events_at(1).unwrap().unwrap(), events);
     }
 }

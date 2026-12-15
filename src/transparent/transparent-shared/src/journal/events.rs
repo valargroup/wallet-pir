@@ -8,11 +8,14 @@
 //! On disk:
 //!
 //! - `meta.json`: chain identity, start height, format version.
-//! - `events.bin`: append-only. Each entry is
-//!   `script_len u16 | script bytes | event[EVENT_BYTES]`.
+//! - `events.bin`: append-only. Each v4 entry is
+//!   `key_kind u8 | key_len u32 | key_bytes | event_len u16 | event_bytes`.
+//!   `key_kind == 0` stores a raw legacy locking script (`!event.is_pq()`);
+//!   `key_kind == 1` stores a 34-byte PQ lookup key (`event.is_pq()`).
 //! - `blocks.bin`: one fixed 48-byte record per covered height, ascending from
 //!   `start_height`: `block_hash[32] | offset u64 | event_count u64`.
-//! - `checkpoint.bin`: 16 bytes, the committed lengths of the other two.
+//! - `checkpoint.bin`: three little-endian u64 values for the committed event
+//!   and block file lengths and the commit generation.
 //!
 //! The same reasoning as the filter store: a JSON manifest per block would be
 //! rewritten tens of thousands of times during a backfill from activation.
@@ -33,23 +36,22 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use transparent_events::{EventError, TransparentEvent, EVENT_BYTES, MAX_EVENT_BYTES};
-use transparent_filter::{BlockHash, ScriptBytes};
+use transparent_filter::{BlockHash, LookupKey, PqLookupKey, ScriptBytes, PQ_LOOKUP_KEY_BYTES};
 
 /// Bump when the on-disk layout changes.
 ///
-/// Version 2 uses fixed 87-byte events; version 3 prefixes variable events
-/// with their length. Existing journals retain their codec when appended.
-/// Unsupported versions and identity mismatches are refused without relocation.
-const STORE_VERSION: u16 = 3;
+/// Version 4 stores typed lookup keys (`key_kind u8 | key_len u32 | key_bytes`)
+/// alongside length-prefixed events carrying `FLAG_PQ`. Unsupported versions
+/// and identity mismatches are refused without relocation.
+pub const STORE_VERSION: u16 = 4;
+
+const KEY_KIND_LEGACY: u8 = 0;
+const KEY_KIND_PQ: u8 = 1;
 
 const BLOCK_RECORD_BYTES: usize = 32 + 8 + 8;
 
-/// Refuses a script longer than any real locking script, before allocating.
-///
-/// Standard transparent scripts are tens of bytes. The ceiling exists so a
-/// corrupt length field cannot make the reader allocate arbitrarily; it is not
-/// a consensus rule and must stay well above anything the chain can contain.
-const MAX_SCRIPT_BYTES: usize = 10_000;
+/// A legacy script cannot exceed the 2 MB block size limit.
+const MAX_SCRIPT_BYTES: usize = 2_000_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EventStoreError {
@@ -98,6 +100,10 @@ pub struct EventStore {
     /// Covered blocks, ascending from `meta.start_height`.
     blocks: Vec<BlockEntry>,
     events_len: u64,
+    events: File,
+    index: File,
+    event_count: u64,
+    generation: u64,
     // Held for the lifetime of a writable journal, including backfills.
     _writer_lock: Option<File>,
 }
@@ -106,11 +112,36 @@ fn read_u64(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(bytes.try_into().expect("8 bytes"))
 }
 
-fn truncate(path: &Path, len: u64) -> Result<(), EventStoreError> {
-    let file = OpenOptions::new().write(true).open(path)?;
-    file.set_len(len)?;
-    file.sync_all()?;
-    Ok(())
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Checkpoint {
+    events_len: u64,
+    blocks_len: u64,
+    generation: u64,
+}
+
+fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(dir.join(name))?;
+    File::open(dir)?.sync_all()
+}
+
+fn check_extent(entry: BlockEntry, end: u64) -> Result<u64, EventStoreError> {
+    let available = end
+        .checked_sub(entry.offset)
+        .ok_or_else(|| EventStoreError::Invariant("invalid committed block extent".into()))?;
+    if entry.event_count > available / (EVENT_BYTES as u64 + 7)
+        || available
+            > entry
+                .event_count
+                .saturating_mul((MAX_SCRIPT_BYTES + MAX_EVENT_BYTES + 7) as u64)
+    {
+        return Err(EventStoreError::Invariant(
+            "event count disagrees with journal extent".into(),
+        ));
+    }
+    Ok(available)
 }
 
 impl EventStore {
@@ -122,7 +153,6 @@ impl EventStore {
     }
     /// Opens or creates the store, discarding anything past the checkpoint.
     ///
-    /// Existing version-2 and version-3 stores retain their on-disk codec.
     /// An incompatible identity or unsupported version is refused untouched:
     /// restarting a publisher must never implicitly reset indexed history.
     pub fn open(
@@ -149,8 +179,8 @@ impl EventStore {
         let meta_path = dir.join("meta.json");
         if meta_path.exists() {
             let found: Meta = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
-            if !matches!(found.version, 2 | STORE_VERSION) {
-                return Err(EventStoreError::Invariant(format!("journal is version {}, this build reads versions 2 and {STORE_VERSION} and will not move it aside", found.version)));
+            if found.version != STORE_VERSION {
+                return Err(EventStoreError::Invariant(format!("journal is version {}, this build reads version {STORE_VERSION} and will not move it aside", found.version)));
             }
             if found.genesis_hash != wanted.genesis_hash
                 || found.start_height != wanted.start_height
@@ -170,79 +200,12 @@ impl EventStore {
             ));
         }
         if !meta_path.exists() {
-            std::fs::write(&meta_path, serde_json::to_vec_pretty(&wanted)?)?;
+            replace_file(&dir, "meta.json", &serde_json::to_vec_pretty(&wanted)?)?;
         }
-        for name in ["events.bin", "blocks.bin"] {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join(name))?;
-        }
-
-        // Everything past the checkpoint is the tail of an append that did not
-        // commit. Cutting it here is what makes a crash lose a block rather
-        // than expose half of one.
-        let checkpoint = dir.join("checkpoint.bin");
-        let (events_len, blocks_len) = if checkpoint.exists() {
-            let bytes = std::fs::read(&checkpoint)?;
-            if bytes.len() != 16 {
-                return Err(EventStoreError::Invariant(
-                    "checkpoint is not 16 bytes".into(),
-                ));
-            }
-            (read_u64(&bytes[0..8]), read_u64(&bytes[8..16]))
-        } else {
-            (0, 0)
-        };
-        // set_len must never extend a damaged journal with plausible zeroes.
-        for (name, length) in [("events.bin", events_len), ("blocks.bin", blocks_len)] {
-            if std::fs::metadata(dir.join(name))?.len() < length {
-                return Err(EventStoreError::Invariant(format!(
-                    "{name} is shorter than its checkpoint"
-                )));
-            }
-        }
-        truncate(&dir.join("events.bin"), events_len)?;
-        truncate(&dir.join("blocks.bin"), blocks_len)?;
-
-        let raw = std::fs::read(dir.join("blocks.bin"))?;
-        if raw.len() % BLOCK_RECORD_BYTES != 0 {
-            return Err(EventStoreError::Invariant(
-                "blocks.bin is not a whole number of records".into(),
-            ));
-        }
-        let mut blocks = Vec::with_capacity(raw.len() / BLOCK_RECORD_BYTES);
-        for record in raw.chunks_exact(BLOCK_RECORD_BYTES) {
-            blocks.push(BlockEntry {
-                block_hash: BlockHash::from_internal_bytes(
-                    record[..32].try_into().expect("32 bytes"),
-                ),
-                offset: read_u64(&record[32..40]),
-                event_count: read_u64(&record[40..48]),
-            });
-        }
-
-        Ok(Self {
-            dir,
-            meta: wanted,
-            blocks,
-            events_len,
-            _writer_lock: Some(lock),
-        })
+        Self::load(dir, wanted, Some(lock))
     }
 
-    /// Opens an existing store without altering anything on disk.
-    ///
-    /// [`EventStore::open`] sets an incompatible directory aside and begins a
-    /// fresh one, which is right for an ingest that can re-derive everything
-    /// and must not need an operator on the host. It is badly wrong for a
-    /// reader: a tool that guessed the start height would *move the journal*
-    /// rather than report that it guessed wrong. This reads the recorded
-    /// metadata and fails instead.
-    ///
-    /// It also does not truncate to the checkpoint, so it must not be used
-    /// while an ingest is appending — anything past the checkpoint is
-    /// uncommitted and is ignored here exactly as it would be after a restart.
+    /// Opens a read-only view of the committed prefix while ingest can continue.
     pub fn open_existing(dir: impl AsRef<Path>) -> Result<Self, EventStoreError> {
         let dir = dir.as_ref().to_path_buf();
         let meta_path = dir.join("meta.json");
@@ -253,55 +216,70 @@ impl EventStore {
             )));
         }
         let meta: Meta = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
-        if !matches!(meta.version, 2 | STORE_VERSION) {
+        if meta.version != STORE_VERSION {
             return Err(EventStoreError::Invariant(format!(
                 "journal is version {}, this build reads {STORE_VERSION}",
                 meta.version
             )));
         }
 
-        let checkpoint = dir.join("checkpoint.bin");
-        let (events_len, blocks_len) = if checkpoint.exists() {
-            let bytes = std::fs::read(&checkpoint)?;
-            if bytes.len() != 16 {
-                return Err(EventStoreError::Invariant(
-                    "checkpoint is not 16 bytes".into(),
-                ));
-            }
-            (read_u64(&bytes[0..8]), read_u64(&bytes[8..16]))
-        } else {
-            (0, 0)
+        Self::load(dir, meta, None)
+    }
+
+    fn load(dir: PathBuf, meta: Meta, lock: Option<File>) -> Result<Self, EventStoreError> {
+        let writable = lock.is_some();
+        let open = |name| {
+            OpenOptions::new()
+                .read(true)
+                .write(writable)
+                .create(writable)
+                .truncate(false)
+                .open(dir.join(name))
         };
-
-        let raw = std::fs::read(dir.join("blocks.bin"))?;
-        // Only the committed prefix is real; the rest is an append that never
-        // committed. Reading it would show blocks the journal does not claim.
-        let raw = raw.get(..blocks_len as usize).ok_or_else(|| {
-            EventStoreError::Invariant("blocks.bin is shorter than its checkpoint".into())
-        })?;
-        if raw.len() % BLOCK_RECORD_BYTES != 0 {
-            return Err(EventStoreError::Invariant(
-                "blocks.bin is not a whole number of records".into(),
-            ));
-        }
-        let mut blocks = Vec::with_capacity(raw.len() / BLOCK_RECORD_BYTES);
-        for record in raw.chunks_exact(BLOCK_RECORD_BYTES) {
-            blocks.push(BlockEntry {
-                block_hash: BlockHash::from_internal_bytes(
-                    record[..32].try_into().expect("32 bytes"),
-                ),
-                offset: read_u64(&record[32..40]),
-                event_count: read_u64(&record[40..48]),
-            });
-        }
-
-        Ok(Self {
+        let mut store = Self {
+            events: open("events.bin")?,
+            index: open("blocks.bin")?,
             dir,
             meta,
-            blocks,
-            events_len,
-            _writer_lock: None,
-        })
+            blocks: Vec::new(),
+            events_len: 0,
+            event_count: 0,
+            generation: 0,
+            _writer_lock: lock,
+        };
+        store.load_tail()?;
+        if writable {
+            store.truncate_tail()?;
+        }
+        Ok(store)
+    }
+
+    fn require_writer(&self) -> Result<(), EventStoreError> {
+        if self._writer_lock.is_none() {
+            return Err(EventStoreError::Invariant("read-only journal".into()));
+        }
+        Ok(())
+    }
+
+    fn truncate_tail(&self) -> Result<(), EventStoreError> {
+        for (file, len) in [
+            (&self.events, self.events_len),
+            (
+                &self.index,
+                self.blocks_covered() * BLOCK_RECORD_BYTES as u64,
+            ),
+        ] {
+            match file.metadata()?.len().cmp(&len) {
+                std::cmp::Ordering::Less => {
+                    return Err(EventStoreError::Invariant(
+                        "journal shorter than committed prefix".into(),
+                    ))
+                }
+                std::cmp::Ordering::Greater => file.set_len(len)?,
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn genesis_hash(&self) -> &str {
@@ -328,7 +306,7 @@ impl EventStore {
     }
 
     pub fn events_stored(&self) -> u64 {
-        self.blocks.iter().map(|block| block.event_count).sum()
+        self.event_count
     }
 
     pub fn block_at(&self, height: u64) -> Option<BlockEntry> {
@@ -351,83 +329,104 @@ impl EventStore {
         &mut self,
         height: u64,
         block_hash: BlockHash,
-        events: &[(ScriptBytes, TransparentEvent)],
+        events: &[(LookupKey, TransparentEvent)],
     ) -> Result<(), EventStoreError> {
-        if height != self.next_height() {
+        self.append(height, block_hash, events, None)
+    }
+
+    pub fn append_block_with_display(
+        &mut self,
+        height: u64,
+        block_hash: BlockHash,
+        events: &[(LookupKey, TransparentEvent)],
+        records: &[transparent_shard::txid_v2x::TransparentDisplayRecordV2x],
+    ) -> Result<(), EventStoreError> {
+        self.append(height, block_hash, events, Some(records))
+    }
+
+    fn append(
+        &mut self,
+        height: u64,
+        block_hash: BlockHash,
+        events: &[(LookupKey, TransparentEvent)],
+        records: Option<&[transparent_shard::txid_v2x::TransparentDisplayRecordV2x]>,
+    ) -> Result<(), EventStoreError> {
+        self.require_writer()?;
+        if height != self.next_height() || height == u64::MAX {
             return Err(EventStoreError::Invariant(format!(
                 "block at height {height} does not follow coverage through {:?}",
                 self.covered_through()
             )));
         }
+        transparent_events::check_transaction_consistency(events.iter().map(|(_, event)| event))?;
         let offset = self.events_len;
         let mut buffer = Vec::new();
-        transparent_events::check_transaction_consistency(events.iter().map(|(_, event)| event))?;
-        for (script, event) in events {
-            let length = u16::try_from(script.as_slice().len()).map_err(|_| {
-                EventStoreError::Invariant(format!(
-                    "script of {} bytes is too long to store",
-                    script.as_slice().len()
-                ))
-            })?;
-            buffer.extend_from_slice(&length.to_le_bytes());
-            buffer.extend_from_slice(script.as_slice());
-            event.validate_metadata()?;
-            if self.meta.version == 2 {
-                // Preserve the deployed fixed record codec. Metadata that this
-                // codec cannot represent remains explicitly unavailable on read.
-                buffer.extend_from_slice(&event.to_legacy_bytes());
-            } else {
-                let raw = event.to_bytes()?;
-                buffer.extend_from_slice(&(raw.len() as u16).to_le_bytes());
-                buffer.extend_from_slice(&raw);
+        for (key, event) in events {
+            if u64::from(event.height()) != height {
+                return Err(EventStoreError::Invariant(
+                    "event height differs from block extent".into(),
+                ));
             }
+            if key.is_pq() != event.is_pq() {
+                return Err(EventStoreError::Invariant(
+                    "lookup key kind disagrees with event PQ flag".into(),
+                ));
+            }
+            let (kind, raw_key) = match key {
+                LookupKey::Legacy(script) => (KEY_KIND_LEGACY, script.as_slice()),
+                LookupKey::Pq(pq) => (KEY_KIND_PQ, pq.as_bytes().as_slice()),
+            };
+            if raw_key.len() > MAX_SCRIPT_BYTES {
+                return Err(EventStoreError::Invariant(format!(
+                    "lookup key of {} bytes exceeds inline journal limit {}",
+                    raw_key.len(),
+                    MAX_SCRIPT_BYTES
+                )));
+            }
+            let length = raw_key.len() as u32;
+            buffer.push(kind);
+            buffer.extend_from_slice(&length.to_le_bytes());
+            buffer.extend_from_slice(raw_key);
+            event.validate_metadata()?;
+            let raw = event.to_bytes()?;
+            buffer.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+            buffer.extend_from_slice(&raw);
         }
 
-        let mut file = OpenOptions::new()
-            .append(true)
-            .open(self.dir.join("events.bin"))?;
-        file.write_all(&buffer)?;
-        file.sync_all()?;
+        let end = offset
+            .checked_add(buffer.len() as u64)
+            .ok_or_else(|| EventStoreError::Invariant("journal length overflow".into()))?;
+        if let Some(records) = records {
+            super::display_journal::validate_events(records, events)?;
+            super::display_journal::write(&self.dir, block_hash, records)?;
+        }
 
-        let mut record = Vec::with_capacity(BLOCK_RECORD_BYTES);
-        record.extend_from_slice(block_hash.internal_bytes());
-        record.extend_from_slice(&offset.to_le_bytes());
-        record.extend_from_slice(&(events.len() as u64).to_le_bytes());
-        let mut blocks = OpenOptions::new()
-            .append(true)
-            .open(self.dir.join("blocks.bin"))?;
-        blocks.write_all(&record)?;
-        blocks.sync_all()?;
+        let event_count = events.len() as u64;
+        let mut record = [0u8; BLOCK_RECORD_BYTES];
+        record[..32].copy_from_slice(block_hash.internal_bytes());
+        record[32..40].copy_from_slice(&offset.to_le_bytes());
+        record[40..].copy_from_slice(&event_count.to_le_bytes());
+        let index_offset = self.blocks_covered() * BLOCK_RECORD_BYTES as u64;
+        // Always retry at the logical end, even if an earlier cleanup failed.
+        let written = (|| -> std::io::Result<()> {
+            self.events.seek(SeekFrom::Start(offset))?;
+            self.events.write_all(&buffer)?;
+            self.index.seek(SeekFrom::Start(index_offset))?;
+            self.index.write_all(&record)
+        })();
+        if let Err(error) = written {
+            self.truncate_tail()?;
+            return Err(error.into());
+        }
 
-        self.events_len += buffer.len() as u64;
+        self.events_len = end;
+        self.event_count += event_count;
         self.blocks.push(BlockEntry {
             block_hash,
             offset,
-            event_count: events.len() as u64,
+            event_count,
         });
         Ok(())
-    }
-
-    /// Commit the block's display source records before appending the
-    /// checkpoint-referenced block.
-    pub fn append_block_with_display(
-        &mut self,
-        height: u64,
-        block_hash: BlockHash,
-        events: &[(ScriptBytes, TransparentEvent)],
-        records: &[transparent_shard::txid_v2x::TransparentDisplayRecordV2x],
-    ) -> Result<(), EventStoreError> {
-        if height != self.next_height() {
-            return Err(EventStoreError::Invariant("display append height".into()));
-        }
-        transparent_events::check_transaction_consistency(events.iter().map(|(_, event)| event))?;
-        super::display_journal::validate_events(records, events)?;
-        let (oversized, ordinary): (Vec<_>, Vec<_>) =
-            events.iter().cloned().partition(|(script, _)| {
-                script.as_slice().len() > super::display_journal::JOURNAL_SCRIPT_LIMIT
-            });
-        super::display_journal::write_with_events(&self.dir, block_hash, records, &oversized)?;
-        self.append_block(height, block_hash, &ordinary)
     }
 
     /// The block's published entries, derived from its source records after
@@ -460,34 +459,14 @@ impl EventStore {
     pub fn events_at(
         &self,
         height: u64,
-    ) -> Result<Option<Vec<(ScriptBytes, TransparentEvent)>>, EventStoreError> {
+    ) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
         let Some(entry) = self.block_at(height) else {
             return Ok(None);
         };
-        let mut file = File::open(self.dir.join("events.bin"))?;
         let end = self
             .block_at(height + 1)
             .map_or(self.events_len, |next| next.offset);
-        let mut events = read_event_record_version(&mut file, entry, end, self.meta.version)?;
-        if let Some(events) = &mut events {
-            events.extend(super::display_journal::oversized_events(
-                &self.dir,
-                entry.block_hash,
-            )?);
-            if self.meta.version == 2 {
-                super::display_journal::restore_metadata(&self.dir, entry.block_hash, events)?;
-            }
-        }
-        if events.as_ref().is_some_and(|events| {
-            events
-                .iter()
-                .any(|(_, event)| u64::from(event.height()) != height)
-        }) {
-            return Err(EventStoreError::Invariant(
-                "event height differs from block extent".into(),
-            ));
-        }
-        Ok(events)
+        read_event_record_version(&self.events, entry, end, self.meta.version, height)
     }
 
     /// Copies a committed suffix while the caller holds the journal lock.
@@ -518,19 +497,63 @@ impl EventStore {
         Ok((snapshot, offset))
     }
 
-    /// The committed lengths of `events.bin` and `blocks.bin`.
-    fn read_checkpoint(&self) -> Result<(u64, u64), EventStoreError> {
-        let checkpoint = self.dir.join("checkpoint.bin");
-        if !checkpoint.exists() {
-            return Ok((0, 0));
-        }
-        let bytes = std::fs::read(&checkpoint)?;
-        if bytes.len() != 16 {
+    fn read_checkpoint(&self) -> Result<Checkpoint, EventStoreError> {
+        let bytes = match std::fs::read(self.dir.join("checkpoint.bin")) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Checkpoint::default())
+            }
+            other => other?,
+        };
+        if bytes.len() != 24 {
             return Err(EventStoreError::Invariant(
-                "checkpoint is not 16 bytes".into(),
+                "checkpoint is not 24 bytes".into(),
             ));
         }
-        Ok((read_u64(&bytes[0..8]), read_u64(&bytes[8..16])))
+        Ok(Checkpoint {
+            events_len: read_u64(&bytes[..8]),
+            blocks_len: read_u64(&bytes[8..16]),
+            generation: read_u64(&bytes[16..]),
+        })
+    }
+
+    // A rollback can truncate either file during the read. Only report an error
+    // if the same checkpoint still names the extent we tried to read.
+    fn stable_read<T>(
+        &self,
+        mut read: impl FnMut(Checkpoint, usize) -> Result<T, EventStoreError>,
+    ) -> Result<(Checkpoint, T), EventStoreError> {
+        loop {
+            let checkpoint = self.read_checkpoint()?;
+            let result = self
+                .check_files(checkpoint)
+                .and_then(|count| read(checkpoint, count));
+            if self.read_checkpoint()? == checkpoint {
+                return Ok((checkpoint, result?));
+            }
+        }
+    }
+
+    fn check_files(&self, checkpoint: Checkpoint) -> Result<usize, EventStoreError> {
+        if !checkpoint
+            .blocks_len
+            .is_multiple_of(BLOCK_RECORD_BYTES as u64)
+            || checkpoint.blocks_len > self.index.metadata()?.len()
+            || checkpoint.events_len > self.events.metadata()?.len()
+            || (checkpoint.blocks_len == 0 && checkpoint.events_len != 0)
+        {
+            return Err(EventStoreError::Invariant(
+                "invalid committed journal lengths".into(),
+            ));
+        }
+        let count = checkpoint.blocks_len / BLOCK_RECORD_BYTES as u64;
+        if self.start_height().checked_add(count).is_none()
+            || checkpoint.blocks_len > isize::MAX as u64
+        {
+            return Err(EventStoreError::Invariant(
+                "journal coverage overflow".into(),
+            ));
+        }
+        Ok(count as usize)
     }
 
     /// The `blocks.bin` records at indices `range`.
@@ -567,45 +590,50 @@ impl EventStore {
                 "the journal's writer does not refresh from disk".into(),
             ));
         }
-        loop {
-            let checkpoint = self.read_checkpoint()?;
-            let (events_len, blocks_len) = checkpoint;
-            if blocks_len % BLOCK_RECORD_BYTES as u64 != 0 {
-                return Err(EventStoreError::Invariant(
-                    "blocks.bin checkpoint is not a whole number of records".into(),
-                ));
-            }
-            let count = (blocks_len / BLOCK_RECORD_BYTES as u64) as usize;
-            let file = File::open(self.dir.join("blocks.bin"))?;
-            if file.metadata()?.len() < blocks_len {
-                return Err(EventStoreError::Invariant(
-                    "blocks.bin is shorter than its checkpoint".into(),
-                ));
-            }
-            let mut common = self.blocks.len().min(count);
+        self.load_tail()
+    }
+
+    fn load_tail(&mut self) -> Result<Refreshed, EventStoreError> {
+        let held = self.blocks.len();
+        let (checkpoint, (common, tail)) = self.stable_read(|checkpoint, count| {
+            let mut common = held.min(count);
             while common > 0
-                && Self::read_records(&file, common - 1..common)?[0] != self.blocks[common - 1]
+                && Self::read_records(&self.index, common - 1..common)?[0]
+                    != self.blocks[common - 1]
             {
                 common -= 1;
             }
-            let tail = Self::read_records(&file, common..count)?;
-            if self.read_checkpoint()? != checkpoint {
-                continue;
+            let tail = Self::read_records(&self.index, common..count)?;
+            let mut end = checkpoint.events_len;
+            for &entry in tail.iter().rev().chain(self.blocks[..common].last()) {
+                check_extent(entry, end)?;
+                end = entry.offset;
             }
-            let held = self.blocks.len();
-            self.blocks.truncate(common);
-            self.blocks.extend(tail);
-            self.events_len = events_len;
-            return Ok(if common < held {
-                Refreshed::RolledBack {
-                    from: self.meta.start_height + common as u64,
-                }
-            } else if count > held {
-                Refreshed::Extended
-            } else {
-                Refreshed::Unchanged
-            });
-        }
+            if common == 0 && end != 0 {
+                return Err(EventStoreError::Invariant(
+                    "first block offset must be zero".into(),
+                ));
+            }
+            Ok((common, tail))
+        })?;
+        self.event_count -= self.blocks[common..]
+            .iter()
+            .map(|b| b.event_count)
+            .sum::<u64>();
+        self.event_count += tail.iter().map(|b| b.event_count).sum::<u64>();
+        self.blocks.truncate(common);
+        self.blocks.extend(tail);
+        self.events_len = checkpoint.events_len;
+        self.generation = checkpoint.generation;
+        Ok(if common < held {
+            Refreshed::RolledBack {
+                from: self.meta.start_height + common as u64,
+            }
+        } else if self.blocks.len() > held {
+            Refreshed::Extended
+        } else {
+            Refreshed::Unchanged
+        })
     }
 
     /// Whether the journal on disk still commits `entry` at `height`, which a
@@ -615,12 +643,14 @@ impl EventStore {
         let Some(index) = height.checked_sub(self.meta.start_height) else {
             return Ok(false);
         };
-        let (_, blocks_len) = self.read_checkpoint()?;
-        if (index + 1) * BLOCK_RECORD_BYTES as u64 > blocks_len {
-            return Ok(false);
-        }
-        let file = File::open(self.dir.join("blocks.bin"))?;
-        Ok(Self::read_records(&file, index as usize..index as usize + 1)?[0] == entry)
+        let (_, same) = self.stable_read(|_, count| {
+            if index >= count as u64 {
+                return Ok(false);
+            }
+            let i = index as usize;
+            Ok(Self::read_records(&self.index, i..i + 1)?[0] == entry)
+        })?;
+        Ok(same)
     }
 
     /// Drops coverage above `height`, or all coverage when `None`.
@@ -629,41 +659,46 @@ impl EventStore {
     /// `events.bin` is genuinely discarded. That is correct: an event carries a
     /// height, and a block that leaves the best chain takes its events with it.
     pub fn rollback_to(&mut self, height: Option<u64>) -> Result<(), EventStoreError> {
-        let keep = match height {
-            None => 0usize,
-            Some(height) if height < self.meta.start_height => 0,
-            Some(height) => ((height - self.meta.start_height + 1) as usize).min(self.blocks.len()),
-        };
-        // The kept prefix ends where the first dropped block began; with none
-        // dropped, nothing moves.
-        self.events_len = match self.blocks.get(keep) {
-            Some(first_dropped) => first_dropped.offset,
-            None => self.events_len,
-        };
-        self.blocks.truncate(keep);
-        // Publish the shorter durable prefix first. A crash during truncation
-        // leaves extra bytes that open() safely discards, never missing bytes
-        // still named by the durable checkpoint.
-        self.commit()?;
-        truncate(&self.dir.join("events.bin"), self.events_len)?;
-        truncate(
-            &self.dir.join("blocks.bin"),
-            (keep * BLOCK_RECORD_BYTES) as u64,
-        )?;
-        Ok(())
+        let keep = height
+            .and_then(|h| h.checked_sub(self.start_height()))
+            .map_or(0, |i| {
+                i.saturating_add(1).min(self.blocks_covered()) as usize
+            });
+        self.commit_prefix(keep)?;
+        self.truncate_tail()
     }
 
     /// Makes everything written so far durable.
     pub fn commit(&mut self) -> Result<(), EventStoreError> {
-        let mut bytes = Vec::with_capacity(16);
-        bytes.extend_from_slice(&self.events_len.to_le_bytes());
-        bytes.extend_from_slice(&((self.blocks.len() * BLOCK_RECORD_BYTES) as u64).to_le_bytes());
-        let temporary = self.dir.join("checkpoint.bin.tmp");
-        let mut file = File::create(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(temporary, self.dir.join("checkpoint.bin"))?;
-        File::open(&self.dir)?.sync_all()?;
+        self.commit_prefix(self.blocks.len())
+    }
+
+    fn commit_prefix(&mut self, keep: usize) -> Result<(), EventStoreError> {
+        self.require_writer()?;
+        let events_len = self
+            .blocks
+            .get(keep)
+            .map_or(self.events_len, |entry| entry.offset);
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| EventStoreError::Invariant("checkpoint generation exhausted".into()))?;
+        let blocks_len = keep as u64 * BLOCK_RECORD_BYTES as u64;
+        self.events.sync_all()?;
+        self.index.sync_all()?;
+        let mut checkpoint = [0; 24];
+        checkpoint[..8].copy_from_slice(&events_len.to_le_bytes());
+        checkpoint[8..16].copy_from_slice(&blocks_len.to_le_bytes());
+        checkpoint[16..].copy_from_slice(&generation.to_le_bytes());
+        // Reserve the generation even if directory sync fails after rename.
+        self.generation = generation;
+        replace_file(&self.dir, "checkpoint.bin", &checkpoint)?;
+        self.event_count -= self.blocks[keep..]
+            .iter()
+            .map(|b| b.event_count)
+            .sum::<u64>();
+        self.events_len = events_len;
+        self.blocks.truncate(keep);
         Ok(())
     }
 }
@@ -682,11 +717,11 @@ mod tests {
         BlockHash::from_internal_bytes(bytes)
     }
 
-    fn script(tag: u8) -> ScriptBytes {
-        ScriptBytes::new(vec![0x76, 0xa9, 0x14, tag])
+    fn script(tag: u8) -> LookupKey {
+        LookupKey::Legacy(ScriptBytes::new(vec![0x76, 0xa9, 0x14, tag]))
     }
 
-    fn receive(height: u32, tag: u8) -> (ScriptBytes, TransparentEvent) {
+    fn receive(height: u32, tag: u8) -> (LookupKey, TransparentEvent) {
         (
             script(tag),
             TransparentEvent::Receive(ReceiveEvent {
@@ -697,11 +732,12 @@ mod tests {
                 output_index: 0,
                 value: 1_000,
                 coinbase: false,
+                pq: false,
             }),
         )
     }
 
-    fn spend(height: u32, tag: u8) -> (ScriptBytes, TransparentEvent) {
+    fn spend(height: u32, tag: u8) -> (LookupKey, TransparentEvent) {
         (
             script(tag),
             TransparentEvent::Spend(SpendEvent {
@@ -712,6 +748,7 @@ mod tests {
                 input_index: 0,
                 spent_txid: Txid([tag; 32]),
                 spent_output_index: 0,
+                pq: false,
             }),
         )
     }
@@ -975,69 +1012,237 @@ mod tests {
             .exists());
     }
 
-    /// Fixed old bytes, rather than a new-writer/new-reader round trip, prove compatibility.
+    /// Mixed legacy and PQ events round-trip through v4 journals, while
+    /// mismatched key kinds and event PQ flags are rejected cleanly.
     #[test]
-    fn a_fixed_version_two_journal_can_append_and_restart_without_conversion() {
+    fn pq_and_legacy_events_round_trip_and_reject_mismatched_pq_flag() {
         let dir = tempfile::tempdir().unwrap();
-        let old = receive(100, 1);
-        let mut bytes = (old.0.as_slice().len() as u16).to_le_bytes().to_vec();
-        bytes.extend_from_slice(old.0.as_slice());
-        bytes.extend_from_slice(&old.1.to_legacy_bytes());
-        let mut block = hash(START).internal_bytes().to_vec();
-        block.extend_from_slice(&0u64.to_le_bytes());
-        block.extend_from_slice(&1u64.to_le_bytes());
-        std::fs::write(
-            dir.path().join("meta.json"),
-            serde_json::to_vec(&Meta {
-                version: 2,
-                genesis_hash: GENESIS.into(),
-                start_height: START,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("events.bin"), &bytes).unwrap();
-        std::fs::write(dir.path().join("blocks.bin"), &block).unwrap();
-        let checkpoint = [bytes.len() as u64, block.len() as u64]
-            .into_iter()
-            .flat_map(u64::to_le_bytes)
-            .collect::<Vec<_>>();
-        std::fs::write(dir.path().join("checkpoint.bin"), checkpoint).unwrap();
-        let metadata = std::fs::read(dir.path().join("meta.json")).unwrap();
-        let mut writer = EventStore::open(dir.path(), GENESIS, START).unwrap();
-        assert_eq!(writer.events_at(START).unwrap().unwrap(), vec![old.clone()]);
-        writer
-            .append_block(
-                START + 1,
-                hash(START + 1),
-                &[receive((START + 1) as u32, 2)],
+        let pq_key = LookupKey::pq(0x00, 0x01, [0x42; 32]);
+        let pq_receive = (
+            pq_key.clone(),
+            TransparentEvent::Receive(ReceiveEvent {
+                metadata: None,
+                height: START as u32,
+                txid: Txid([0xaa; 32]),
+                transaction_index: 0,
+                output_index: 0,
+                value: 2_000,
+                coinbase: false,
+                pq: true,
+            }),
+        );
+        let pq_spend = (
+            pq_key.clone(),
+            TransparentEvent::Spend(SpendEvent {
+                metadata: None,
+                height: START as u32,
+                spending_txid: Txid([0xbb; 32]),
+                transaction_index: 1,
+                input_index: 0,
+                spent_txid: Txid([0xaa; 32]),
+                spent_output_index: 0,
+                pq: true,
+            }),
+        );
+        let block = vec![
+            (
+                LookupKey::legacy(pq_key.raw_bytes()),
+                receive(START as u32, 1).1,
+            ),
+            pq_receive,
+            pq_spend,
+        ];
+        {
+            let mut store = store(dir.path());
+            assert_eq!(store.version(), STORE_VERSION);
+            // Mismatched PQ flag against lookup key is refused.
+            let bad = (pq_key, receive(START as u32, 9).1);
+            assert!(store.append_block(START, hash(START), &[bad]).is_err());
+            store.append_block(START, hash(START), &block).unwrap();
+            store.commit().unwrap();
+        }
+        let reader = EventStore::open_existing(dir.path()).unwrap();
+        assert_eq!(reader.version(), STORE_VERSION);
+        assert_eq!(reader.events_at(START).unwrap(), Some(block));
+    }
+
+    #[test]
+    fn inline_scripts_preserve_order_and_counts_at_the_block_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = store(dir.path());
+        let legacy = |len, tag| {
+            (
+                LookupKey::Legacy(ScriptBytes::new(vec![0x51; len])),
+                receive(100, tag).1,
             )
+        };
+        let events = vec![
+            legacy(MAX_SCRIPT_BYTES, 1),
+            receive(100, 2),
+            legacy(65_536, 3),
+            legacy(10_000, 4),
+            legacy(10_001, 5),
+        ];
+        assert!(writer
+            .append_block(START, hash(1), &[legacy(MAX_SCRIPT_BYTES + 1, 6)])
+            .is_err());
+        assert!(writer
+            .append_block(START, hash(1), &[receive(101, 1)])
+            .is_err());
+        writer.append_block(START, hash(1), &events).unwrap();
+        writer.commit().unwrap();
+        assert!(!dir.path().join("display-v2x").exists());
+        assert_eq!(writer.events_stored(), 5);
+        let mut reader = EventStore::open_existing(dir.path()).unwrap();
+        assert_eq!(reader.events_stored(), 5);
+        assert_eq!(reader.events_at(START).unwrap().unwrap(), events);
+        assert!(reader.rollback_to(None).is_err());
+        writer.rollback_to(Some(u64::MAX)).unwrap();
+        assert_eq!(writer.events_stored(), 5);
+        writer.rollback_to(None).unwrap();
+        reader.refresh().unwrap();
+        assert_eq!(reader.events_stored(), 0);
+    }
+
+    #[test]
+    fn changed_generation_retries_short_reads_even_if_lengths_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = store(dir.path());
+        writer.append_block(START, hash(1), &[]).unwrap();
+        writer.commit().unwrap();
+        let reader = EventStore::open_existing(dir.path()).unwrap();
+        let (checkpoint, ()) = reader
+            .stable_read(|cp, _| {
+                if cp.generation == reader.generation {
+                    writer.rollback_to(None)?;
+                    writer.append_block(START, hash(2), &[])?;
+                    writer.commit()?;
+                    return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(checkpoint.generation, 3);
+        assert!(!reader
+            .still_committed(START, reader.block_at(START).unwrap())
+            .unwrap());
+    }
+
+    #[test]
+    fn invalid_kind_and_mismatched_snapshot_height_are_rejected() {
+        use std::os::unix::fs::FileExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = store(dir.path());
+        writer
+            .append_block(START, hash(1), &[receive(100, 1)])
+            .unwrap();
+        let entry = writer.block_at(START).unwrap();
+        assert!(read_event_record_version(
+            &writer.events,
+            entry,
+            writer.events_len,
+            STORE_VERSION,
+            START + 1
+        )
+        .is_err());
+        writer.events.write_all_at(&[2], 0).unwrap();
+        assert!(writer.events_at(START).is_err());
+    }
+
+    #[test]
+    fn index_write_failure_restores_both_files_before_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = store(dir.path());
+        writer
+            .append_block(START, hash(1), &[receive(100, 1)])
             .unwrap();
         writer.commit().unwrap();
-        drop(writer);
-        assert_eq!(
-            std::fs::read(dir.path().join("meta.json")).unwrap(),
-            metadata
-        );
-        assert!(std::fs::read(dir.path().join("events.bin"))
-            .unwrap()
-            .starts_with(&bytes));
+        let read_only = File::open(dir.path().join("blocks.bin")).unwrap();
+        let index = std::mem::replace(&mut writer.index, read_only);
+        assert!(writer
+            .append_block(START + 1, hash(2), &[receive(101, 2)])
+            .is_err());
+        assert_eq!(writer.events.metadata().unwrap().len(), writer.events_len);
+        assert_eq!(index.metadata().unwrap().len(), BLOCK_RECORD_BYTES as u64);
+        assert_eq!(writer.events_stored(), 1);
+        writer.index = index;
+        let retry = vec![spend(101, 1)];
+        writer.append_block(START + 1, hash(3), &retry).unwrap();
+        writer.commit().unwrap();
         let reader = EventStore::open_existing(dir.path()).unwrap();
-        assert_eq!(reader.version(), 2);
-        assert_eq!(reader.events_at(START).unwrap().unwrap(), vec![old]);
-        assert_eq!(
-            reader.events_at(START + 1).unwrap().unwrap(),
-            vec![receive((START + 1) as u32, 2)]
-        );
-        let (mut snapshot, offset) = reader.snapshot_suffix(START, dir.path()).unwrap();
-        let entry = reader.block_at(START).unwrap();
-        assert_eq!(offset, 0);
-        assert_eq!(
-            read_event_record_version(&mut snapshot, entry, bytes.len() as u64, 2)
-                .unwrap()
-                .unwrap(),
-            reader.events_at(START).unwrap().unwrap()
-        );
+        assert_eq!(reader.events_stored(), 2);
+        assert_eq!(reader.events_at(START + 1).unwrap(), Some(retry));
+    }
+
+    #[test]
+    fn stale_partial_writes_do_not_shift_subsequent_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = store(dir.path());
+        let block = vec![receive(100, 1)];
+        writer.events.write_all(&[7; 32]).unwrap();
+        writer.index.write_all(&[8; 12]).unwrap();
+        writer.append_block(START, hash(1), &block).unwrap();
+        writer.commit().unwrap();
+        let reader = EventStore::open_existing(dir.path()).unwrap();
+        assert_eq!(reader.events_at(START).unwrap(), Some(block));
+    }
+
+    #[test]
+    fn invalid_extents_fail_before_truncation() {
+        for corrupt_offset in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut writer = store(dir.path());
+            writer
+                .append_block(START, hash(1), &[receive(100, 1)])
+                .unwrap();
+            writer.commit().unwrap();
+            writer.index.write_all(&[9; 5]).unwrap();
+            if corrupt_offset {
+                writer.index.seek(SeekFrom::Start(32)).unwrap();
+                writer.index.write_all(&u64::MAX.to_le_bytes()).unwrap();
+            } else {
+                writer.events.set_len(0).unwrap();
+            }
+            drop(writer);
+            assert!(EventStore::open_existing(dir.path()).is_err());
+            assert!(EventStore::open(dir.path(), GENESIS, START).is_err());
+            assert_eq!(
+                std::fs::metadata(dir.path().join("blocks.bin"))
+                    .unwrap()
+                    .len(),
+                53
+            );
+        }
+    }
+
+    #[test]
+    fn versions_2_and_3_journals_are_refused_and_left_untouched() {
+        for old_version in [2u16, 3u16] {
+            let dir = tempfile::tempdir().unwrap();
+            let meta = Meta {
+                version: old_version,
+                genesis_hash: GENESIS.to_string(),
+                start_height: START,
+            };
+            let meta_bytes = serde_json::to_vec(&meta).unwrap();
+            std::fs::write(dir.path().join("meta.json"), &meta_bytes).unwrap();
+            std::fs::write(dir.path().join("events.bin"), b"keep-events").unwrap();
+            std::fs::write(dir.path().join("blocks.bin"), b"keep-blocks").unwrap();
+            assert!(EventStore::open(dir.path(), GENESIS, START).is_err());
+            assert!(EventStore::open_existing(dir.path()).is_err());
+            assert_eq!(
+                std::fs::read(dir.path().join("meta.json")).unwrap(),
+                meta_bytes
+            );
+            assert_eq!(
+                std::fs::read(dir.path().join("events.bin")).unwrap(),
+                b"keep-events"
+            );
+            assert_eq!(
+                std::fs::read(dir.path().join("blocks.bin")).unwrap(),
+                b"keep-blocks"
+            );
+        }
     }
 
     /// A version-1 production journal must survive a restart of this binary.
@@ -1080,10 +1285,7 @@ mod tests {
         assert_eq!(still.version, 1);
     }
 
-    /// A reader must never disturb the journal it is reading. `open` sets an
-    /// incompatible directory aside by design; `open_existing` must not, or a
-    /// census tool run with the wrong argument would destroy the data it was
-    /// asked to measure.
+    /// Readers leave the journal in place.
     #[test]
     fn opening_existing_never_moves_anything_aside() {
         let dir = tempfile::tempdir().unwrap();
@@ -1192,7 +1394,7 @@ mod durability_tests {
             .unwrap();
         store.commit().unwrap();
         drop(store);
-        truncate(&dir.path().join("blocks.bin"), 0).unwrap();
+        File::create(dir.path().join("blocks.bin")).unwrap();
         assert!(EventStore::open(dir.path(), &hash, 0).is_err());
         assert_eq!(
             std::fs::metadata(dir.path().join("blocks.bin"))
@@ -1203,67 +1405,101 @@ mod durability_tests {
     }
 }
 
-/// Decode one indexed record from a locked journal or immutable suffix snapshot.
-pub fn read_event_record(
-    file: &mut File,
-    entry: BlockEntry,
+/// Each decoder owns its position, so concurrent reads can share a descriptor.
+/// Large prevout scripts go directly into their destination buffers.
+struct BlockReader<'a> {
+    file: &'a File,
+    offset: u64,
     end: u64,
-) -> Result<Option<Vec<(ScriptBytes, TransparentEvent)>>, EventStoreError> {
-    read_event_record_version(file, entry, end, STORE_VERSION)
 }
 
+impl Read for BlockReader<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let count = (self.end - self.offset).min(bytes.len() as u64) as usize;
+        self.file.read_exact_at(&mut bytes[..count], self.offset)?;
+        self.offset += count as u64;
+        Ok(count)
+    }
+}
+
+/// Decode one indexed record from a locked journal or immutable suffix snapshot.
 pub fn read_event_record_version(
-    file: &mut File,
+    file: &File,
     entry: BlockEntry,
     end: u64,
     version: u16,
-) -> Result<Option<Vec<(ScriptBytes, TransparentEvent)>>, EventStoreError> {
-    if !matches!(version, 2 | STORE_VERSION) {
+    height: u64,
+) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
+    if version != STORE_VERSION {
         return Err(EventStoreError::Invariant(
             "unsupported journal snapshot version".into(),
         ));
     }
-    if end > file.metadata()?.len() || end < entry.offset {
-        return Err(EventStoreError::Invariant(
-            "invalid committed block extent".into(),
-        ));
+    let available = check_extent(entry, end)?;
+    if available == 0 {
+        return Ok(Some(Vec::new()));
     }
-    let available = end - entry.offset;
-    if entry.event_count > available / (EVENT_BYTES as u64 + 2) {
-        return Err(EventStoreError::Invariant(
-            "event count exceeds journal extent".into(),
-        ));
-    }
-    file.seek(SeekFrom::Start(entry.offset))?;
-    let mut reader = std::io::BufReader::new(file).take(available);
-    let mut events = Vec::with_capacity(entry.event_count as usize);
+    let mut reader = std::io::BufReader::new(BlockReader {
+        file,
+        offset: entry.offset,
+        end,
+    })
+    .take(available);
+    let mut events = Vec::new();
     for _ in 0..entry.event_count {
-        let mut length = [0u8; 2];
+        let mut kind = [0u8; 1];
+        reader.read_exact(&mut kind)?;
+        let mut length = [0u8; 4];
         reader.read_exact(&mut length)?;
-        let length = u16::from_le_bytes(length) as usize;
+        let length = u32::from_le_bytes(length) as usize;
         if length > MAX_SCRIPT_BYTES {
             return Err(EventStoreError::Invariant(format!(
-                "stored script claims {length} bytes"
+                "stored lookup key claims {length} bytes"
             )));
         }
-        let mut script = vec![0u8; length];
-        reader.read_exact(&mut script)?;
-        let event_length = if version == STORE_VERSION {
-            let mut length = [0; 2];
-            reader.read_exact(&mut length)?;
-            usize::from(u16::from_le_bytes(length))
-        } else {
-            EVENT_BYTES
+        let key = match kind[0] {
+            KEY_KIND_LEGACY => {
+                let mut raw_key = vec![0u8; length];
+                reader.read_exact(&mut raw_key)?;
+                LookupKey::Legacy(ScriptBytes::new(raw_key))
+            }
+            KEY_KIND_PQ => {
+                if length != PQ_LOOKUP_KEY_BYTES {
+                    return Err(EventStoreError::Invariant(
+                        "stored PQ lookup key is not 34 bytes".into(),
+                    ));
+                }
+                let mut bytes = [0; PQ_LOOKUP_KEY_BYTES];
+                reader.read_exact(&mut bytes)?;
+                LookupKey::Pq(PqLookupKey::from_bytes(bytes))
+            }
+            other => {
+                return Err(EventStoreError::Invariant(format!(
+                    "unknown stored lookup key kind {other}"
+                )));
+            }
         };
+        let mut event_len_bytes = [0u8; 2];
+        reader.read_exact(&mut event_len_bytes)?;
+        let event_length = usize::from(u16::from_le_bytes(event_len_bytes));
         if !(EVENT_BYTES..=MAX_EVENT_BYTES).contains(&event_length) {
             return Err(EventStoreError::Invariant("invalid event length".into()));
         }
-        let mut event = vec![0u8; event_length];
-        reader.read_exact(&mut event)?;
-        events.push((
-            ScriptBytes::new(script),
-            TransparentEvent::from_bytes(&event)?,
-        ));
+        let mut event_bytes = [0u8; MAX_EVENT_BYTES];
+        reader.read_exact(&mut event_bytes[..event_length])?;
+        let event = TransparentEvent::from_bytes(&event_bytes[..event_length])?;
+        if key.is_pq() != event.is_pq() {
+            return Err(EventStoreError::Invariant(
+                "stored lookup key kind disagrees with event PQ flag".into(),
+            ));
+        }
+        if u64::from(event.height()) != height {
+            return Err(EventStoreError::Invariant(
+                "event height differs from block extent".into(),
+            ));
+        }
+        events.push((key, event));
     }
     if reader.limit() != 0 {
         return Err(EventStoreError::Invariant(

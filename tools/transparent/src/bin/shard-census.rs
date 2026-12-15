@@ -1555,7 +1555,14 @@ page shards, {}-byte page entry header; {policy:?}",
     let mut sealer =
         DisplacementSealer::new(policy, geometry, first, cli.first_shard_id.unwrap_or(0));
     sealer.measure_placement(cli.placement);
-    sealer.watch(sample);
+    sealer.watch(
+        sample
+            .iter()
+            .map(|s| {
+                transparent_filter::LookupKey::from_table_key(s).ok_or("invalid sample table key")
+            })
+            .collect::<Result<_, _>>()?,
+    )?;
     let mut shards: Vec<SealedDirectory> = Vec::new();
     let keep = |mut shard: SealedDirectory, shards: &mut Vec<SealedDirectory>| {
         for chain in std::mem::take(&mut shard.watched) {

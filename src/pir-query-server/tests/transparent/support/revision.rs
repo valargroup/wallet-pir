@@ -54,7 +54,13 @@ pub fn build(
                 events
                     .iter()
                     .filter(|(_, event)| u64::from(event.height()) == height)
-                    .cloned()
+                    .filter(|(script, _)| script.is_filter_element())
+                    .map(|(script, event)| {
+                        (
+                            transparent_filter::LookupKey::Legacy(script.clone()),
+                            *event,
+                        )
+                    })
                     .collect(),
             )
         })
