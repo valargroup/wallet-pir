@@ -3,8 +3,10 @@ use receiver_pir_server::blocks::BlockWindow;
 #[cfg(feature = "qualification-tests")]
 use receiver_pir_server::Publications;
 use receiver_store::{Config, IndexedBlock, Store};
+#[cfg(feature = "qualification-tests")]
+use zakura_pir_publisher::receiver::blocks::Head;
 use zakura_pir_publisher::receiver::blocks::{
-    Head, HeightSet, Range, MAX_RANGE_BLOCKS, MAX_RANGE_BYTES, MAX_RECEIVERS, RANGE_HEADER,
+    HeightSet, Range, MAX_RANGE_BLOCKS, MAX_RANGE_BYTES, MAX_RECEIVERS, RANGE_HEADER,
 };
 
 /// An isolated chain whose first block contains one fixed authenticated-format record.
