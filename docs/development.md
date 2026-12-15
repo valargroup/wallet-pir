@@ -99,7 +99,9 @@ fixtures and can exhaust the runner's memory limit. On the 8-core fast runner
 the hint oracle and Enhance publication library lead the other light programs
 beside the one memory-heavy program; below eight CPUs they still run alone.
 Receiver's encrypted HTTP smoke and focused storage, witness and cache-budget
-units stay in fast feedback.
+units stay in fast feedback. The block-filter HTTP refusal campaign stays in
+qualification next to the in-process rolling history check. A test harness
+reports a fixed process digest; deployed binaries still hash `/proc/self/exe`.
 Full publication reload/restart, staged loading and witness-finality campaigns
 use `qualification-tests`; adjacent witness reorg checks share one history
 through provisional and completed witnesses there.

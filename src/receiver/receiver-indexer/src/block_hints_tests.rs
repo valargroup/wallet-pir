@@ -1,5 +1,7 @@
 //! Real producer/store/HTTP checks, with an independent list of expected recipients.
-use receiver_pir_server::{blocks::BlockWindow, Publications};
+use receiver_pir_server::blocks::BlockWindow;
+#[cfg(feature = "qualification-tests")]
+use receiver_pir_server::Publications;
 use receiver_store::{Config, IndexedBlock, Store};
 use zakura_pir_publisher::receiver::blocks::{
     Head, HeightSet, Range, MAX_RANGE_BLOCKS, MAX_RANGE_BYTES, MAX_RECEIVERS, RANGE_HEADER,
@@ -122,6 +124,10 @@ fn rolling_hints_preserve_full_history_across_restart_and_reorg() {
 }
 
 /// Real HTTP serves hints before any PIR session exists and revokes them with the chain fence.
+///
+/// Fast keeps the in-process rolling history and the encrypted wallet HTTP smoke.
+/// This listener campaign repeats revocation over HTTP, so qualification owns it.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test]
 async fn hints_are_independent_of_pir_and_refuse_pruned_or_stale_requests() {
     let dir = tempfile::tempdir().unwrap();
