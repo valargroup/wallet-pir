@@ -213,6 +213,41 @@ fn coinbase_and_null_outpoints_follow_the_node() {
 }
 
 #[test]
+fn version_7_pq_and_removal_are_not_silently_dropped() {
+    // These are the wire reader's own NU8 fixtures. It parses each one. Copying
+    // only the legacy transparent lists would publish the coinbase and the PQ
+    // payments as empty or partial transactions, and would count the ZIP 233
+    // removal as a fee.
+    for (name, hex) in [
+        (
+            "coinbase",
+            include_str!("../../tests/fixtures/v7-coinbase.hex"),
+        ),
+        (
+            "pq-only",
+            include_str!("../../tests/fixtures/v7-pq-only.hex"),
+        ),
+        ("mixed", include_str!("../../tests/fixtures/v7-mixed.hex")),
+        (
+            "removal",
+            include_str!("../../tests/fixtures/v7-removal.hex"),
+        ),
+    ] {
+        let raw = hex::decode(hex.trim()).unwrap();
+        let view = zcash_transaction_wire::TransactionView::parse_exact(&raw).unwrap();
+        let fields = view.v7().expect(name);
+        assert!(
+            !fields.pq_inputs().is_empty()
+                || !fields.pq_outputs().is_empty()
+                || i64::from(fields.monetary_removal_delta()) != 0,
+            "{name} no longer carries data this decoder drops"
+        );
+        let error = Transaction::zcash_deserialize(&mut raw.as_slice()).unwrap_err();
+        assert!(error.to_string().contains("version 7"), "{name}: {error}");
+    }
+}
+
+#[test]
 fn outputs_round_trip_and_reject_out_of_range_values() {
     let output = Output {
         value: Amount::from_u64(5).unwrap(),

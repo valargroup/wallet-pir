@@ -60,6 +60,23 @@ impl Transaction {
         Ok(transaction)
     }
     fn from_view(view: &TransactionView<'_>) -> io::Result<Self> {
+        // The wire reader accepts ZIP 248. PQ transparent inputs and outputs are
+        // not part of the legacy input and output lists, and a ZIP 233 removal is
+        // not part of the fee residual this decoder recomputes. Publishing either
+        // as a normal transaction would drop that value. A v7 coinbase is a
+        // separate bundle, not a null outpoint, so it is recorded below.
+        if let Some(v7) = view.v7() {
+            if !v7.pq_inputs().is_empty() || !v7.pq_outputs().is_empty() {
+                return Err(io::Error::other(
+                    "version 7 PQ transparent input or output is not applied",
+                ));
+            }
+            if v7.monetary_removal_delta() != ZatBalance::zero() {
+                return Err(io::Error::other(
+                    "version 7 monetary removal is not applied to the fee",
+                ));
+            }
+        }
         // Versions 1 and 2 have no expiry height; the node reports it as zero.
         let expiry_height = view.expiry_height().unwrap_or(0);
         if expiry_height > i32::MAX as u32 {
@@ -84,6 +101,19 @@ impl Transaction {
                     },
                 }
             });
+        }
+        // A v7 coinbase carries its height in the coinbase bundle and has no null
+        // outpoint. Earlier versions already produced a coinbase input above.
+        if view.is_coinbase()
+            && !inputs
+                .iter()
+                .any(|input| matches!(input, Input::Coinbase { .. }))
+        {
+            let height = view
+                .v7()
+                .and_then(|fields| fields.coinbase_height())
+                .map(Height);
+            inputs.insert(0, Input::Coinbase { height });
         }
         let outputs = view
             .transparent_outputs()
