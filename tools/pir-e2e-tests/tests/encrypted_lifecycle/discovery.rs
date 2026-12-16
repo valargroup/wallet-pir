@@ -6,6 +6,7 @@
 use super::encrypted::serve;
 use pir_e2e_tests::enhance_fixture::tls;
 use pir_pipeline::consumer::polling::SyncTask;
+use pir_query_server::enhance::synchronization::Deferral;
 use pir_query_server::enhance::{
     ingress_sync, router_sync, service::ServingRole, synchronization, worker_sync,
 };
@@ -183,21 +184,23 @@ async fn a_later_major_mismatch_stops_the_whole_host_with_its_typed_error() {
     }
 }
 
-/// Run one pass and report whether it reached the product endpoints and
-/// whether its failure stops synchronization.
-async fn pass<T: SyncTask<Error = pir_sync_manager::Error>>(
+/// Only a transient publisher outage should defer a pass without an error.
+async fn pass<T: SyncTask<Error = pir_sync_manager::Error, Report = Option<Deferral>>>(
     task: &mut T,
     control: &Path,
+    fault: &str,
 ) -> (bool, bool) {
     let before = lines(&control.with_extension("requests"));
-    let error = task
-        .synchronize()
-        .await
-        .err()
-        .expect("refused product routes");
+    let result = task.synchronize().await;
+    let terminal = if fault == "discovery-unavailable" {
+        assert_eq!(result.unwrap(), Some(Deferral::PublisherUnavailable));
+        false
+    } else {
+        task.terminal(&result.expect_err("refused product routes"))
+    };
     (
         lines(&control.with_extension("requests")) > before,
-        task.terminal(&error),
+        terminal,
     )
 }
 
@@ -259,17 +262,17 @@ async fn every_pass_checks_discovery_and_retries_only_transient_failures() {
         std::fs::write(&control, fault).unwrap();
         let discovered = lines(&control.with_extension("discovery"));
         assert_eq!(
-            pass(&mut worker, &control).await,
+            pass(&mut worker, &control, fault).await,
             (product, terminal),
             "worker {fault:?}"
         );
         assert_eq!(
-            pass(&mut router, &control).await,
+            pass(&mut router, &control, fault).await,
             (product, terminal),
             "router {fault:?}"
         );
         assert_eq!(
-            pass(&mut ingress, &control).await,
+            pass(&mut ingress, &control, fault).await,
             (product, terminal),
             "ingress {fault:?}"
         );
