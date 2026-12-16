@@ -793,14 +793,12 @@ async fn preparation_cache_and_queue_preserve_exact_recoveries() {
     assert_eq!(cold["preparation_status"]["cached"], 0);
     assert_eq!(cold["preparation_status"]["complete"], 3);
     let batches = cold["preparation"].as_array().unwrap();
-    let third = &batches[2]["users"][0];
+    let third_start = batches[2]["users"][0]["started_at"].as_f64().unwrap();
+    let finish = |i: usize| batches[i]["users"][0]["finished_at"].as_f64().unwrap();
+    let (first, second) = (finish(0), finish(1));
     assert!(
-        third["started_at"].as_f64().unwrap()
-            < batches[..2]
-                .iter()
-                .map(|b| b["users"][0]["finished_at"].as_f64().unwrap())
-                .fold(0.0, f64::max),
-        "next wallet must start before the slow wallet finishes"
+        first.min(second) <= third_start && third_start < first.max(second),
+        "the third wallet must reuse exactly one freed slot: {batches:?}"
     );
     let warm = run_config(dir.path(), "warm", config.clone()).await;
     assert_eq!(warm["success"], true, "{warm}");
