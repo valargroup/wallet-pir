@@ -33,8 +33,8 @@ fn observed_at(response: &AuthorityResponse, offset_ms: i64) -> std::time::Syste
 const QUALIFICATION_BUDGET: Duration = Duration::from_secs(180);
 static DEPLOYED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Init holds requests for up to 15 seconds during a restart. Allow the
-/// wallet's 20-second deadline only when checking a sustained refusal.
+/// Init holds requests for up to 15 seconds during a restart. Give the
+/// server another 5 seconds to return the refusal under load.
 async fn assert_init_unavailable(http: &reqwest::Client, url: &str) {
     let response = http
         .get(url)
