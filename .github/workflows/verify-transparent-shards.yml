@@ -33,6 +33,11 @@ on:
         required: false
         default: false
         type: boolean
+      export_oracle:
+        description: Export a node-checked mainnet v13 History fixture after a full rebuild
+        required: false
+        default: false
+        type: boolean
       seed:
         required: false
         default: "1"
@@ -68,6 +73,25 @@ jobs:
           [[ "$DATA_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "data_dir must be an absolute path"; exit 1; }
           [[ "$REBUILD" =~ ^[0-9]+$ && "$SEED" =~ ^[0-9]+$ ]] || { echo "rebuild and seed must be numbers"; exit 1; }
           sudo test -f "$SHARD_DIR/shards.json" || { echo "$SHARD_DIR holds no shards.json"; exit 1; }
+
+      - name: Require a full rebuild of the initial mainnet publication
+        if: inputs.export_oracle
+        env:
+          SHARD_DIR: ${{ inputs.shard_dir }}
+          DATA_DIR: ${{ inputs.data_dir }}
+          REBUILD_ALL: ${{ inputs.rebuild_all }}
+        run: |
+          set -euo pipefail
+          [[ "$REBUILD_ALL" == true ]]
+          [[ "$DATA_DIR" == /srv/transparent-activity/full-v4/journal ]]
+          [[ "$SHARD_DIR" =~ ^/srv/transparent-activity/full-v13/publications/initial-[0-9]+$ ]]
+          [[ "$(sudo realpath -e "$SHARD_DIR")" == "$SHARD_DIR" ]]
+          sudo jq -e '
+            .network == "main" and .shard_schema == "transparent-shard-v13"
+            and .published.directory_choice == "all"
+            and .published.recent_geometry == "decoupled-2k-8k"
+            and .published.archive_geometry == "decoupled-32k-32k"
+            and .published.recent_from > 0' "$SHARD_DIR/publication.json" >/dev/null
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -128,6 +152,41 @@ jobs:
             jq -r '.checks[] | "- \(if .ok then "ok" else "FAIL" end): \(.check)\(if .detail then " — " + (.detail|tostring) else "" end)"' verify/verify.json 2>/dev/null || echo "(no report)"
           } >>"$GITHUB_STEP_SUMMARY"
           exit "$status"
+
+      - name: Export sealed History samples and check their anchor against the node
+        if: inputs.export_oracle
+        env:
+          SHARD_DIR: ${{ inputs.shard_dir }}
+          SHA: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]]
+          digest=$(jq -er --arg sha "$SHA" --arg dir "$SHARD_DIR" '
+            select(.tool_sha == $sha and .shard_dir == $dir and .failures == 0)
+            | .set | select(.start_height == 0 and .shards > 0 and (.rebuilt | length) == .shards)
+            | select((.through | tostring) == ($dir | split("-") | last))
+            | .map_file_sha256' verify/verify.json)
+          sudo jq -e '.network == "main" and .profile == "zcash-transparent-range-v2"' "$SHARD_DIR/shards.json" >/dev/null
+          mkdir oracle
+          sudo nice -n 19 python3 tools/transparent/scripts/activity-query-fixture.py \
+            --shard-dir "$SHARD_DIR" --representative --out - >oracle/transparent-history.json
+          sudo python3 tools/enhance/scripts/transparent-canary-pins.py \
+            --fixture oracle/transparent-history.json --shard-map "$SHARD_DIR/shards.json" \
+            --rpc-url http://127.0.0.1:8232 --cookie /root/.cache/zakura/.cookie >oracle/pins.json
+          jq -e --arg digest "$digest" '
+            .schema == "transparent-shard-v13" and .source_map_sha256 == $digest
+            and .provisional_frozen == false' oracle/transparent-history.json >/dev/null
+          jq -e --arg digest "$digest" '
+            .map_sha256 == $digest and .anchor_checked == "node getblockhash"
+            and .tables == 4' oracle/pins.json
+          cp verify/verify.json oracle/
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: inputs.export_oracle
+        with:
+          name: transparent-history-oracle
+          path: oracle/
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
