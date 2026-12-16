@@ -105,6 +105,8 @@ jobs:
           ANCHOR: ${{ inputs.anchor_height }}
           EXPECT_CUTOFF: ${{ inputs.expect_cutoff }}
           SPOTCHECK: ${{ inputs.spotcheck_heights }}
+          PUBLIC_URL: ${{ vars.TRANSPARENT_PUBLIC_URL }}
+          ENHANCE_URL: ${{ vars.ENHANCE_PUBLIC_URL }}
         run: |
           set -euo pipefail
           NICE=(nice -n 19)
@@ -146,12 +148,23 @@ jobs:
           sudo chown "$(id -u)" inventory/spotcheck.json
           echo "::endgroup::"
 
+          # Report a digest only after a complete download of a shard map.
+          map_digest() {
+            local file="$RUNNER_TEMP/inventory-map.json"
+            if curl -fsS --max-time 15 -o "$file" "$1" &&
+                jq -es 'length == 1 and (.[0].shards | type == "array" and length > 0)' "$file" >/dev/null; then
+              sha256sum "$file" | cut -d' ' -f1
+            else
+              echo "(no valid map)"
+            fi
+          }
           echo "::group::host"
           {
             echo "generated_at: $(date -u +%FT%TZ)"
             echo "host: $(hostname)"; echo "kernel: $(uname -r)"
             echo "cpus: $(nproc)"; echo "cpu: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)"
             echo; free -h; echo; df -h /srv/zakura / 2>/dev/null
+            sudo df -B1 --output=target,size,used,avail "$DATA" "$(dirname "$DATA")" /srv/zakura /
             echo; echo "## journal on disk"; sudo du -sh "$DATA" "$DATA"/superseded* 2>/dev/null || true
             echo; echo "## published sets on this host"
             for dir in /srv/zakura/transparent-shards*; do
@@ -167,9 +180,20 @@ jobs:
             sudo sha256sum /usr/local/bin/pir-publisher 2>/dev/null || true
             echo; echo "## filter service (loopback)"
             curl -fsS --max-time 10 http://127.0.0.1:8090/v1/health || echo "(no answer)"
-            echo; printf 'filters map sha256 (loopback): '; curl -fsS --max-time 10 http://127.0.0.1:8090/v1/filters/shards | sha256sum | cut -d' ' -f1 || echo "(no answer)"
+            echo; printf 'filters map sha256 (loopback): '
+            map_digest http://127.0.0.1:8090/v1/filters/shards
+            echo "## public origins"
+            if [[ -n "$PUBLIC_URL" ]]; then
+              printf 'retrieval origin %s/v1/shards sha256: ' "$PUBLIC_URL"
+              map_digest "$PUBLIC_URL/v1/shards"
+            fi
+            if [[ -n "$ENHANCE_URL" ]]; then
+              printf 'filter origin %s/v1/filters/shards sha256: ' "$ENHANCE_URL"
+              map_digest "$ENHANCE_URL/v1/filters/shards"
+            fi
             echo; echo "## zakura"
-            curl -fsS --max-time 10 --user "$(sudo cat /root/.cache/zakura/.cookie)" --data-binary '{"jsonrpc":"1.0","id":"inv","method":"getblockchaininfo","params":[]}' http://127.0.0.1:8232 | head -c 600 || echo "(no answer)"
+            curl -fsS --max-time 10 -H 'Content-Type: application/json' --user "$(sudo cat /root/.cache/zakura/.cookie)" --data-binary '{"jsonrpc":"1.0","id":"inv","method":"getblockchaininfo","params":[]}' http://127.0.0.1:8232 |
+              jq -ec '.result | select(.blocks != null) | {chain,blocks,headers,bestblockhash}' || echo "(no answer)"
             echo
           } | tee inventory/coordinator.txt
           echo "::endgroup::"
@@ -180,8 +204,6 @@ jobs:
           USER_NAME: ${{ vars.WALLET_PIR_DEPLOY_USER }}
           KNOWN_HOSTS: ${{ vars.TRANSPARENT_SSH_KNOWN_HOSTS }}
           DEPLOY_SSH_KEY: ${{ secrets.WALLET_PIR_DEPLOY_SSH_KEY }}
-          PUBLIC_URL: ${{ vars.TRANSPARENT_PUBLIC_URL }}
-          ENHANCE_URL: ${{ vars.ENHANCE_PUBLIC_URL }}
         run: |
           set -euo pipefail
           if [[ -z "$WORKER" ]]; then
@@ -216,16 +238,20 @@ jobs:
           echo; echo "## service ($listen)"
           curl -fsS --max-time 10 "http://$listen/v1/health" || echo "(no answer)"; echo
           curl -fsS --max-time 10 "http://$listen/v1/ready" || echo "(not ready)"; echo
-          printf 'map sha256 (%s): ' "$listen"; curl -fsS --max-time 10 "http://$listen/v1/shards" | sha256sum | cut -d' ' -f1
+          printf 'map sha256 (%s): ' "$listen"
+          if digest=$(curl -fsS --max-time 10 "http://$listen/v1/shards" | python3 -c '
+          import hashlib, json, sys
+          raw = sys.stdin.buffer.read()
+          shards = json.loads(raw).get("shards")
+          if not isinstance(shards, list) or not shards:
+              sys.exit(1)
+          print(hashlib.sha256(raw).hexdigest())'); then
+            echo "$digest"
+          else
+            echo "(no valid map)"
+          fi
           printf 'init: '; curl -fsS --max-time 10 "http://$listen/v1/shards/init" | head -c 400; echo
           REMOTE
-          {
-            echo "## public origins"
-            printf 'retrieval origin %s/v1/shards sha256: ' "$PUBLIC_URL"
-            curl -fsS --max-time 15 "$PUBLIC_URL/v1/shards" | sha256sum | cut -d' ' -f1 || echo "(no answer)"
-            printf 'filter origin %s/v1/filters/shards sha256: ' "$ENHANCE_URL"
-            curl -fsS --max-time 15 "$ENHANCE_URL/v1/filters/shards" | sha256sum | cut -d' ' -f1 || echo "(no answer)"
-          } | tee -a inventory/worker.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
