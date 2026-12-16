@@ -21,11 +21,14 @@ The Enhance and Transparent reader targets stay on this command: dropping
 `testing-node` rebuilds every consumer. Campaign targets are never
 selected. Test programs retain their package directory and Cargo environment.
 The Enhance and Receiver runtime libraries run alone below eight cores,
-counting any cgroup CPU quota. Status stays in one process so its cases share
-prepared material instead of copying a multi-gigabyte fixture across lanes.
-Below eight cores that process runs before the pool. The 8-core fast runner
-has room for it as one of the three pool programs. The remaining programs
-share a pool of at most three processes.
+counting any cgroup CPU quota. Status cases that prepare a generation stay in
+one process so they share that material instead of copying a multi-gigabyte
+fixture across lanes. Authority and polling cases do not build it, so they
+run as a light program. Below eight cores both status processes run before
+the pool. The 8-core fast runner keeps the prepared process as one heavy
+pool program and overlaps the light process with Enhance, which peaks lower
+than the query host's other partition. The remaining programs share a pool
+of at most three processes.
 """
 import json
 import os
@@ -412,6 +415,24 @@ def test_names(binary, directory, *, ignored=False):
     return {line[:-6] for line in listing.splitlines() if line.endswith(': test')}
 
 
+# These cases call Generation::prepare or the shared cached generation.
+# Everything else under status:: drives authority, polling, or admission
+# and must not sit in that multi-gigabyte process.
+PREPARED_STATUS_CASES = frozenset({
+    'status::sync::tests::a_recovery_during_loading_discards_the_old_candidate_without_panicking',
+    'status::sync::tests::an_authority_conflict_reuses_loaded_work_but_requires_a_new_live_answer',
+    'status::sync::tests::metadata_only_refresh_reuses_verified_material_under_live_authority',
+    'status::sync::tests::resumed_candidates_are_rejected_after_withdrawal',
+    'status::sync::tests::router_commits_its_workers_retained_predecessor_and_releases_the_worker',
+    'status::sync::tests::router_defers_when_worker_advanced_past_the_observed_envelope',
+    'status::sync::tests::router_rebinds_loaded_material_to_its_workers_fresh_metadata',
+})
+
+
+def prepared_status_case(name):
+    return name.startswith('status::wallet_tests::') or name in PREPARED_STATUS_CASES
+
+
 def bounded_programs(program, names):
     """Partition large unit executables without increasing the process limit.
 
@@ -423,10 +444,21 @@ def bounded_programs(program, names):
     status = {name for name in names if name.startswith('status::')}
     if (program.get('package') == 'pir-query-server' and status
             and not program['integration'] and not program['exclusive']):
+        prepared = sorted(name for name in status if prepared_status_case(name))
+        light = sorted(status - set(prepared))
         remaining = sorted(names - status)
-        partitions = [remaining, sorted(status)] if remaining else [sorted(status)]
+        # heavy is per partition. The prepared generation stays on the heavy
+        # chain. Authority and polling stay light so they can overlap Enhance.
+        groups = []
+        if remaining:
+            groups.append((remaining, bool(program.get('heavy'))))
+        if prepared:
+            groups.append((prepared, True))
+        if light:
+            groups.append((light, False))
         return [dict(program, args=[*program['args'], '--exact', *cases],
-                     case_count=len(cases)) for cases in partitions if cases]
+                     case_count=len(cases), heavy=heavy)
+                for cases, heavy in groups if cases]
     if program['integration'] or program['exclusive'] or len(names) <= group:
         return [program]
     lanes = min(3, (len(names) + group - 1) // group)

@@ -90,12 +90,15 @@ scenario is first decoded against producer bytes, and every later check still
 sends it over HTTP and compares the complete answer. Large unit executables
 use up to three disjoint groups of exact discovered case names inside the same
 three-process limit; each group keeps fixture reuse and serial case deadlines.
-Status cases stay together in one process and share prepared material
-and exported object bytes across publication identities. Each publisher still
-has its own object map, and each consumer downloads into its own writable cache.
-On the 8-core fast runner that process is one of the three pool programs.
-Smaller hosts run it alone. Splitting those cases copies their large native
-fixtures and can exhaust the runner's memory limit. On the 8-core fast runner
+Status cases that prepare a generation stay together in one process and share
+prepared material and exported object bytes across publication identities.
+Authority and polling cases do not build that database, so they run as a
+separate light program. Each publisher still has its own object map, and each
+consumer downloads into its own writable cache. On the 8-core fast runner the
+prepared process is one of the three pool programs and the light process
+overlaps Enhance. Smaller hosts run both status processes alone, before the
+pool. Splitting the prepared cases copies their large native fixtures and can
+exhaust the runner's memory limit. On the 8-core fast runner
 the hint oracle and Enhance publication library lead the other light programs
 beside the one memory-heavy program; below eight CPUs they still run alone.
 Receiver's encrypted HTTP smoke and focused storage, witness and cache-budget

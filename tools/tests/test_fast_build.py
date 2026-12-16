@@ -123,6 +123,26 @@ class FastBuildTests(unittest.TestCase):
             self.assertEqual(bool(parts[1].get('exclusive')), cpus < 8)
         [part] = fast_build.bounded_programs(program, status_names)
         self.assertCountEqual(part['args'][1:], status_names)
+        self.assertFalse(part['heavy'])
+
+    def test_prepared_status_stays_heavy_and_authority_cases_stay_light(self):
+        prepared = {
+            'status::wallet_tests::independent_status_wallet_decrypts_http_and_rejects_invalid_envelopes',
+            'status::sync::tests::metadata_only_refresh_reuses_verified_material_under_live_authority',
+        }
+        light = {'status::sync::tests::status_polling_reserves_time_for_a_fresh_handover',
+                 'status::admission::tests::bounded_queue_cancellation_timeout_and_recovery'}
+        other = {f'transparent::case_{index}' for index in range(4)}
+        program = dict(package='pir-query-server', integration=False, exclusive=False,
+                       args=[], heavy=True, case_count=len(prepared | light | other))
+        parts = fast_build.bounded_programs(program, prepared | light | other)
+        self.assertEqual(len(parts), 3)
+        by_heavy = {}
+        for part in parts:
+            by_heavy.setdefault(part['heavy'], set()).update(part['args'][1:])
+        self.assertEqual(by_heavy[True], other | prepared)
+        self.assertEqual(by_heavy[False], light)
+        self.assertEqual(sum(part['case_count'] for part in parts), len(prepared | light | other))
 
     def test_cgroup_quota_bounds_available_cpus(self):
         root = Path(self.directory.name) / 'cgroup'
@@ -200,6 +220,16 @@ class FastBuildTests(unittest.TestCase):
                     dict(name='middle', heavy=True, case_count=40)]
         unit_tests.run_pool(programs, 1, 1, lambda program: order.append(program['name']))
         self.assertEqual(order, ['long', 'middle', 'short'])
+
+    def test_enhance_runtime_starts_before_a_larger_query_host_partition(self):
+        import unit_tests
+        order = []
+        programs = [dict(name='host', package='pir-query-server', heavy=True, case_count=98),
+                    dict(name='enhance', package='enhance-shared', heavy=True, case_count=47),
+                    dict(name='authority', package='pir-query-server', case_count=40),
+                    dict(name='prepared', package='pir-query-server', heavy=True, case_count=8)]
+        unit_tests.run_pool(programs, 1, 1, lambda program: order.append(program['name']))
+        self.assertEqual(order, ['enhance', 'host', 'prepared', 'authority'])
 
     def test_a_free_heavy_slot_starts_before_earlier_light_programs(self):
         import unit_tests

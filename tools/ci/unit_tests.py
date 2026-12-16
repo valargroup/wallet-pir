@@ -37,7 +37,12 @@ def run_pool(programs, workers, heavy_limit, invoke, *, tolerate=lambda error: F
                 heavy = sum(running.values())
                 while len(running) < workers:
                     waiting = [i for i, program in enumerate(pending) if program.get('heavy')]
-                    largest = max(waiting, key=lambda i: pending[i].get('case_count', 0), default=None)
+                    # Enhance peaks lower than the query host's product partition.
+                    # Starting it first lets the host's light status process
+                    # overlap Enhance instead of that larger partition.
+                    largest = max(waiting, key=lambda i: (
+                        pending[i].get('package') == 'enhance-shared',
+                        pending[i].get('case_count', 0)), default=None)
                     if largest is not None and heavy < heavy_limit:
                         index = largest
                     else:

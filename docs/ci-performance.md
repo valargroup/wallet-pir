@@ -228,10 +228,11 @@ three Cargo-reported test programs concurrently. The publisher library builds
 full archive runtimes on every core of a 4-core hosted runner, so it runs alone
 there before the pool; beside it, the encrypted HTTP smokes miss the 30-second
 case deadline. The 8-core fast runner keeps that library in the pool with four
-build threads. The query host's Status cases share one process and finish
-before the pool, reusing prepared databases across publication identities.
-Splitting these cases duplicates large native allocations and can exhaust the
-runner's memory ceiling. Below eight CPUs the Enhance publication library runs
+build threads. The query host's prepared Status cases share one process,
+reusing prepared databases across publication identities. Authority and
+polling cases do not build that database and run as a light program beside
+Enhance. Splitting the prepared cases duplicates large native allocations
+and can exhaust the runner's memory ceiling. Below eight CPUs the Enhance publication library runs
 alone, as does the hint oracle. On the 8-core fast runner both lead the light
 slots beside the first memory-heavy program and finish before Enhance runtime
 fixtures, so their duration is not added in front of that serialized chain.

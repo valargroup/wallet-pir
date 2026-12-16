@@ -1,6 +1,10 @@
 use super::*;
 use crate::test_support::{records, seed_published_fixture};
 
+// The fast runner starts this runtime before the query host's other heavy
+// partition so authority-only status cases, which do not build a generation,
+// overlap this process rather than that larger one.
+
 /// Deterministic bytes for fixed-input regression vectors.
 #[cfg(not(feature = "native-reinspiring"))]
 fn stream(label: &[u8], len: usize) -> Vec<u8> {

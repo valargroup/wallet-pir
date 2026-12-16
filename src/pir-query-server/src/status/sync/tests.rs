@@ -939,7 +939,9 @@ fn committed(pass: ConsumerPass<u64>) -> (u64, PeerHandover) {
 ///
 /// Generation numbers and freshness do not change the database. Sync tests
 /// exercise loading and authority over that material; preparation and incremental
-/// updates have their own independent tests in status-shared.
+/// updates have their own independent tests in status-shared. Cases that call
+/// this share one process. Authority and polling cases do not, and run beside
+/// the Enhance runtime instead of on this chain.
 fn cached_generation(
     snapshot: &status_shared::index::Snapshot,
     generation: u64,
