@@ -142,22 +142,7 @@ jobs:
           tools/deploy/pir-deploy "${args[@]}" 2>&1 | tee -a "$LOG"
       - name: Report capacity for the publisher and transparent workers
         if: inputs.mode == 'status'
-        run: |
-          set -euo pipefail
-          awk '!/^[[:space:]]*#/ && ($3 == "publisher" || $3 == "transparent" || $3 == "unified") {print $1}' "$PIR_INVENTORY" |
-            sort -u |
-            while read -r host; do
-              ssh -F "$PIR_SSH_CONFIG" -o BatchMode=yes -o ConnectTimeout=10 "$host" bash -se -o pipefail <<'REMOTE' | sed "s/^/[$host] /" | tee -a "$LOG"
-          echo "CPUs $(nproc)"
-          cat /proc/loadavg
-          free -h
-          shopt -s nullglob
-          df -h --output=target,size,used,avail,pcent / /srv /srv/*/ | awk '!seen[$0]++'
-          if test -d /srv/transparent-activity/full-v4/journal; then
-            df -B1 --output=target,avail /srv/transparent-activity/full-v4/journal
-          fi
-          REMOTE
-            done
+        run: tools/deploy/pir-deploy capacity 2>&1 | tee -a "$LOG"
       - name: Report what each host runs
         if: always() && inputs.mode != 'status'
         run: tools/deploy/pir-deploy status 2>&1 | tee -a "$LOG" || true

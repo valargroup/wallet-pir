@@ -457,7 +457,13 @@ class DriverTest(unittest.TestCase):
         ssh = self.fleet.bin / 'ssh'
         write_executable(ssh, '''#!/bin/sh
 while [ "$#" -gt 0 ]; do case $1 in -o|-F) shift 2 ;; *) break ;; esac; done
-host=$1; shift 2
+host=$1
+if [ "$2" = bash ]; then
+    echo "capacity $host"
+    [ "$host" != "$FAILED_HOST" ]
+    exit $?
+fi
+shift 2
 PIRCTL_ROOT=%(hosts)s/$host PIRCTL_PROC=%(hosts)s/$host/proc exec %(pirctl)s "$@"
 ''' % {'hosts': self.fleet.hosts, 'pirctl': PIRCTL})
         self.inventory = self.fleet.base / 'inventory'
@@ -478,6 +484,16 @@ PIRCTL_ROOT=%(hosts)s/$host PIRCTL_PROC=%(hosts)s/$host/proc exec %(pirctl)s "$@
 
     def run_driver(self, *args):
         return subprocess.run([str(DRIVER), *args], env=self.env, capture_output=True, text=True, timeout=120)
+
+    def test_capacity_checks_each_relevant_host_once_and_reports_failures(self):
+        with self.inventory.open('a') as inventory:
+            inventory.write('query history transparent\nworker recent transparent\n')
+        self.env['FAILED_HOST'] = 'worker'
+        result = self.run_driver('capacity')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('capacity failed on: worker', result.stderr)
+        self.assertCountEqual(result.stdout.splitlines(), [
+            f'[{host}] capacity {host}' for host in ('coordinator', 'query', 'worker')])
 
     def test_all_rolls_every_component_and_releases_the_lease(self):
         self.fleet.release(SHA_A)

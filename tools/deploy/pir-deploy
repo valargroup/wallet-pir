@@ -23,6 +23,7 @@
 #   pir-deploy all <sha>                          publisher, then every query role
 #   pir-deploy rollback <group|destination>       swap back to each component's previous release
 #   pir-deploy status
+#   pir-deploy capacity
 #   pir-deploy self-update <sha>                  install that build's pirctl on every host
 #                                                 (run before deploying it; restarts nothing)
 #
@@ -62,6 +63,22 @@ CONTROL=$(awk '$3 == "publisher" {print $1; exit}' <<<"$ENTRIES")
 remote() { local host=$1; shift; "$SSH" "${SSH_OPTS[@]}" "$host" pirctl "$@"; }
 
 select_groups() { awk -v groups=" $* " 'index(groups, " " $3 " ")' <<<"$ENTRIES"; }
+
+# Read capacity without updating the installed pirctl during a status check.
+capacity() {
+  "$SSH" "${SSH_OPTS[@]}" "$1" bash -se <<'REMOTE'
+echo "CPUs $(nproc)"
+cat /proc/loadavg
+free -h
+paths=(/)
+for path in /srv /srv/zakura /srv/transparent-pir /srv/transparent-pir/sets \
+    /srv/transparent-activity /srv/transparent-activity/full-v4/journal \
+    /srv/transparent-activity/full-v13{,/publications,/archive,/recent}; do
+  if [[ -d "$path" ]]; then paths+=("$path"); fi
+done
+df -B1 --output=file,target,size,used,avail "${paths[@]}"
+REMOTE
+}
 
 # Runs one pirctl command on every given entry; prints the entries that failed. Hosts
 # run at once, but one host's components run in turn because pirctl locks the host.
@@ -211,15 +228,26 @@ case $mode in
     begin rollback
     failed=$(run rollback "$entries")
     [ -z "$failed" ] || die "rollback failed on: $(tr '\n' ' ' <<<"$failed")" ;;
-  status)
+  status|capacity)
+    entries=$ENTRIES
+    if [[ $mode == capacity ]]; then
+      entries=$(select_groups publisher transparent unified)
+      [[ -n "$entries" ]] || die "no publisher or transparent hosts in inventory"
+    fi
     failed=$(mktemp)
-    for host in $(awk '{print $1}' <<<"$ENTRIES" | sort -u); do
-      { remote "$host" status </dev/null 2>&1 || echo "$host" >>"$failed"; } | sed "s|^|[$host] |" &
+    for host in $(awk '{print $1}' <<<"$entries" | sort -u); do
+      {
+        if [[ $mode == capacity ]]; then
+          capacity "$host" || echo "$host" >>"$failed"
+        else
+          remote "$host" status </dev/null || echo "$host" >>"$failed"
+        fi
+      } 2>&1 | sed "s|^|[$host] |" &
     done
     wait
     bad=$(paste -sd' ' - <"$failed")
     rm -f "$failed"
-    [ -z "$bad" ] || die "status failed on: $bad" ;;
+    [ -z "$bad" ] || die "$mode failed on: $bad" ;;
   self-update)
     [ $# -eq 2 ] || usage
     hosts=$(awk '{print $1}' <<<"$ENTRIES" | sort -u)
@@ -236,4 +264,4 @@ case $mode in
   *) usage ;;
 esac
 # Reading status or updating pirctl moves no release, so it probes nothing.
-case $mode in status | self-update) ;; *) public_probe "${sha:-}" ;; esac
+case $mode in status | capacity | self-update) ;; *) public_probe "${sha:-}" ;; esac
