@@ -106,7 +106,7 @@ jobs:
           EXPECT_CUTOFF: ${{ inputs.expect_cutoff }}
           SPOTCHECK: ${{ inputs.spotcheck_heights }}
           PUBLIC_URL: ${{ vars.TRANSPARENT_PUBLIC_URL }}
-          ENHANCE_URL: ${{ vars.ENHANCE_PUBLIC_URL }}
+          WALLET_URL: https://wallet-pir.valargroup.dev
         run: |
           set -euo pipefail
           NICE=(nice -n 19)
@@ -178,18 +178,15 @@ jobs:
             done
             echo; echo "## binaries"
             sudo sha256sum /usr/local/bin/pir-publisher 2>/dev/null || true
-            echo; echo "## filter service (loopback)"
-            curl -fsS --max-time 10 http://127.0.0.1:8090/v1/health || echo "(no answer)"
-            echo; printf 'filters map sha256 (loopback): '
-            map_digest http://127.0.0.1:8090/v1/filters/shards
-            echo "## public origins"
+            # The wallet edge routes both maps to the Transparent fleet.
+            echo; echo "## public origins"
+            for path in shards filters/shards; do
+              printf '%s/transparent/v1/%s sha256: ' "$WALLET_URL" "$path"
+              map_digest "$WALLET_URL/transparent/v1/$path"
+            done
             if [[ -n "$PUBLIC_URL" ]]; then
-              printf 'retrieval origin %s/v1/shards sha256: ' "$PUBLIC_URL"
-              map_digest "$PUBLIC_URL/v1/shards"
-            fi
-            if [[ -n "$ENHANCE_URL" ]]; then
-              printf 'filter origin %s/v1/filters/shards sha256: ' "$ENHANCE_URL"
-              map_digest "$ENHANCE_URL/v1/filters/shards"
+              printf '%s/v2/shards sha256: ' "${PUBLIC_URL%/}"
+              map_digest "${PUBLIC_URL%/}/v2/shards"
             fi
             echo; echo "## zakura"
             curl -fsS --max-time 10 -H 'Content-Type: application/json' --user "$(sudo cat /root/.cache/zakura/.cookie)" --data-binary '{"jsonrpc":"1.0","id":"inv","method":"getblockchaininfo","params":[]}' http://127.0.0.1:8232 |
@@ -239,7 +236,7 @@ jobs:
           curl -fsS --max-time 10 "http://$listen/v1/health" || echo "(no answer)"; echo
           curl -fsS --max-time 10 "http://$listen/v1/ready" || echo "(not ready)"; echo
           printf 'map sha256 (%s): ' "$listen"
-          if digest=$(curl -fsS --max-time 10 "http://$listen/v1/shards" | python3 -c '
+          if digest=$(curl -fsS --max-time 10 "http://$listen/v2/shards" | python3 -c '
           import hashlib, json, sys
           raw = sys.stdin.buffer.read()
           shards = json.loads(raw).get("shards")
@@ -250,7 +247,9 @@ jobs:
           else
             echo "(no valid map)"
           fi
-          printf 'init: '; curl -fsS --max-time 10 "http://$listen/v1/shards/init" | head -c 400; echo
+          printf 'init: '
+          curl -fsS --max-time 10 "http://$listen/v2/shards/init" |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["map_sha256"])' || echo "(no map digest)"
           REMOTE
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
