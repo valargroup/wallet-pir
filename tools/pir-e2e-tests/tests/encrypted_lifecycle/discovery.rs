@@ -184,24 +184,25 @@ async fn a_later_major_mismatch_stops_the_whole_host_with_its_typed_error() {
     }
 }
 
-/// Only a transient publisher outage should defer a pass without an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Deferred(Deferral),
+    Retry,
+    Terminal,
+}
+
 async fn pass<T: SyncTask<Error = pir_sync_manager::Error, Report = Option<Deferral>>>(
     task: &mut T,
     control: &Path,
-    fault: &str,
-) -> (bool, bool) {
+) -> (bool, Outcome) {
     let before = lines(&control.with_extension("requests"));
-    let result = task.synchronize().await;
-    let terminal = if fault == "discovery-unavailable" {
-        assert_eq!(result.unwrap(), Some(Deferral::PublisherUnavailable));
-        false
-    } else {
-        task.terminal(&result.expect_err("refused product routes"))
+    let outcome = match task.synchronize().await {
+        Ok(Some(reason)) => Outcome::Deferred(reason),
+        Ok(None) => panic!("synchronization succeeded despite refused product routes"),
+        Err(error) if task.terminal(&error) => Outcome::Terminal,
+        Err(_) => Outcome::Retry,
     };
-    (
-        lines(&control.with_extension("requests")) > before,
-        terminal,
-    )
+    (lines(&control.with_extension("requests")) > before, outcome)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -251,29 +252,37 @@ async fn every_pass_checks_discovery_and_retries_only_transient_failures() {
     let mut worker = worker.synchronizer().unwrap();
     let mut router = router.synchronizer().unwrap();
     let mut ingress = ingress.synchronizer().unwrap();
-    for (fault, product, terminal) in [
-        ("", true, false),
+    for (fault, product, outcome) in [
+        ("", true, Outcome::Retry),
         // An unchanged publisher is checked again on the next pass.
-        ("", true, false),
-        ("discovery-unavailable", false, false),
-        ("discovery-missing", false, false),
-        (&*format!("discovery-body:{INCOMPATIBLE}"), false, true),
+        ("", true, Outcome::Retry),
+        (
+            "discovery-unavailable",
+            false,
+            Outcome::Deferred(Deferral::PublisherUnavailable),
+        ),
+        ("discovery-missing", false, Outcome::Retry),
+        (
+            &*format!("discovery-body:{INCOMPATIBLE}"),
+            false,
+            Outcome::Terminal,
+        ),
     ] {
         std::fs::write(&control, fault).unwrap();
         let discovered = lines(&control.with_extension("discovery"));
         assert_eq!(
-            pass(&mut worker, &control, fault).await,
-            (product, terminal),
+            pass(&mut worker, &control).await,
+            (product, outcome),
             "worker {fault:?}"
         );
         assert_eq!(
-            pass(&mut router, &control, fault).await,
-            (product, terminal),
+            pass(&mut router, &control).await,
+            (product, outcome),
             "router {fault:?}"
         );
         assert_eq!(
-            pass(&mut ingress, &control, fault).await,
-            (product, terminal),
+            pass(&mut ingress, &control).await,
+            (product, outcome),
             "ingress {fault:?}"
         );
         assert_eq!(lines(&control.with_extension("discovery")), discovered + 3);
