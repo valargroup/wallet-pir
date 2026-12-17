@@ -6,6 +6,7 @@
 use super::encrypted::serve;
 use pir_e2e_tests::enhance_fixture::tls;
 use pir_pipeline::consumer::polling::SyncTask;
+use pir_query_server::enhance::synchronization::Deferral;
 use pir_query_server::enhance::{
     ingress_sync, router_sync, service::ServingRole, synchronization, worker_sync,
 };
@@ -183,22 +184,25 @@ async fn a_later_major_mismatch_stops_the_whole_host_with_its_typed_error() {
     }
 }
 
-/// Run one pass and report whether it reached the product endpoints and
-/// whether its failure stops synchronization.
-async fn pass<T: SyncTask<Error = pir_sync_manager::Error>>(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Deferred(Deferral),
+    Retry,
+    Terminal,
+}
+
+async fn pass<T: SyncTask<Error = pir_sync_manager::Error, Report = Option<Deferral>>>(
     task: &mut T,
     control: &Path,
-) -> (bool, bool) {
+) -> (bool, Outcome) {
     let before = lines(&control.with_extension("requests"));
-    let error = task
-        .synchronize()
-        .await
-        .err()
-        .expect("refused product routes");
-    (
-        lines(&control.with_extension("requests")) > before,
-        task.terminal(&error),
-    )
+    let outcome = match task.synchronize().await {
+        Ok(Some(reason)) => Outcome::Deferred(reason),
+        Ok(None) => panic!("synchronization succeeded despite refused product routes"),
+        Err(error) if task.terminal(&error) => Outcome::Terminal,
+        Err(_) => Outcome::Retry,
+    };
+    (lines(&control.with_extension("requests")) > before, outcome)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -248,29 +252,37 @@ async fn every_pass_checks_discovery_and_retries_only_transient_failures() {
     let mut worker = worker.synchronizer().unwrap();
     let mut router = router.synchronizer().unwrap();
     let mut ingress = ingress.synchronizer().unwrap();
-    for (fault, product, terminal) in [
-        ("", true, false),
+    for (fault, product, outcome) in [
+        ("", true, Outcome::Retry),
         // An unchanged publisher is checked again on the next pass.
-        ("", true, false),
-        ("discovery-unavailable", false, false),
-        ("discovery-missing", false, false),
-        (&*format!("discovery-body:{INCOMPATIBLE}"), false, true),
+        ("", true, Outcome::Retry),
+        (
+            "discovery-unavailable",
+            false,
+            Outcome::Deferred(Deferral::PublisherUnavailable),
+        ),
+        ("discovery-missing", false, Outcome::Retry),
+        (
+            &*format!("discovery-body:{INCOMPATIBLE}"),
+            false,
+            Outcome::Terminal,
+        ),
     ] {
         std::fs::write(&control, fault).unwrap();
         let discovered = lines(&control.with_extension("discovery"));
         assert_eq!(
             pass(&mut worker, &control).await,
-            (product, terminal),
+            (product, outcome),
             "worker {fault:?}"
         );
         assert_eq!(
             pass(&mut router, &control).await,
-            (product, terminal),
+            (product, outcome),
             "router {fault:?}"
         );
         assert_eq!(
             pass(&mut ingress, &control).await,
-            (product, terminal),
+            (product, outcome),
             "ingress {fault:?}"
         );
         assert_eq!(lines(&control.with_extension("discovery")), discovered + 3);

@@ -33,6 +33,23 @@ fn observed_at(response: &AuthorityResponse, offset_ms: i64) -> std::time::Syste
 const QUALIFICATION_BUDGET: Duration = Duration::from_secs(180);
 static DEPLOYED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// How long the ingress init waits for authority before it refuses. The
+/// production window is longer than a publisher restart; these refusals are
+/// expected, so a short window keeps the test from waiting it out.
+const INIT_HOLD: Duration = Duration::from_secs(1);
+
+/// Init holds a request for up to [`INIT_HOLD`]. Give the server another 5
+/// seconds to return the refusal under load.
+async fn assert_init_unavailable(http: &reqwest::Client, url: &str) {
+    let response = http
+        .get(url)
+        .timeout(INIT_HOLD + Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg_attr(
     not(feature = "qualification-tests"),
@@ -116,7 +133,8 @@ async fn autonomous_ingress_keeps_wallet_bindings_during_independent_router_upda
         };
         let ingress =
             ingress_sync::QueryIngress::open(&ingress_root, ingress_config.clone(), 16, 256)
-                .unwrap();
+                .unwrap()
+                .with_hold_window(INIT_HOLD);
         assert!(
             ingress_sync::QueryIngress::open(&ingress_root, ingress_config.clone(), 16, 256)
                 .is_err()
@@ -130,25 +148,11 @@ async fn autonomous_ingress_keeps_wallet_bindings_during_independent_router_upda
         let init_url = format!("{}/v1/enhance/init", ingress_http.url);
         let endpoint = format!("{}/v1/enhance/query", ingress_http.url);
         ingress_sync.poll_once().await.unwrap();
-        assert!(!http
-            .get(&init_url)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success());
+        assert_init_unavailable(&http, &init_url).await;
         worker_sync.poll_once().await.unwrap();
         ingress_sync.poll_once().await.unwrap();
-        assert!(
-            !http
-                .get(&init_url)
-                .send()
-                .await
-                .unwrap()
-                .status()
-                .is_success(),
-            "workers alone do not authorize ingress"
-        );
+        // Workers alone do not authorize ingress.
+        assert_init_unavailable(&http, &init_url).await;
         router_sync.poll_once().await.unwrap();
         ingress_sync.poll_once().await.unwrap();
         let initial: Manifest = http
@@ -391,21 +395,14 @@ async fn autonomous_ingress_keeps_wallet_bindings_during_independent_router_upda
         ingress_http.stop().await;
         drop(ingress_sync);
         drop(ingress);
-        let ingress =
-            ingress_sync::QueryIngress::open(&ingress_root, ingress_config, 16, 256).unwrap();
+        let ingress = ingress_sync::QueryIngress::open(&ingress_root, ingress_config, 16, 256)
+            .unwrap()
+            .with_hold_window(INIT_HOLD);
         let mut ingress_sync = ingress.synchronizer().unwrap();
         let listener = serve(ingress.public_router()).await;
         let init_url = format!("{}/v1/enhance/init", listener.url);
-        assert!(
-            !http
-                .get(&init_url)
-                .send()
-                .await
-                .unwrap()
-                .status()
-                .is_success(),
-            "cached metadata cannot authorize ingress restart"
-        );
+        // Cached metadata cannot authorize ingress restart.
+        assert_init_unavailable(&http, &init_url).await;
         ingress_sync.poll_once().await.unwrap();
         assert!(http
             .get(&init_url)
@@ -419,13 +416,7 @@ async fn autonomous_ingress_keeps_wallet_bindings_during_independent_router_upda
             .withdraw(&Revocation::default())
             .unwrap();
         assert!(ingress_sync.poll_once().await.is_err());
-        assert!(!http
-            .get(&init_url)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success());
+        assert_init_unavailable(&http, &init_url).await;
     })
     .await
     .expect("autonomous ingress wallet flow exceeded qualification budget");

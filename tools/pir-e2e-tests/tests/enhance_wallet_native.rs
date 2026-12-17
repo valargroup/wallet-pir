@@ -52,7 +52,7 @@ async fn wallet_library_decodes_native_two_mask_answers_over_the_distributed_pat
     let metadata_origin = ingress_query.clone();
     let proxy = Router::new()
         .route(
-            "/v1/enhance/query",
+            "/enhance/v1/query",
             post(move |request: Request| {
                 let origin = query_origin.clone();
                 async move {

@@ -119,6 +119,8 @@ pub struct QueryIngress {
     uploads: Arc<Semaphore>,
     upload_capacity: u32,
     reads: Arc<Semaphore>,
+    /// How long `init` waits for withdrawn authority to return.
+    hold: Duration,
     client_uploads: ClientSlots,
     synchronization: Arc<Semaphore>,
     metrics: crate::enhance::http_metrics::HttpMetrics,
@@ -249,12 +251,20 @@ impl QueryIngress {
             uploads: Arc::new(Semaphore::new(uploads)),
             upload_capacity: u32::try_from(uploads)?,
             reads: Arc::new(Semaphore::new(64)),
+            hold: crate::hold::WINDOW,
             client_uploads: ClientSlots::new(4),
             synchronization: Arc::new(Semaphore::new(1)),
             metrics,
             incarnation: hex::encode(rand::random::<[u8; 16]>()),
             _ownership: Arc::new(ownership),
         })
+    }
+    /// Shortens how long `init` waits for withdrawn authority to return.
+    /// Production keeps [`crate::hold::WINDOW`]; tests that expect a refusal
+    /// use a short window instead of waiting it out.
+    pub fn with_hold_window(mut self, window: Duration) -> Self {
+        self.hold = window;
+        self
     }
     pub fn synchronizer(&self) -> Result<Synchronizer, Error> {
         Ok(Synchronizer {
@@ -756,7 +766,7 @@ async fn init(State(r): State<QueryIngress>) -> Response {
             .map_err(|_| overloaded("public reads full"))?;
         // A publisher restart withdraws authority for seconds; wait it out.
         let ((view, guard), held) = crate::hold::until(
-            crate::hold::WINDOW,
+            r.hold,
             |(status, _): &ApiError| *status == StatusCode::SERVICE_UNAVAILABLE,
             || r.active(),
             || unavailable("authority refresh exceeded the restart window"),
