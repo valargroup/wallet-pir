@@ -42,30 +42,32 @@ async fn contract_cutover_and_rollback_gate_distributed_and_unified_startup() {
     use std::time::Duration;
     type Counters = Arc<(AtomicU64, AtomicUsize)>;
     let current = pir_sync_manager::service_discovery::version().major;
-    let counters: Counters = Arc::new((AtomicU64::new(current), AtomicUsize::new(0)));
-    let app = Router::new()
-        .route(
-            pir_sync_manager::service_discovery::PATH,
-            get(|State(counters): State<Counters>| async move {
-                Json(serde_json::json!({"service": "pir-publisher",
-                    "version": format!("{}.0.0", counters.0.load(Ordering::SeqCst))}))
-            }),
-        )
-        .fallback(|State(counters): State<Counters>| async move {
-            counters.1.fetch_add(1, Ordering::SeqCst);
-            StatusCode::SERVICE_UNAVAILABLE
-        })
-        .with_state(counters.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let tls = contract_tls::Tls::start(&upstream).await;
     for unified in [false, true] {
         // The same executable must refuse the new publisher, then be allowed
         // through discovery after publisher rollback. No old process is reused.
         for advertised in [current + 1, current] {
-            counters.0.store(advertised, Ordering::SeqCst);
-            counters.1.store(0, Ordering::SeqCst);
+            // Each start gets its own publisher and TLS terminator. The
+            // terminator forwards every request it has read, so a request a
+            // killed process sent before it died can still reach the
+            // publisher. A shared counter would charge it to the next start.
+            let counters: Counters = Arc::new((AtomicU64::new(advertised), AtomicUsize::new(0)));
+            let app = Router::new()
+                .route(
+                    pir_sync_manager::service_discovery::PATH,
+                    get(|State(counters): State<Counters>| async move {
+                        Json(serde_json::json!({"service": "pir-publisher",
+                            "version": format!("{}.0.0", counters.0.load(Ordering::SeqCst))}))
+                    }),
+                )
+                .fallback(|State(counters): State<Counters>| async move {
+                    counters.1.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::SERVICE_UNAVAILABLE
+                })
+                .with_state(counters.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let tls = contract_tls::Tls::start(&upstream).await;
             let temp = tempfile::tempdir().unwrap();
             let socket = || {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -131,9 +133,10 @@ async fn contract_cutover_and_rollback_gate_distributed_and_unified_startup() {
                 child.kill().await.unwrap();
                 child.wait().await.unwrap();
             }
+            drop(tls);
+            server.abort();
         }
     }
-    server.abort();
 }
 
 #[test]
