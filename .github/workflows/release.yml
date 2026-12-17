@@ -94,8 +94,17 @@ jobs:
           mkdir -p "$out/fixtures"
           cp tools/deploy/pir-probe "$out/"
           fixture=tools/deploy/probe/transparent-history.json
-          if ! test -f "$fixture" || ! jq -e '.schema == "transparent-shard-v13"' "$fixture" >/dev/null; then
-            echo "::error::Generate and validate the History probe from the first sealed mainnet v13 publication"
+          pins=tools/deploy/probe/transparent-history.pins.json
+          # Verify transparent shards (export_oracle) writes both files. The
+          # pins tie the committed fixture to the map and anchor the node checked.
+          if ! test -f "$fixture" || ! test -f "$pins" ||
+              ! jq -e '.schema == "transparent-shard-v13"' "$fixture" >/dev/null ||
+              ! jq -es --arg sha "$(sha256sum "$fixture" | cut -d' ' -f1)" '
+                .[0] as $f | .[1] as $p
+                | $p.schema == $f.schema and $p.fixture_sha256 == $sha
+                and $p.map_sha256 == $f.source_map_sha256 and $p.tables == ($f.tables | length)
+                and $p.anchor_checked == "node getblockhash"' "$fixture" "$pins" >/dev/null; then
+            echo "::error::Commit the History probe and its pins from Verify transparent shards with export_oracle"
             exit 1
           fi
           cp tools/deploy/probe/*.json "$out/fixtures/"

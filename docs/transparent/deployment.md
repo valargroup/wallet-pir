@@ -77,26 +77,32 @@ has no schema field. Keep the verified publication immutable.
 ### Qualify the mainnet probe
 
 Generate the probe from the first verified mainnet v13 publication with sealed
-directories and pages in both tiers. The release workflow requires the v13 probe.
+directories and pages in both tiers. The release workflow requires the v13 probe
+and its pins.
 The [v12 capture](https://github.com/valargroup/wallet-pir/blob/b35fd1fe0588b7c98854c2df4e86e594cda69db1/tools/deploy/probe/transparent-history.json) remains in Git history.
 
+Run **Verify transparent shards** with `rebuild_all` and `export_oracle` on the
+publication directory. The export requires a failure-free rebuild of every
+shard. It then runs the exporter and the validator:
+
 ```sh
-CANDIDATE="$REPORTS/transparent-history.json"
 python3 tools/transparent/scripts/activity-query-fixture.py \
-  --shard-dir "$PUBLICATION" --representative --out "$CANDIDATE"
+  --shard-dir "$PUBLICATION" --representative --out transparent-history.json
 python3 tools/enhance/scripts/transparent-canary-pins.py \
-  --fixture "$CANDIDATE" --shard-map "$PUBLICATION/shards.json" \
-  --rpc-url "$RPC" --cookie "$COOKIE" >"$REPORTS/pins.json"
-cat "$REPORTS/pins.json"
+  --fixture transparent-history.json --shard-map "$PUBLICATION/shards.json" \
+  --rpc-url "$RPC" --cookie "$COOKIE" >transparent-history.pins.json
 ```
 
 The exporter verifies the file length and SHA-256 of each selected segment.
 It chooses one occupied sealed table per traffic group and keeps the encoded
 fixture below the validator's 2 MiB input limit. The validator checks each
 revision against the map and checks the highest selected terminal block
-against the node. Review the four tables, hashes and anchor. Copy the candidate
-to `tools/deploy/probe/transparent-history.json` and commit it. Publish that
-commit as the release. Never derive expected bytes from a query-server answer.
+against the node. The `transparent-history-oracle` artifact holds both files
+and the verification report. Review the four tables, hashes and anchor. Copy
+both files to `tools/deploy/probe/` and commit them. The release workflow
+refuses a probe whose digest, map, table count or node check differs from its
+pins. Publish that commit as the release. Never derive expected bytes from a
+query-server answer.
 
 ### Deploy and check the first release
 
@@ -113,10 +119,12 @@ commit as the release. Never derive expected bytes from a query-server answer.
    Run the canary against the Transparent origin with the pins from the node.
 
    ```sh
-   quality-canary --url "$ORIGIN" --fixture "$CANDIDATE" --all \
-     --fixture-sha256 "$(jq -er .fixture_sha256 "$REPORTS/pins.json")" \
-     --anchor-height "$(jq -er .anchor_height "$REPORTS/pins.json")" \
-     --anchor-hash "$(jq -er .anchor_hash "$REPORTS/pins.json")" \
+   FIXTURE=tools/deploy/probe/transparent-history.json
+   PINS=tools/deploy/probe/transparent-history.pins.json
+   quality-canary --url "$ORIGIN" --fixture "$FIXTURE" --all \
+     --fixture-sha256 "$(jq -er .fixture_sha256 "$PINS")" \
+     --anchor-height "$(jq -er .anchor_height "$PINS")" \
+     --anchor-hash "$(jq -er .anchor_hash "$PINS")" \
      --rpc-url "$RPC" --cookie "$COOKIE"
    ```
 
