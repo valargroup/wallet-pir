@@ -46,7 +46,7 @@ enum Fault {
     RetryMap,
     RetryPageSetup,
     Advance,
-    SlowFirstFilter,
+    WaitForThirdWallet,
     RequestTimeout { private: bool },
 }
 async fn service(dir: &Path, fault: Fault) -> (String, ServiceState) {
@@ -54,9 +54,11 @@ async fn service(dir: &Path, fault: Fault) -> (String, ServiceState) {
     let published_map = serde_json::to_value(&set.map).unwrap();
     let state = ServiceState::build(set, ServiceConfig::default()).unwrap();
     let map_calls = Arc::new(AtomicUsize::new(0));
+    let third_wallet = Arc::new(tokio::sync::Notify::new());
     let app = router(state.clone()).layer(middleware::from_fn(
         move |request: axum::extract::Request, next: Next| {
             let calls = map_calls.clone();
+            let third_wallet = third_wallet.clone();
             let mut advanced_map = published_map.clone();
             async move {
                 let path = request.uri().path();
@@ -81,8 +83,28 @@ async fn service(dir: &Path, fault: Fault) -> (String, ServiceState) {
                 }
                 if path.ends_with("/filter") {
                     match fault {
-                        Fault::SlowFirstFilter if calls.fetch_add(1, Ordering::SeqCst) == 0 => {
-                            tokio::time::sleep(Duration::from_millis(250)).await
+                        // Each preparation requests shard zero once. Hold the first
+                        // wallet until the next queued wallet uses the freed slot.
+                        Fault::WaitForThirdWallet if path.ends_with("/shards/0/filter") => {
+                            match calls.fetch_add(1, Ordering::SeqCst) {
+                                0 => {
+                                    if tokio::time::timeout(
+                                        Duration::from_secs(10),
+                                        third_wallet.notified(),
+                                    )
+                                    .await
+                                    .is_err()
+                                    {
+                                        return (
+                                            StatusCode::SERVICE_UNAVAILABLE,
+                                            "third wallet never started",
+                                        )
+                                            .into_response();
+                                    }
+                                }
+                                2 => third_wallet.notify_one(),
+                                _ => {}
+                            }
                         }
                         Fault::SlowFilter => tokio::time::sleep(Duration::from_secs(30)).await,
                         Fault::RefuseFilter => {
@@ -764,21 +786,19 @@ async fn preparation_cache_and_queue_preserve_exact_recoveries() {
         c["required_from"] = json!(common::FIRST + 1);
     }
     fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
-    let (base, _) = service(dir.path(), Fault::SlowFirstFilter).await;
-    let mut config = json!({"schema":"transparent-scenario-v1","name":"cache","mode":"wave","sample":"sample.json","shard_url":base,"profiles":{"test":3},"recovery_deadline_seconds":120,"preparation_cache":"reuse","preparation_cache_dir":dir.path().join("cache")});
+    let (base, _) = service(dir.path(), Fault::WaitForThirdWallet).await;
+    let mut config = json!({"schema":"transparent-scenario-v1","name":"cache","preparation_concurrency":2,"mode":"wave","sample":"sample.json","shard_url":base,"profiles":{"test":3},"recovery_deadline_seconds":120,"preparation_cache":"reuse","preparation_cache_dir":dir.path().join("cache")});
     let cold = run_config(dir.path(), "cold", config.clone()).await;
     assert_eq!(cold["success"], true, "{cold}");
     assert_eq!(cold["preparation_status"]["cached"], 0);
     assert_eq!(cold["preparation_status"]["complete"], 3);
     let batches = cold["preparation"].as_array().unwrap();
-    let third = &batches[2]["users"][0];
+    let third_start = batches[2]["users"][0]["started_at"].as_f64().unwrap();
+    let finish = |i: usize| batches[i]["users"][0]["finished_at"].as_f64().unwrap();
+    let (first, second) = (finish(0), finish(1));
     assert!(
-        third["started_at"].as_f64().unwrap()
-            < batches[..2]
-                .iter()
-                .map(|b| b["users"][0]["finished_at"].as_f64().unwrap())
-                .fold(0.0, f64::max),
-        "next wallet must start before the slow wallet finishes"
+        first.min(second) <= third_start && third_start < first.max(second),
+        "the third wallet must reuse exactly one freed slot: {batches:?}"
     );
     let warm = run_config(dir.path(), "warm", config.clone()).await;
     assert_eq!(warm["success"], true, "{warm}");
