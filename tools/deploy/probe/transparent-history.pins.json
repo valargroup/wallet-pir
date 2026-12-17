@@ -1,0 +1,1 @@
+{"schema": "transparent-shard-v13", "fixture_sha256": "32e7dc5e84df476f2f08c28f90c04cb0ca898ed604e82cd17a0137982c0cc26b", "map_sha256": "029d6a5299d249accee7f9bff9d4656271be0512d3759cfbd98be6663b60727f", "tables": 4, "anchor_height": 3669719, "anchor_hash": "0000000000f611135cc73a1999772b8607551a7741c193864b5da11ca171f0d8", "anchor_checked": "node getblockhash"}
