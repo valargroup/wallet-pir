@@ -1,10 +1,31 @@
 # Transparent PIR status
 
-Latest retained observations are dated 2026-10-19; milestone acceptance remains separately scoped. The target remains an opt-in, recovery-only macOS beta on
+Latest retained observations are dated 2026-12-17; milestone acceptance remains separately scoped. The target remains an opt-in, recovery-only macOS beta on
 existing infrastructure. **M0, M1 and M2 are accepted; M3 is partially validated;
 M4–M6 are open.** This records observed progress, not a new live fleet health
 check. [Remaining work](remaining-work.md) is the authoritative outstanding
 checklist; [deployment](deployment.md) owns operating targets.
+
+## First mainnet v13 History publication, 2026-12-17
+
+[Publish 50008917987](https://github.com/valargroup/wallet-pir/actions/runs/50008917987)
+built a v13 set from the v4 History journal with tools at `3ce2b3e6`. It has 33
+shards covering 0–3,684,172: 12 archive shards on `decoupled-32k-32k` below
+3,137,112 and 21 recent shards on `decoupled-2k-8k`. Every shard publishes a
+directory choice table under `zcash-transparent-range-v2`.
+[Inventory 50001839673](https://github.com/valargroup/wallet-pir/actions/runs/50001839673)
+matched the anchor hash `00000000000fb7a250bb0ffb1ff78f680f7ba5d4679d0c3a00c4afc091d57a30`
+against the node and derived the six-month cutoff, 3,137,112. The map SHA-256 is
+`029d6a5299d249accee7f9bff9d4656271be0512d3759cfbd98be6663b60727f`, and the set
+takes 24.4 GiB.
+
+[Verify 50023730666](https://github.com/valargroup/wallet-pir/actions/runs/50023730666)
+rebuilt all 33 shards from the journal with zero failures.
+[Verify 50029983221](https://github.com/valargroup/wallet-pir/actions/runs/50029983221)
+repeated the full rebuild and exported the History probe in `tools/deploy/probe/`.
+Its four tables come from sealed recent shard 31 and archive shard 11. The node
+confirmed the highest selected terminal block, 3,669,719. No host serves this
+publication yet, and production History stays on v12.
 
 ## HTTPS controller-update campaign, 2026-10-19
 
