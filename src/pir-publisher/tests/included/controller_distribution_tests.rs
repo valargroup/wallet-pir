@@ -1050,12 +1050,25 @@ async fn full_history_http_holdings_include_archive_runtimes() {
     .unwrap()
     .with_full_holdings();
     manager.poll_once().await.unwrap();
-    let status = manager
-        .live()
-        .unwrap()
-        .command(pir_query_server::transparent::history::live::Command::Status)
+    // poll_once starts prewarming in the background. Read the counters after
+    // the worker has finished loading every assigned runtime.
+    async fn warm_status(
+        live: pir_query_server::transparent::history::live::LiveService,
+    ) -> serde_json::Value {
+        use pir_query_server::transparent::history::live::Command;
+        use std::time::Duration;
+
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while live.command(Command::Status).await.unwrap()["warm"] != true {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
         .await
-        .unwrap();
+        .expect("History worker did not finish prewarming");
+        live.command(Command::Status).await.unwrap()
+    }
+
+    let status = warm_status(manager.live().unwrap()).await;
     assert_eq!(status["runtimes"]["built"], 0);
     assert_eq!(status["runtimes"]["shipped_fallbacks"], 0);
     assert!(status["runtimes"]["shipped"].as_u64().unwrap() > 0);
@@ -1095,12 +1108,7 @@ async fn full_history_http_holdings_include_archive_runtimes() {
         1,
         "no new staging tree"
     );
-    let status = restarted
-        .live()
-        .unwrap()
-        .command(pir_query_server::transparent::history::live::Command::Status)
-        .await
-        .unwrap();
+    let status = warm_status(restarted.live().unwrap()).await;
     assert_eq!(status["runtimes"]["built"], 0);
     assert_eq!(status["runtimes"]["shipped_fallbacks"], 0);
     let again = restarted.poll_once().await.unwrap();
