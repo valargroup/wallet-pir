@@ -62,11 +62,7 @@ jobs:
     steps:
       - name: Set paths
         run: |
-          {
-            echo "PIR_INVENTORY=$RUNNER_TEMP/pir-deploy/inventory"
-            echo "PIR_SSH_CONFIG=$RUNNER_TEMP/pir-deploy/ssh_config"
-            echo "LOG=$RUNNER_TEMP/pir-deploy-$GITHUB_RUN_ID.log"
-          } >>"$GITHUB_ENV"
+          echo "LOG=$RUNNER_TEMP/pir-deploy-$GITHUB_RUN_ID.log" >>"$GITHUB_ENV"
       - name: Check the request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -92,33 +88,19 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Prepare inventory and SSH identity
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.WALLET_PIR_DEPLOY_SSH_KEY }}
-          INVENTORY: ${{ vars.PIR_DEPLOY_INVENTORY }}
-          SSH_HOSTS: ${{ vars.PIR_DEPLOY_SSH_CONFIG }}
-          KNOWN_HOSTS: ${{ vars.PIR_DEPLOY_KNOWN_HOSTS }}
+        uses: ./.github/actions/pir-deploy-access
+        with:
+          ssh-key: ${{ secrets.WALLET_PIR_DEPLOY_SSH_KEY }}
+          inventory: ${{ vars.PIR_DEPLOY_INVENTORY }}
+          ssh-config: ${{ vars.PIR_DEPLOY_SSH_CONFIG }}
+          known-hosts: ${{ vars.PIR_DEPLOY_KNOWN_HOSTS }}
+      - name: Show the deploy key
         run: |
-          set -euo pipefail
-          : "${DEPLOY_SSH_KEY:?deployment SSH key missing}"
-          : "${INVENTORY:?PIR_DEPLOY_INVENTORY missing}"
-          : "${SSH_HOSTS:?PIR_DEPLOY_SSH_CONFIG missing}"
-          : "${KNOWN_HOSTS:?PIR_DEPLOY_KNOWN_HOSTS missing}"
-          dir="$RUNNER_TEMP/pir-deploy"
-          install -m 0700 -d "$dir"
-          printf '%s\n' "$DEPLOY_SSH_KEY" >"$dir/key"
-          printf '%s\n' "$KNOWN_HOSTS" >"$dir/known_hosts"
-          printf '%s\n' "$INVENTORY" >"$PIR_INVENTORY"
-          {
-            printf '%s\n\n' "$SSH_HOSTS"
-            printf 'Host *\n  IdentityFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n' \
-              "$dir/key" "$dir/known_hosts"
-          } >"$PIR_SSH_CONFIG"
-          chmod 0600 "$dir"/*
           {
             echo '### Deploy key'
             echo 'Hosts must authorize this public key for root:'
             echo '```'
-            ssh-keygen -y -f "$dir/key"
+            ssh-keygen -y -f "$RUNNER_TEMP/pir-deploy/key"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
       - name: Update pirctl on every host

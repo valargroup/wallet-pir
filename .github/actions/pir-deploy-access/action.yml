@@ -1,0 +1,50 @@
+name: pir-deploy access
+description: >-
+  Write the Deploy inventory, SSH key, pinned host keys and SSH config that
+  tools/deploy/pir-deploy uses, and export PIR_INVENTORY and PIR_SSH_CONFIG.
+  Every workflow that reaches the fleet uses these files, so a host or key
+  change in the production environment reaches all of them at once.
+inputs:
+  ssh-key:
+    description: The WALLET_PIR_DEPLOY_SSH_KEY secret
+    required: true
+  inventory:
+    description: The PIR_DEPLOY_INVENTORY variable
+    required: true
+  ssh-config:
+    description: The PIR_DEPLOY_SSH_CONFIG variable (host aliases)
+    required: true
+  known-hosts:
+    description: The PIR_DEPLOY_KNOWN_HOSTS variable (pinned host keys)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Write inventory and SSH identity
+      shell: bash
+      env:
+        DEPLOY_SSH_KEY: ${{ inputs.ssh-key }}
+        INVENTORY: ${{ inputs.inventory }}
+        SSH_HOSTS: ${{ inputs.ssh-config }}
+        KNOWN_HOSTS: ${{ inputs.known-hosts }}
+      run: |
+        set -euo pipefail
+        : "${DEPLOY_SSH_KEY:?deployment SSH key missing}"
+        : "${INVENTORY:?PIR_DEPLOY_INVENTORY missing}"
+        : "${SSH_HOSTS:?PIR_DEPLOY_SSH_CONFIG missing}"
+        : "${KNOWN_HOSTS:?PIR_DEPLOY_KNOWN_HOSTS missing}"
+        dir="$RUNNER_TEMP/pir-deploy"
+        install -m 0700 -d "$dir"
+        printf '%s\n' "$DEPLOY_SSH_KEY" >"$dir/key"
+        printf '%s\n' "$KNOWN_HOSTS" >"$dir/known_hosts"
+        printf '%s\n' "$INVENTORY" >"$dir/inventory"
+        {
+          printf '%s\n\n' "$SSH_HOSTS"
+          printf 'Host *\n  IdentityFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n' \
+            "$dir/key" "$dir/known_hosts"
+        } >"$dir/ssh_config"
+        chmod 0600 "$dir"/*
+        {
+          echo "PIR_INVENTORY=$dir/inventory"
+          echo "PIR_SSH_CONFIG=$dir/ssh_config"
+        } >>"$GITHUB_ENV"
