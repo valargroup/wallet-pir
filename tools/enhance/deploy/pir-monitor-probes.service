@@ -1,0 +1,19 @@
+[Unit]
+Description=Verify the deployed Status and Transparent History probes
+After=network-online.target pir-monitor.service
+
+[Service]
+Type=oneshot
+User=pir-monitor
+Group=pir-monitor
+LoadCredential=github-read:/etc/pir-monitor/credentials/github-read
+LoadCredential=chain-rpc-cookie:/etc/pir-monitor/credentials/chain-rpc-cookie
+ExecStart=/opt/pir-monitor/monitor-probes.py update
+TimeoutStartSec=15min
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pir-monitor
+Environment=HOME=/var/lib/pir-monitor
+PrivateTmp=true
+ProtectHome=true
+NoNewPrivileges=true
+UMask=0077
