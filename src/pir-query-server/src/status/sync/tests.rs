@@ -1079,6 +1079,37 @@ async fn expired_inventory_keeps_the_status_poll_cadence() {
     server.abort();
 }
 
+/// `GET /v1/status/init` for an expired view refuses only after the production
+/// restart window. The handler still waits that long; this advances the test
+/// clock instead of sleeping it.
+async fn init_through_restart_window(router: Router) -> axum::response::Response {
+    use axum::body::Body;
+    use tower::ServiceExt;
+    tokio::time::pause();
+    let pending = tokio::spawn(async move {
+        router
+            .oneshot(
+                axum::http::Request::get("/v1/status/init")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    });
+    let step = Duration::from_millis(250);
+    let mut advanced = Duration::ZERO;
+    while !pending.is_finished() && advanced <= crate::hold::WINDOW {
+        tokio::task::yield_now().await;
+        if pending.is_finished() {
+            break;
+        }
+        tokio::time::advance(step).await;
+        advanced += step;
+    }
+    tokio::time::resume();
+    pending.await.expect("expired init")
+}
+
 /// Run the real HTTPS lifecycle before asking its production polling wrapper
 /// for the next deadline. No twenty-second wall-clock sleep is needed.
 #[tokio::test]
@@ -1136,15 +1167,19 @@ async fn status_polling_reserves_time_for_a_fresh_handover() {
         // Faster synchronization never makes an expired view answer a wallet.
         let mut router = service.clone();
         router.role = Role::Router;
-        let response = router
-            .query_routes()
-            .oneshot(
-                axum::http::Request::get("/v1/status/init")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = if age > MAX_AGE_MS {
+            init_through_restart_window(router.query_routes()).await
+        } else {
+            router
+                .query_routes()
+                .oneshot(
+                    axum::http::Request::get("/v1/status/init")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        };
         assert_eq!(
             response.status(),
             if age > MAX_AGE_MS {

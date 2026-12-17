@@ -82,7 +82,9 @@ Required CLI features are enabled for binary unit targets. Ordinary cache,
 identity and fault matrices exercise one native column instance with the real
 ring parameters. These component fixtures are not advertised publication
 geometries. Independent history oracles retain the 16-bit native profile, and
-HTTP checks retain registered publication geometries and real history rows. Publisher tests share immutable
+HTTP checks retain registered publication geometries and real history rows.
+Wallet-read restart refusals still use the production 15-second hold; unit
+tests advance that hold on the test clock. Publisher tests share immutable
 producer bytes and generated certificate material; writable state, listeners,
 trust checks and fault controls remain fresh. Receiver segment fixtures with
 identical inputs are built once per process. A query reused within one recovery

@@ -1061,7 +1061,9 @@ mod tests {
             .unwrap();
         (status, body.to_vec())
     }
-    #[tokio::test]
+    // Unready `/init` waits out the production restart window once per prefix.
+    // The test clock advances that wait; the window itself stays 15 seconds.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn canonical_and_legacy_public_paths_reach_the_same_handlers() {
         let (_root, ingress) = ingress();
         let session = "00".repeat(32);

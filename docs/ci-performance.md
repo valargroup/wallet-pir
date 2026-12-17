@@ -121,7 +121,9 @@ deleted because the runtime tests already check rejection and recovery. Keep
 distinct validation rules and meaningful boundaries; additional interior values
 do not need another encrypted retrieval. Roster-loop tests wait for observed
 membership and cancellation with test-local polling, rather than sleeping through
-production intervals. Production deadlines and the correctness budgets are unchanged.
+production intervals. Wallet-read restart refusals still use the production
+15-second hold; unit tests advance that hold on the test clock.
+Production deadlines and the correctness budgets are unchanged.
 The fast 67-record hint oracle prepares one reference runtime, serves the
 encoded hint over HTTP, and checks the pinned digest. It does not build the
 reference packing artifact: that object is larger than 512 MiB for the smallest

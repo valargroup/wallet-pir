@@ -210,7 +210,10 @@ mod tests {
     /// Before any component holds authorized material the process is not
     /// eligible, wallets get the ordinary temporary refusal, and a second
     /// process cannot open the same state.
-    #[tokio::test]
+    ///
+    /// Each unready `/init` waits out the production restart window. The test
+    /// clock advances that wait; the window itself stays 15 seconds.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn unsynchronized_combined_role_is_not_ready_and_refuses_wallets() {
         let root = tempfile::tempdir().unwrap();
         let role = combined(root.path());
