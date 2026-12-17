@@ -603,26 +603,62 @@ The existing Enhance canary remains unchanged. A probe's `service` is one of
 `txid-quality-canary`, one private `/v2/txid` lookup checked against a pinned
 entry hash ([Transparent deployment](../transparent/deployment.md#independent-canaries-under-v2)).
 
-Releases do not update these probes: each command names a binary installed by
-hand on the monitor host, and `pir-monitor` reads the config only at start. The
-Status probe decodes the manifest's anchor block, so a build that predates a
-network upgrade fails every run once the upgrade activates, reporting
-`block_undecodable`. Before an upgrade activates, install each probe from a
-release that supports it (for Status, the `pir-publisher` in the release's
-`pir-probe.tar.gz`, run as `pir-publisher status probe-live`), run its command by
-hand on the monitor host, then restart `pir-monitor`.
+### Keep Status and History probes current
 
-The Transparent canary refuses with `oracle_invalid` whenever the service's shard
-schema differs from its fixture's, so a schema cutover fails it on every sample
-until both change. Give it the continuous load's fixture (for v11,
-`/srv/transparent-activity/canonical-load/v11/fixture.json`, exported from the
-gate-verified initial publication) and derive its pins with
-`tools/enhance/scripts/transparent-canary-pins.py --fixture FILE --shard-map
-<live publication>/shards.json --rpc-url URL --cookie FILE`. It refuses a fixture
-naming any revision the live map no longer serves sealed, and prints the fixture
-SHA-256 and the anchor: the terminal block of the highest fixture shard, checked
-at the node. Rebuild the canary from source that supports the new schema; its
-query binds to the fixture's schema, not to the compiled default.
+Status decodes the manifest anchor block. An old decoder can report
+`block_undecodable` after activation. History reports `oracle_invalid` when
+the service no longer serves the fixture's schema or sealed revisions.
+
+By default the operator installs both commands manually and restarts
+`pir-monitor`. To follow deployments automatically, install the timer below
+once on the independent monitor. Keep the deployment SSH restrictions in place.
+The monitor needs Python 3, a GitHub CLI with the attestation verification flags
+in [monitor-probes.py](../../tools/enhance/scripts/monitor-probes.py), and a
+read-only GitHub credential for Actions, contents and attestations. Provision
+that credential in the root-only file `/etc/pir-monitor/credentials/github-read`.
+Use the same local node cookie source as the existing monitor drop-in.
+
+Keep `/etc/pir-monitor/service-probes.json` as the original, working fallback.
+It must be readable by the monitor account. Status must invoke
+`pir-publisher status probe-live`. History must use the four separate pin
+flags accepted by `retarget-transparent-quality.py`. Both commands must pass
+`--cookie PATH` for the monitor's own node. Check the configured origins.
+The timer uses its own systemd copy of the same cookie for preflight.
+
+Run these commands in Bash as the host operator from a reviewed checkout.
+
+```bash
+set -eu
+install -m 0755 tools/enhance/scripts/{monitor-probes,retarget-transparent-quality}.py /opt/pir-monitor/
+install -m 0644 tools/enhance/deploy/pir-monitor-probes.{service,timer} /etc/systemd/system/
+install -d /etc/systemd/system/pir-monitor.service.d
+umask 077
+/opt/pir-monitor/monitor-probes.py config > /etc/pir-monitor/managed-probes.json
+chown root:pir-monitor /etc/pir-monitor/managed-probes.json
+chmod 0640 /etc/pir-monitor/managed-probes.json
+printf '%s\n' '[Service]' 'Environment=PIR_MONITOR_SERVICE_PROBES_CONFIG=/etc/pir-monitor/managed-probes.json' \
+  > /etc/systemd/system/pir-monitor.service.d/95-managed-probes.conf
+systemctl daemon-reload
+systemctl restart pir-monitor
+systemctl enable --now pir-monitor-probes.timer
+```
+
+The timer checks every five minutes. A successful main deployment of the
+publisher, all products, Status, Transparent or a breaking product records
+the release commit. Dry runs and rollbacks do not nominate releases.
+The monitor verifies GitHub provenance for the exact main release bundle,
+runs a positive Status lookup and checks every History table against the
+node-checked pins. Both checks must pass for the same deployment. Each new
+probe invocation then reads the new commands. The monitor keeps its incident
+state and needs no restart for these updates.
+
+Check `journalctl -u pir-monitor-probes.service`, the revision in
+`/var/lib/pir-monitor/probes/active.json` and subsequent canary samples.
+A failed update leaves existing commands active. GitHub retains the deployment
+record for 30 days. For a rollback, stop and disable the timer, stop any running
+updater, restore verified compatible commands in the original configuration,
+remove the managed drop-in and reload systemd before restarting the monitor.
+Retain the previous probe directories while any command uses them.
 
 New alert families have independent modes, all defaulting to `shadow`:
 `PIR_APM_QUALITY_ALERT_MODE` for the shared `quality` family (history writes,

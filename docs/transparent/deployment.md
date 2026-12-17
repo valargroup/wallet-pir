@@ -98,11 +98,15 @@ It chooses one occupied sealed table per traffic group and keeps the encoded
 fixture below the validator's 2 MiB input limit. The validator checks each
 revision against the map and checks the highest selected terminal block
 against the node. The `transparent-history-oracle` artifact holds both files
-and the verification report. Review the four tables, hashes and anchor. Copy
-both files to `tools/deploy/probe/` and commit them. The release workflow
-refuses a probe whose digest, map, table count or node check differs from its
-pins. Publish that commit as the release. Never derive expected bytes from a
-query-server answer.
+and the verification report. On main, run **Verify transparent shards** with
+`rebuild_all`, `export_oracle` and `open_oracle_pr` enabled. The hosted job
+proposes only `tools/deploy/probe/transparent-history.json` and its sibling
+`transparent-history.pins.json`. Review the four tables, hashes and anchor
+against the verifier report and node before merging. If the repository disables
+automatic PRs, copy both files from the verified artifact to
+`tools/deploy/probe/` and commit them. Release checks that the fixture matches
+its pins and attests the probe bundle. Deploy the reviewed commit. Never derive
+expected bytes from a query-server answer.
 
 ### Deploy and check the first release
 
@@ -128,8 +132,9 @@ query-server answer.
      --rpc-url "$RPC" --cookie "$COOKIE"
    ```
 
-4. Retarget the independent canary with
-   `tools/enhance/scripts/retarget-transparent-quality.py`. Check
+4. Confirm the [independent monitor update](../enhance/observability-alerting.md#keep-status-and-history-probes-current).
+   For a manual installation, use `tools/enhance/scripts/retarget-transparent-quality.py`
+   and refresh the Status decoder separately. Check
    [monitoring](../enhance/observability-alerting.md), wallet recovery and
    tail publication before admitting traffic. Record the release, map, probe
    and anchor hashes with the qualification results.

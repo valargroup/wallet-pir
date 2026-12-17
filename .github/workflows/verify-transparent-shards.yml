@@ -38,6 +38,11 @@ on:
         required: false
         default: false
         type: boolean
+      open_oracle_pr:
+        description: Propose the exported fixture and node pins for review on main
+        required: false
+        default: false
+        type: boolean
       seed:
         required: false
         default: "1"
@@ -59,6 +64,9 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Require main and a verified export for the fixture PR
+        if: inputs.open_oracle_pr && (!inputs.export_oracle || github.ref != 'refs/heads/main')
+        run: exit 1
       - name: Validate inputs
         env:
           SHA: ${{ inputs.ref }}
@@ -73,6 +81,15 @@ jobs:
           [[ "$DATA_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "data_dir must be an absolute path"; exit 1; }
           [[ "$REBUILD" =~ ^[0-9]+$ && "$SEED" =~ ^[0-9]+$ ]] || { echo "rebuild and seed must be numbers"; exit 1; }
           sudo test -f "$SHARD_DIR/shards.json" || { echo "$SHARD_DIR holds no shards.json"; exit 1; }
+
+      - name: Require a verifier from main for the fixture proposal
+        if: inputs.open_oracle_pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.ref }}
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$SHA" --jq .status)
+          [[ "$status" == identical || "$status" == behind ]]
 
       - name: Require a full rebuild of the initial mainnet publication
         if: inputs.export_oracle
@@ -175,10 +192,13 @@ jobs:
           sudo jq -e '.network == "main" and .profile == "zcash-transparent-range-v2"' "$SHARD_DIR/shards.json" >/dev/null ||
             fail "$SHARD_DIR/shards.json is not a mainnet range-v2 map"
           mkdir oracle
+          # The runner owns the output files. Only the readers need sudo.
+          # shellcheck disable=SC2024
           sudo nice -n 19 python3 tools/transparent/scripts/activity-query-fixture.py \
             --shard-dir "$SHARD_DIR" --representative --out - >oracle/transparent-history.json
           # Release packaging requires these two files, under these names, in
           # tools/deploy/probe/.
+          # shellcheck disable=SC2024
           sudo python3 tools/enhance/scripts/transparent-canary-pins.py \
             --fixture oracle/transparent-history.json --shard-map "$SHARD_DIR/shards.json" \
             --rpc-url http://127.0.0.1:8232 --cookie /root/.cache/zakura/.cookie >oracle/transparent-history.pins.json
@@ -205,3 +225,54 @@ jobs:
           name: transparent-verify
           path: verify/
           if-no-files-found: error
+
+  propose:
+    needs: verify
+    if: inputs.open_oracle_pr && inputs.export_oracle && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: transparent-history-oracle
+          path: ${{ runner.temp }}/oracle
+      - name: Propose the two reviewed inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd tools/deploy/probe
+          src="$RUNNER_TEMP/oracle"
+          fixture=transparent-history.json
+          pins=transparent-history.pins.json
+          cp "$src/$fixture" "$fixture"
+          cp "$src/$pins" "$pins"
+          python3 ../check-history-oracle.py
+          digest=$(jq -r .map_sha256 "$pins")
+          branch="automation/history-$digest"
+          if [[ -n $(gh pr list --state all --head "$branch" --base main --json number --jq '.[].number') ]]; then
+            echo "Already proposed on $branch"
+            exit 0
+          fi
+          git switch -c "$branch"
+          git add -- "$fixture" "$pins"
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Refresh the verified Transparent History fixture and node pins'
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            git fetch origin "refs/heads/$branch"
+            git diff --exit-code HEAD FETCH_HEAD
+          else
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          {
+            echo "Review the sealed History samples from [full verification]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            echo
+            jq -r '"- Schema `\(.schema)`","- Map `\(.map_sha256)`","- Fixture `\(.fixture_sha256)`","- Block \(.anchor_height) at `\(.anchor_hash)`"' "$pins"
+            jq -r '"- Verifier `\(.tool_sha)`"' "$src/verify.json"
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --base main --head "$branch" --title "Refresh History samples at block $(jq .anchor_height "$pins")" \
+            --body-file "$RUNNER_TEMP/body.md"

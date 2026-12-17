@@ -146,3 +146,21 @@ jobs:
       - name: Remove SSH material
         if: always()
         run: rm -rf "$RUNNER_TEMP/pir-deploy" "$LOG"
+
+  monitor-target:
+    needs: deploy
+    if: >-
+      github.ref == 'refs/heads/main' && !inputs.dry_run &&
+      (inputs.mode == 'publisher' || inputs.mode == 'all' ||
+       (inputs.mode == 'product' && (inputs.breaking || inputs.target == 'status' || inputs.target == 'transparent')))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Record the deployed revision for the independent monitor
+        env:
+          SHA: ${{ inputs.sha }}
+        run: printf '%s\n' "$SHA" > revision
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: monitor-target
+          path: revision
+          retention-days: 30

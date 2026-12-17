@@ -70,6 +70,10 @@ jobs:
 
   probe:
     name: Build pir-probe
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -93,25 +97,17 @@ jobs:
           out="$RUNNER_TEMP/pir-probe"
           mkdir -p "$out/fixtures"
           cp tools/deploy/pir-probe "$out/"
-          fixture=tools/deploy/probe/transparent-history.json
-          pins=tools/deploy/probe/transparent-history.pins.json
-          # Verify transparent shards (export_oracle) writes both files. The
-          # pins tie the committed fixture to the map and anchor the node checked.
-          if ! test -f "$fixture" || ! test -f "$pins" ||
-              ! jq -e '.schema == "transparent-shard-v13"' "$fixture" >/dev/null ||
-              ! jq -es --arg sha "$(sha256sum "$fixture" | cut -d' ' -f1)" '
-                .[0] as $f | .[1] as $p
-                | $p.schema == $f.schema and $p.fixture_sha256 == $sha
-                and $p.map_sha256 == $f.source_map_sha256 and $p.tables == ($f.tables | length)
-                and $p.anchor_checked == "node getblockhash"' "$fixture" "$pins" >/dev/null; then
-            echo "::error::Commit the History probe and its pins from Verify transparent shards with export_oracle"
-            exit 1
-          fi
+          (cd tools/deploy/probe && python3 ../check-history-oracle.py)
           cp tools/deploy/probe/*.json "$out/fixtures/"
           for bin in enhance-pir-cli pir-publisher quality-canary txid-quality-canary receiver-probe; do
             cp "$CARGO_TARGET_DIR/release-fast/$bin" "$out/"
           done
           tar -C "$out" -czf "$RUNNER_TEMP/pir-probe.tar.gz" .
+      - name: Attest the monitor bundle on main
+        if: github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ runner.temp }}/pir-probe.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: pir-probe
