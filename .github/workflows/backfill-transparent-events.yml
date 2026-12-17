@@ -599,6 +599,7 @@ jobs:
           # already refused to disturb a *running* backfill, so anything left
           # here is finished and only its bookkeeping remains.
           sudo systemctl reset-failed "$unit" 2>/dev/null || true
+          launched=$(date +%s)
 
           # A transient unit rather than nohup: it survives this SSH session,
           # logs to the journal, and can be inspected and stopped by name.
@@ -618,8 +619,30 @@ jobs:
             --setenv=RUST_LOG=info \
             "$bin" ingest-events "${args[@]}"
 
-          sleep 5
+          # The backfill checks its inputs against the journal and the chain
+          # before it logs its start. Wait for that line from this run, so a
+          # refused stop height or journal fails this step.
+          started=
+          for _ in $(seq 120); do
+            if systemctl is-failed --quiet "$unit"; then
+              systemctl status "$unit" --no-pager --lines=20 || true
+              echo "$unit failed before the backfill started" >&2
+              exit 1
+            fi
+            # grep reads all input: an early exit would fail the pipeline.
+            if sudo journalctl -u "$unit" --since "@$launched" --no-pager -o cat |
+                grep -F 'starting event backfill' >/dev/null; then
+              started=1
+              break
+            fi
+            # A transient unit that exits successfully is unloaded at once.
+            systemctl is-active --quiet "$unit" || { started=1; break; }
+            sleep 1
+          done
           systemctl status "$unit" --no-pager --lines=20 || true
+          if [[ -z "$started" ]]; then
+            echo "::warning::$unit has not logged its start after 120 seconds"
+          fi
           REMOTE
 
       - name: Report status
