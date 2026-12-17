@@ -82,16 +82,20 @@ jobs:
           REBUILD_ALL: ${{ inputs.rebuild_all }}
         run: |
           set -euo pipefail
-          [[ "$REBUILD_ALL" == true ]]
-          [[ "$DATA_DIR" == /srv/transparent-activity/full-v4/journal ]]
-          [[ "$SHARD_DIR" =~ ^/srv/transparent-activity/full-v13/publications/initial-[0-9]+$ ]]
-          [[ "$(sudo realpath -e "$SHARD_DIR")" == "$SHARD_DIR" ]]
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$REBUILD_ALL" == true ]] || fail "export_oracle needs rebuild_all"
+          [[ "$DATA_DIR" == /srv/transparent-activity/full-v4/journal ]] ||
+            fail "export_oracle needs the v4 History journal, not $DATA_DIR"
+          [[ "$SHARD_DIR" =~ ^/srv/transparent-activity/full-v13/publications/initial-[0-9]+$ ]] ||
+            fail "export_oracle needs an initial v13 publication, not $SHARD_DIR"
+          [[ "$(sudo realpath -e "$SHARD_DIR")" == "$SHARD_DIR" ]] || fail "$SHARD_DIR must not be a link"
           sudo jq -e '
             .network == "main" and .shard_schema == "transparent-shard-v13"
             and .published.directory_choice == "all"
             and .published.recent_geometry == "decoupled-2k-8k"
             and .published.archive_geometry == "decoupled-32k-32k"
-            and .published.recent_from > 0' "$SHARD_DIR/publication.json" >/dev/null
+            and .published.recent_from > 0' "$SHARD_DIR/publication.json" >/dev/null ||
+            fail "$SHARD_DIR/publication.json is not a mainnet v13 publication of every directory"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -160,25 +164,32 @@ jobs:
           SHA: ${{ inputs.ref }}
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "$SHA" ]]
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]] || fail "checkout is not $SHA"
           digest=$(jq -er --arg sha "$SHA" --arg dir "$SHARD_DIR" '
             select(.tool_sha == $sha and .shard_dir == $dir and .failures == 0)
             | .set | select(.start_height == 0 and .shards > 0 and (.rebuilt | length) == .shards)
             | select((.through | tostring) == ($dir | split("-") | last))
-            | .map_file_sha256' verify/verify.json)
-          sudo jq -e '.network == "main" and .profile == "zcash-transparent-range-v2"' "$SHARD_DIR/shards.json" >/dev/null
+            | .map_file_sha256' verify/verify.json) ||
+            fail "verify.json does not show a failure-free rebuild of every shard in $SHARD_DIR"
+          sudo jq -e '.network == "main" and .profile == "zcash-transparent-range-v2"' "$SHARD_DIR/shards.json" >/dev/null ||
+            fail "$SHARD_DIR/shards.json is not a mainnet range-v2 map"
           mkdir oracle
           sudo nice -n 19 python3 tools/transparent/scripts/activity-query-fixture.py \
             --shard-dir "$SHARD_DIR" --representative --out - >oracle/transparent-history.json
+          # Release packaging requires these two files, under these names, in
+          # tools/deploy/probe/.
           sudo python3 tools/enhance/scripts/transparent-canary-pins.py \
             --fixture oracle/transparent-history.json --shard-map "$SHARD_DIR/shards.json" \
-            --rpc-url http://127.0.0.1:8232 --cookie /root/.cache/zakura/.cookie >oracle/pins.json
+            --rpc-url http://127.0.0.1:8232 --cookie /root/.cache/zakura/.cookie >oracle/transparent-history.pins.json
           jq -e --arg digest "$digest" '
             .schema == "transparent-shard-v13" and .source_map_sha256 == $digest
-            and .provisional_frozen == false' oracle/transparent-history.json >/dev/null
+            and .provisional_frozen == false' oracle/transparent-history.json >/dev/null ||
+            fail "the fixture does not come from the verified map $digest"
           jq -e --arg digest "$digest" '
             .map_sha256 == $digest and .anchor_checked == "node getblockhash"
-            and .tables == 4' oracle/pins.json
+            and .tables == 4' oracle/transparent-history.pins.json ||
+            fail "the pins do not show a node-checked anchor for the verified map $digest"
           cp verify/verify.json oracle/
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
