@@ -195,35 +195,32 @@ jobs:
           } | tee inventory/coordinator.txt
           echo "::endgroup::"
 
+      - name: Prepare inventory and SSH identity
+        uses: ./.github/actions/pir-deploy-access
+        with:
+          ssh-key: ${{ secrets.WALLET_PIR_DEPLOY_SSH_KEY }}
+          inventory: ${{ vars.PIR_DEPLOY_INVENTORY }}
+          ssh-config: ${{ vars.PIR_DEPLOY_SSH_CONFIG }}
+          known-hosts: ${{ vars.PIR_DEPLOY_KNOWN_HOSTS }}
+
       - name: Inventory the retrieval workers
-        env:
-          INVENTORY: ${{ vars.PIR_DEPLOY_INVENTORY }}
-          SSH_HOSTS: ${{ vars.PIR_DEPLOY_SSH_CONFIG }}
-          KNOWN_HOSTS: ${{ vars.PIR_DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_SSH_KEY: ${{ secrets.WALLET_PIR_DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
-          # Archive and recent can share a host. Use the same destinations and pins as Deploy.
-          workers=$(awk '!/^[[:space:]]*#/ && $3 == "transparent" && !seen[$1]++ {print $1}' <<<"${INVENTORY:?}")
-          [[ -n "$workers" ]] || { echo "::error::No Transparent workers in Deploy inventory"; exit 1; }
-          dir=$(mktemp -d "$RUNNER_TEMP/inventory-ssh.XXXXXXXX")
-          trap 'rm -rf "$dir"' EXIT
-          umask 077
-          printf '%s\n' "${DEPLOY_SSH_KEY:?}" >"$dir/key"
-          printf '%s\n' "${KNOWN_HOSTS:?}" >"$dir/known_hosts"
-          printf '%s\n' "${SSH_HOSTS:?}" >"$dir/config"
+          # Reach the hosts Deploy manages through Deploy's own inventory and
+          # SSH config. Archive and recent can share a host, and a unified host
+          # can serve History, so each selected host's pirctl.conf decides.
+          workers=$(awk '!/^[[:space:]]*(#|$)/ && ($3 == "transparent" || $3 == "unified") && !seen[$1]++ {print $1}' "$PIR_INVENTORY")
+          [[ -n "$workers" ]] || { echo "::error::No Transparent or unified hosts in Deploy inventory"; exit 1; }
           while read -r worker; do
             echo "## $worker"
-            ssh -F "$dir/config" -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
-              -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" \
-              -o ConnectTimeout=10 -- "$worker" bash -se <<'REMOTE'
+            ssh -F "$PIR_SSH_CONFIG" -o BatchMode=yes -o ConnectTimeout=10 -- "$worker" bash -se <<'REMOTE'
           set -uo pipefail
           echo "generated_at: $(date -u +%FT%TZ)"
           echo "host: $(hostname)"; echo "cpus: $(nproc)"; free -h
           df -B1 --output=target,size,used,avail -x tmpfs -x devtmpfs
           pirctl status
           # Use each History component's configured probe URL, including its port.
-          awk '
+          origins=$(awk '
             /^[[:space:]]*#/ {next}
             {
               origin = ""; history = 0
@@ -233,7 +230,10 @@ jobs:
               }
               if (history && origin != "") print origin
             }
-          ' /etc/wallet-pir/pirctl.conf | sort -u | while read -r origin; do
+          ' /etc/wallet-pir/pirctl.conf | sort -u)
+          [[ -n "$origins" ]] || echo "(no History component)"
+          while read -r origin; do
+            [[ -n "$origin" ]] || continue
             printf 'map sha256 (%s): ' "$origin"
             if digest=$(curl -fsS --max-time 10 "${origin%/}/v2/shards" | python3 -c '
           import hashlib, json, sys
@@ -249,7 +249,7 @@ jobs:
             printf 'init: '
             curl -fsS --max-time 10 "${origin%/}/v2/shards/init" |
               python3 -c 'import json, sys; print(json.load(sys.stdin)["map_sha256"])' || echo "(no map digest)"
-          done
+          done <<<"$origins"
           REMOTE
           done <<<"$workers" | tee inventory/worker.txt
 
