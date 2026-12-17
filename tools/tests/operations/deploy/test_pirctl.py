@@ -459,9 +459,9 @@ class DriverTest(unittest.TestCase):
 while [ "$#" -gt 0 ]; do case $1 in -o|-F) shift 2 ;; *) break ;; esac; done
 host=$1
 if [ "$2" = bash ]; then
-    echo "capacity $host"
-    [ "$host" != "$FAILED_HOST" ]
-    exit $?
+    [ "$host" != "$FAILED_HOST" ] || { echo "unreachable"; exit 255; }
+    shift
+    PIRCTL_ROOT=%(hosts)s/$host exec "$@"
 fi
 shift 2
 PIRCTL_ROOT=%(hosts)s/$host PIRCTL_PROC=%(hosts)s/$host/proc exec %(pirctl)s "$@"
@@ -485,15 +485,26 @@ PIRCTL_ROOT=%(hosts)s/$host PIRCTL_PROC=%(hosts)s/$host/proc exec %(pirctl)s "$@
     def run_driver(self, *args):
         return subprocess.run([str(DRIVER), *args], env=self.env, capture_output=True, text=True, timeout=120)
 
-    def test_capacity_checks_each_relevant_host_once_and_reports_failures(self):
+    def test_capacity_reports_configured_paths_on_each_relevant_host_once(self):
         with self.inventory.open('a') as inventory:
             inventory.write('query history transparent\nworker recent transparent\n')
+        journal = self.coordinator / 'srv/history/journal'
+        journal.mkdir(parents=True)
+        (self.coordinator / 'etc/publisher.json').write_text(json.dumps({'transparent_history': {'settings': {
+            'data_dir': '/srv/history/journal', 'publication_root': '/srv/history/v99/publications'}}}))
         self.env['FAILED_HOST'] = 'worker'
         result = self.run_driver('capacity')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('capacity failed on: worker', result.stderr)
-        self.assertCountEqual(result.stdout.splitlines(), [
-            f'[{host}] capacity {host}' for host in ('coordinator', 'query', 'worker')])
+        lines = result.stdout.splitlines()
+        hosts = {line.split()[0].strip('[]') for line in lines}
+        self.assertEqual(hosts, {'coordinator', 'query', 'worker'})
+        self.assertCountEqual([line.split()[0] for line in lines if line.split()[1:2] == ['CPUs']],
+                              ['[coordinator]', '[query]'])
+        self.assertTrue(any(line.split()[1] == str(journal) for line in lines if line.startswith('[coordinator] ')))
+        self.assertIn('[coordinator] publisher publication_root /srv/history/v99/publications does not exist; '
+                      'it would use %s' % (self.coordinator / 'srv/history'), lines)
+        self.assertIn('[query] query: cannot read /etc/query.json', result.stdout)
 
     def test_all_rolls_every_component_and_releases_the_lease(self):
         self.fleet.release(SHA_A)
