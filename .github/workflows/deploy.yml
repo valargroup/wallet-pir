@@ -140,6 +140,9 @@ jobs:
           esac
           echo "pir-deploy ${args[*]}" | tee -a "$LOG"
           tools/deploy/pir-deploy "${args[@]}" 2>&1 | tee -a "$LOG"
+      - name: Report capacity for the publisher and transparent workers
+        if: inputs.mode == 'status'
+        run: tools/deploy/pir-deploy capacity 2>&1 | tee -a "$LOG"
       - name: Report what each host runs
         if: always() && inputs.mode != 'status'
         run: tools/deploy/pir-deploy status 2>&1 | tee -a "$LOG" || true

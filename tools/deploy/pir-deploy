@@ -23,6 +23,7 @@
 #   pir-deploy all <sha>                          publisher, then every query role
 #   pir-deploy rollback <group|destination>       swap back to each component's previous release
 #   pir-deploy status
+#   pir-deploy capacity
 #   pir-deploy self-update <sha>                  install that build's pirctl on every host
 #                                                 (run before deploying it; restarts nothing)
 #
@@ -62,6 +63,78 @@ CONTROL=$(awk '$3 == "publisher" {print $1; exit}' <<<"$ENTRIES")
 remote() { local host=$1; shift; "$SSH" "${SSH_OPTS[@]}" "$host" pirctl "$@"; }
 
 select_groups() { awk -v groups=" $* " 'index(groups, " " $3 " ")' <<<"$ENTRIES"; }
+
+# Read capacity without updating the installed pirctl during a status check.
+# The host names its own data paths: every directory a component's config
+# names, each directory under /srv and each mount below it. A new journal or
+# publication therefore appears without a change here. A configured directory
+# that does not exist yet is reported with the filesystem it would use.
+# PIRCTL_ROOT prefixes every path, as it does for pirctl, so tests can run this.
+capacity() {
+  "$SSH" "${SSH_OPTS[@]}" "$1" bash -se <<'REMOTE'
+echo "CPUs $(nproc)"
+cat /proc/loadavg
+free -h
+mapfile -t paths < <(python3 - "${PIRCTL_ROOT:-}" <<'PY'
+import json, os, sys
+
+root = sys.argv[1]
+paths = {root + '/'}
+
+
+def strings(value, key=''):
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield from strings(item, name)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item, key)
+    elif isinstance(value, str) and value.startswith('/'):
+        yield key, value
+
+
+try:
+    conf = open(root + '/etc/wallet-pir/pirctl.conf').read().splitlines()
+except OSError as error:
+    print(f'no component configs: {error}', file=sys.stderr)
+    conf = []
+for line in conf:
+    fields = line.split()
+    if not fields or fields[0].startswith('#'):
+        continue
+    for config in (f[len('config='):] for f in fields[1:] if f.startswith('config=')):
+        try:
+            values = list(strings(json.load(open(root + config))))
+        except (OSError, ValueError) as error:
+            print(f'{fields[0]}: cannot read {config}: {error}', file=sys.stderr)
+            continue
+        for key, value in values:
+            path = os.path.normpath(root + value)
+            if os.path.isdir(path):
+                paths.add(path)
+            elif not os.path.exists(path):
+                parent = os.path.dirname(path)
+                while not os.path.isdir(parent):
+                    parent = os.path.dirname(parent)
+                print(f'{fields[0]} {key} {value} does not exist; it would use {parent}', file=sys.stderr)
+                paths.add(parent)
+try:
+    paths.update(entry.path for entry in os.scandir(root + '/srv') if entry.is_dir())
+except OSError:
+    pass
+with open('/proc/self/mounts') as mounts:
+    for line in mounts:
+        target = line.split()[1].replace('\\040', ' ')
+        if target.startswith('/srv/') and os.path.isdir(root + target):
+            paths.add(root + target)
+print('\n'.join(sorted(paths)))
+PY
+)
+# The list always holds /, so an empty one means the selection failed.
+[[ ${#paths[@]} -gt 0 ]] || exit 1
+df -B1 --output=file,target,size,used,avail "${paths[@]}"
+REMOTE
+}
 
 # Runs one pirctl command on every given entry; prints the entries that failed. Hosts
 # run at once, but one host's components run in turn because pirctl locks the host.
@@ -211,15 +284,26 @@ case $mode in
     begin rollback
     failed=$(run rollback "$entries")
     [ -z "$failed" ] || die "rollback failed on: $(tr '\n' ' ' <<<"$failed")" ;;
-  status)
+  status|capacity)
+    entries=$ENTRIES
+    if [[ $mode == capacity ]]; then
+      entries=$(select_groups publisher transparent unified)
+      [[ -n "$entries" ]] || die "no publisher or transparent hosts in inventory"
+    fi
     failed=$(mktemp)
-    for host in $(awk '{print $1}' <<<"$ENTRIES" | sort -u); do
-      { remote "$host" status </dev/null 2>&1 || echo "$host" >>"$failed"; } | sed "s|^|[$host] |" &
+    for host in $(awk '{print $1}' <<<"$entries" | sort -u); do
+      {
+        if [[ $mode == capacity ]]; then
+          capacity "$host" || echo "$host" >>"$failed"
+        else
+          remote "$host" status </dev/null || echo "$host" >>"$failed"
+        fi
+      } 2>&1 | sed "s|^|[$host] |" &
     done
     wait
     bad=$(paste -sd' ' - <"$failed")
     rm -f "$failed"
-    [ -z "$bad" ] || die "status failed on: $bad" ;;
+    [ -z "$bad" ] || die "$mode failed on: $bad" ;;
   self-update)
     [ $# -eq 2 ] || usage
     hosts=$(awk '{print $1}' <<<"$ENTRIES" | sort -u)
@@ -236,4 +320,4 @@ case $mode in
   *) usage ;;
 esac
 # Reading status or updating pirctl moves no release, so it probes nothing.
-case $mode in status | self-update) ;; *) public_probe "${sha:-}" ;; esac
+case $mode in status | capacity | self-update) ;; *) public_probe "${sha:-}" ;; esac
