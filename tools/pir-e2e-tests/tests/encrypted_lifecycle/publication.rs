@@ -33,12 +33,17 @@ fn observed_at(response: &AuthorityResponse, offset_ms: i64) -> std::time::Syste
 const QUALIFICATION_BUDGET: Duration = Duration::from_secs(180);
 static DEPLOYED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Init holds requests for up to 15 seconds during a restart. Give the
-/// server another 5 seconds to return the refusal under load.
+/// How long the ingress init waits for authority before it refuses. The
+/// production window is longer than a publisher restart; these refusals are
+/// expected, so a short window keeps the test from waiting it out.
+const INIT_HOLD: Duration = Duration::from_secs(1);
+
+/// Init holds a request for up to [`INIT_HOLD`]. Give the server another 5
+/// seconds to return the refusal under load.
 async fn assert_init_unavailable(http: &reqwest::Client, url: &str) {
     let response = http
         .get(url)
-        .timeout(Duration::from_secs(20))
+        .timeout(INIT_HOLD + Duration::from_secs(5))
         .send()
         .await
         .unwrap();
@@ -128,7 +133,8 @@ async fn autonomous_ingress_keeps_wallet_bindings_during_independent_router_upda
         };
         let ingress =
             ingress_sync::QueryIngress::open(&ingress_root, ingress_config.clone(), 16, 256)
-                .unwrap();
+                .unwrap()
+                .with_hold_window(INIT_HOLD);
         assert!(
             ingress_sync::QueryIngress::open(&ingress_root, ingress_config.clone(), 16, 256)
                 .is_err()
@@ -389,8 +395,9 @@ async fn autonomous_ingress_keeps_wallet_bindings_during_independent_router_upda
         ingress_http.stop().await;
         drop(ingress_sync);
         drop(ingress);
-        let ingress =
-            ingress_sync::QueryIngress::open(&ingress_root, ingress_config, 16, 256).unwrap();
+        let ingress = ingress_sync::QueryIngress::open(&ingress_root, ingress_config, 16, 256)
+            .unwrap()
+            .with_hold_window(INIT_HOLD);
         let mut ingress_sync = ingress.synchronizer().unwrap();
         let listener = serve(ingress.public_router()).await;
         let init_url = format!("{}/v1/enhance/init", listener.url);
