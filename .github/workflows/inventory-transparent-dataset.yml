@@ -4,7 +4,7 @@ name: Inventory transparent dataset
 # where the journal and the node live: the journal's chain identity and
 # committed end, the tier cutoff derived from the anchor block's header time,
 # an independent spot-check of sampled blocks against the node's verbose RPC,
-# and the observed state of the coordinator, the retrieval worker and both
+# and the observed state of the coordinator, the retrieval workers and both
 # public origins. The artifact is the dated evidence a publication and a
 # status record cite. Nothing is installed, restarted or written outside the
 # runner's working directory.
@@ -195,62 +195,63 @@ jobs:
           } | tee inventory/coordinator.txt
           echo "::endgroup::"
 
-      - name: Inventory the retrieval worker
+      - name: Inventory the retrieval workers
         env:
-          WORKER: ${{ vars.TRANSPARENT_WORKER_HOST }}
-          USER_NAME: ${{ vars.WALLET_PIR_DEPLOY_USER }}
-          KNOWN_HOSTS: ${{ vars.TRANSPARENT_SSH_KNOWN_HOSTS }}
+          INVENTORY: ${{ vars.PIR_DEPLOY_INVENTORY }}
+          SSH_HOSTS: ${{ vars.PIR_DEPLOY_SSH_CONFIG }}
+          KNOWN_HOSTS: ${{ vars.PIR_DEPLOY_KNOWN_HOSTS }}
           DEPLOY_SSH_KEY: ${{ secrets.WALLET_PIR_DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
-          if [[ -z "$WORKER" ]]; then
-            echo "TRANSPARENT_WORKER_HOST is unset; no worker to inventory" | tee inventory/worker.txt
-            exit 0
-          fi
-          install -m 0700 -d "$RUNNER_TEMP/inventory-ssh"
-          printf '%s\n' "$DEPLOY_SSH_KEY" >"$RUNNER_TEMP/inventory-ssh/key"
-          printf '%s\n' "$KNOWN_HOSTS" >"$RUNNER_TEMP/inventory-ssh/known_hosts"
-          chmod 0600 "$RUNNER_TEMP/inventory-ssh/key" "$RUNNER_TEMP/inventory-ssh/known_hosts"
-          SSH=(ssh -i "$RUNNER_TEMP/inventory-ssh/key" -o BatchMode=yes -o IdentitiesOnly=yes
-            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/inventory-ssh/known_hosts"
-            -o ConnectTimeout=10)
-          "${SSH[@]}" "$USER_NAME@$WORKER" bash -s <<'REMOTE' | tee inventory/worker.txt
+          # Archive and recent can share a host. Use the same destinations and pins as Deploy.
+          workers=$(awk '!/^[[:space:]]*#/ && $3 == "transparent" && !seen[$1]++ {print $1}' <<<"${INVENTORY:?}")
+          [[ -n "$workers" ]] || { echo "::error::No Transparent workers in Deploy inventory"; exit 1; }
+          dir=$(mktemp -d "$RUNNER_TEMP/inventory-ssh.XXXXXXXX")
+          trap 'rm -rf "$dir"' EXIT
+          umask 077
+          printf '%s\n' "${DEPLOY_SSH_KEY:?}" >"$dir/key"
+          printf '%s\n' "${KNOWN_HOSTS:?}" >"$dir/known_hosts"
+          printf '%s\n' "${SSH_HOSTS:?}" >"$dir/config"
+          while read -r worker; do
+            echo "## $worker"
+            ssh -F "$dir/config" -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" \
+              -o ConnectTimeout=10 -- "$worker" bash -se <<'REMOTE'
           set -uo pipefail
           echo "generated_at: $(date -u +%FT%TZ)"
-          echo "host: $(hostname)"; echo "cpus: $(nproc)"; free -h; df -h / /srv/transparent-pir 2>/dev/null
-          echo; echo "## unit: $(systemctl is-active transparent-shard-server 2>/dev/null)"
-          systemctl cat transparent-shard-server 2>/dev/null | grep -E '^(ExecStart|MemoryMax|MemorySwapMax)'
-          echo; echo "## release"; cat /opt/transparent-pir/current-release 2>/dev/null || echo "(none)"
-          sudo sha256sum /usr/local/bin/pir-query-server /usr/local/bin/transparent-shard-server 2>/dev/null
-          echo; echo "## rollback"; ls -l /opt/transparent-pir/rollback 2>/dev/null || echo "(none)"
-          echo; echo "## sets"
-          for dir in /srv/transparent-pir/sets/* /srv/transparent-pir/shards; do
-            [[ -f "$dir/shards.json" ]] || continue
-            printf '%s  shards.json sha256 %s  %s\n' "$dir" "$(sha256sum "$dir/shards.json" | cut -d' ' -f1)" "$(du -sh "$dir" | cut -f1)"
-          done
-          # pir-query-server binds the configured (VPC) listener only; a legacy
-          # flag-form unit bound every address, so loopback reaches it.
-          listen="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["transparent_history"]["settings"]["listen"])' \
-            /etc/transparent-pir/shard-server.json 2>/dev/null || echo 127.0.0.1:8093)"
-          echo; echo "## service ($listen)"
-          curl -fsS --max-time 10 "http://$listen/v1/health" || echo "(no answer)"; echo
-          curl -fsS --max-time 10 "http://$listen/v1/ready" || echo "(not ready)"; echo
-          printf 'map sha256 (%s): ' "$listen"
-          if digest=$(curl -fsS --max-time 10 "http://$listen/v2/shards" | python3 -c '
+          echo "host: $(hostname)"; echo "cpus: $(nproc)"; free -h
+          df -B1 --output=target,size,used,avail -x tmpfs -x devtmpfs
+          pirctl status
+          # Use each History component's configured probe URL, including its port.
+          awk '
+            /^[[:space:]]*#/ {next}
+            {
+              origin = ""; history = 0
+              for (i = 2; i <= NF; i++) {
+                if ($i ~ /^probe=/) origin = substr($i, 7)
+                if ($i ~ /^products=/ && ("," substr($i, 10) ",") ~ /,transparent_history,/) history = 1
+              }
+              if (history && origin != "") print origin
+            }
+          ' /etc/wallet-pir/pirctl.conf | sort -u | while read -r origin; do
+            printf 'map sha256 (%s): ' "$origin"
+            if digest=$(curl -fsS --max-time 10 "${origin%/}/v2/shards" | python3 -c '
           import hashlib, json, sys
           raw = sys.stdin.buffer.read()
           shards = json.loads(raw).get("shards")
           if not isinstance(shards, list) or not shards:
               sys.exit(1)
           print(hashlib.sha256(raw).hexdigest())'); then
-            echo "$digest"
-          else
-            echo "(no valid map)"
-          fi
-          printf 'init: '
-          curl -fsS --max-time 10 "http://$listen/v2/shards/init" |
-            python3 -c 'import json, sys; print(json.load(sys.stdin)["map_sha256"])' || echo "(no map digest)"
+              echo "$digest"
+            else
+              echo "(no valid map)"
+            fi
+            printf 'init: '
+            curl -fsS --max-time 10 "${origin%/}/v2/shards/init" |
+              python3 -c 'import json, sys; print(json.load(sys.stdin)["map_sha256"])' || echo "(no map digest)"
+          done
           REMOTE
+          done <<<"$workers" | tee inventory/worker.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
