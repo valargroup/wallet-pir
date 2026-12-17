@@ -528,7 +528,8 @@ jobs:
           REMOTE
 
           "${SCP[@]}" target/release/pir-publisher "$USER_NAME@$HOST:/tmp/pir-publisher.$SHA"
-          "${SSH[@]}" "$USER_NAME@$HOST" bash -s -- "/tmp/pir-publisher.$SHA" "$BIN" "${DATA_DIR_INPUT:-$DATA_DIR}" <<'REMOTE'
+          printf -v remote_args ' %q' "/tmp/pir-publisher.$SHA" "$BIN" "${DATA_DIR_INPUT:-$DATA_DIR}"
+          "${SSH[@]}" "$USER_NAME@$HOST" "bash -s --$remote_args" <<'REMOTE'
           set -euo pipefail
           staged="$1"; target="$2"; data_dir="$3"
           sudo install -d -m 0755 "$(dirname "$target")"
@@ -554,14 +555,13 @@ jobs:
           SSH=(ssh -i "$RUNNER_TEMP/backfill-ssh/key" -o BatchMode=yes -o IdentitiesOnly=yes
             -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/backfill-ssh/known_hosts"
             -o ConnectTimeout=10)
-          "${SSH[@]}" "$USER_NAME@$HOST" bash -s -- "$UNIT" "$BIN" "${DATA_DIR_INPUT:-$DATA_DIR}" "$START" "$STOP" "$CACHE" "$STATE_DIR" "$WORKERS" <<'REMOTE'
+          # SSH joins the remote command into one string. Preserve blank fields
+          # so omitting stop or cache cannot move the state path or worker count.
+          printf -v remote_args ' %q' "$UNIT" "$BIN" "${DATA_DIR_INPUT:-$DATA_DIR}" "$START" "$STOP" "$CACHE" "$STATE_DIR" "$WORKERS"
+          "${SSH[@]}" "$USER_NAME@$HOST" "bash -s --$remote_args" <<'REMOTE'
           set -euo pipefail
-          # `stop` is optional, and ssh re-splits the remote command, so an
-          # empty trailing argument does not survive as an empty positional —
-          # it simply is not there. Defaulting rather than indexing is what
-          # keeps `set -u` from killing the script before anything runs.
-          unit="$1"; bin="$2"; data_dir="$3"; start="$4"; stop="${5:-}"; cache="${6:-}"
-          state_dir="${7:-}"; workers="${8:-}"
+          unit="$1"; bin="$2"; data_dir="$3"; start="$4"; stop="$5"; cache="$6"
+          state_dir="$7"; workers="$8"
 
           # A journal is pinned to the height it started at, and opening it
           # under a different one sets the whole thing aside and begins again.
@@ -633,7 +633,18 @@ jobs:
           SSH=(ssh -i "$RUNNER_TEMP/backfill-ssh/key" -o BatchMode=yes -o IdentitiesOnly=yes
             -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/backfill-ssh/known_hosts"
             -o ConnectTimeout=10)
-          "${SSH[@]}" "$USER_NAME@$HOST" bash -s -- "$UNIT" "${DATA_DIR_INPUT:-$DATA_DIR}" <<'REMOTE' | tee status.txt
+          # Preserve diagnostics even when the unit failed during startup.
+          summary() {
+            {
+              echo '## Transparent event backfill'
+              echo '```'
+              cat status.txt
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          }
+          trap summary EXIT
+          printf -v remote_args ' %q' "$UNIT" "${DATA_DIR_INPUT:-$DATA_DIR}"
+          "${SSH[@]}" "$USER_NAME@$HOST" "bash -s --$remote_args" <<'REMOTE' | tee status.txt
           set -euo pipefail
           unit="$1"; data_dir="$2"
           echo "### unit"
@@ -644,13 +655,11 @@ jobs:
           echo
           echo "### journal on disk"
           sudo du -sh "$data_dir" 2>/dev/null || echo "no data directory yet"
+          if systemctl is-failed --quiet "$unit"; then
+            echo "$unit failed" >&2
+            exit 1
+          fi
           REMOTE
-          {
-            echo '## Transparent event backfill'
-            echo '```'
-            cat status.txt
-            echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Stop the backfill
         if: inputs.action == 'stop'
