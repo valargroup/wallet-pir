@@ -5384,6 +5384,7 @@ name = "zakura-server-chain"
 version = "0.0.1-rc0"
 dependencies = [
  "axum",
+ "blake2b_simd",
  "chrono",
  "hex",
  "pir-node-rpc",
