@@ -16,6 +16,8 @@ default = []
 transparent = []
 enhance = []
 status = []
+## NU9 Ironwood Variant 2 delivery decoding for PKI registration and payment discovery.
+ironwood = []
 ## Receiver indexing; it checks Ironwood tree roots with Orchard's field encoding.
 receiver = ["dep:zakura-pir-protocol", "dep:orchard"]
 ## Every Ironwood Action's note commitment and nullifier, for the recovery witness service.
@@ -34,6 +36,7 @@ rocksdb = ["transparent", "dep:zakura-state", "dep:zakura-chain", "dep:tokio"]
 
 [dependencies]
 axum = { version = "0.7", optional = true }
+blake2b_simd = "1"
 hex = "0.4"
 # Bounded JSON-RPC transport; this crate adds decoding and chain interpretation.
 pir-node-rpc = { path = "../pir-node-rpc", optional = true }
