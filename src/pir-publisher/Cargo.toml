@@ -17,7 +17,12 @@ transparent-detail = ["dep:transparent-publisher", "chain"]
 chain = ["dep:pir-node-rpc"]
 rocksdb-reader = ["transparent-history", "transparent-publisher/rocksdb-reader"]
 receiver = ["dep:receiver-indexer", "chain"]
-native-reinspiring = ["enhance-publisher?/native-reinspiring", "status-publisher?/native-reinspiring"]
+ironwood = ["dep:ironwood-publisher", "ironwood-publisher/chain", "chain"]
+native-reinspiring = [
+    "enhance-publisher?/native-reinspiring",
+    "status-publisher?/native-reinspiring",
+    "ironwood-publisher?/native-reinspiring",
+]
 status-tests = ["status", "status-publisher/fixtures"]
 
 [dependencies]
@@ -25,6 +30,7 @@ enhance-publisher = { path = "../enhance/enhance-publisher", optional = true }
 status-publisher = { path = "../status/status-publisher", optional = true }
 transparent-publisher = { path = "../transparent/transparent-publisher", optional = true }
 receiver-indexer = { path = "../receiver/receiver-indexer", optional = true }
+ironwood-publisher = { path = "../ironwood/ironwood-publisher", optional = true }
 pir-pipeline = { path = "../shared/pir-pipeline" }
 pir-node-rpc = { path = "../shared/pir-node-rpc", optional = true }
 pir-service-discovery = { version = "1.0.0", path = "../shared/pir-service-discovery" }
