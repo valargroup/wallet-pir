@@ -20,18 +20,25 @@ class PrLabelTests(unittest.TestCase):
     def setUp(self):
         self.rules = json.loads((ROOT / '.github/labeler.yml').read_text())
 
-    def test_automatic_labels_exist_in_catalog_and_exclude_semantic_judgments(self):
+    def test_automatic_labels_exist_in_catalog(self):
         catalog = pr_labels.catalog()
         rules = json.loads((ROOT / '.github/labeler.yml').read_text())
         self.assertLessEqual(set(rules), set(catalog))
         self.assertEqual(set(catalog) - set(rules), {
-            'migration', 'wallet-api-breaking', 'publish-api-breaking', 'journal-breaking',
+            'migration', 'wallet-api-breaking', 'publish-api-breaking',
             'security-review', 'privacy-review', 'pir-scheme'})
         for name, matches in rules.items():
             with self.subTest(label=name):
                 paths = matches[0]['changed-files'][0]['any-glob-to-any-file']
                 self.assertTrue(paths)
                 self.assertTrue(all(isinstance(path, str) and path for path in paths))
+
+    def test_journal_changes_raise_a_risk_and_keep_an_area(self):
+        for path in ['src/transparent/transparent-shared/src/journal/events.rs',
+                     'src/transparent/transparent-publisher/src/ingest/extract.rs']:
+            selected = pr_labels.select([{'filename': path, 'changes': 20}], ['migration'], self.rules)
+            self.assertEqual(selected[:2], ['migration', 'journal-breaking'])
+            self.assertTrue(selected[-1].startswith('area:'))
 
     def test_sync_only_upserts_catalog_labels_with_bounded_cli_calls(self):
         labels = {'area:publisher': {'color': '7057ff', 'description': 'Publication.'}}

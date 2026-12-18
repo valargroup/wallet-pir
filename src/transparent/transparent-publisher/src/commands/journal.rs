@@ -231,8 +231,21 @@ async fn upgrade(
     }
     let start = old.start_height();
     check_range(&source, start, stop)?;
-    if to.try_exists()? && from.canonicalize()? == to.canonicalize()? {
+    let source_dir = from.canonicalize()?;
+    let mut ancestor = to;
+    while !ancestor.try_exists()? {
+        ancestor = ancestor
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+    }
+    if ancestor.canonicalize()?.starts_with(&source_dir)
+        || (to.try_exists()? && source_dir.starts_with(to.canonicalize()?))
+    {
         return Err("upgrade requires a separate journal".into());
+    }
+    if start == 0 && old.block_at(0).unwrap().block_hash.to_display_hex() != old.genesis_hash() {
+        return Err("genesis block differs from journal identity".into());
     }
     let mut writer = EventStore::open(to, old.genesis_hash(), start)?;
     if writer.covered_through().is_some_and(|h| h > stop) {
@@ -349,8 +362,24 @@ fn diff(
     receipt(&left, first, last, counts)
 }
 
+/// Check the configured journal before the deploy switches the publisher.
+pub fn check(journal: &Path, details: bool) -> Result<serde_json::Value, BoxError> {
+    let store = EventStore::open_existing(journal).map_err(|e| {
+        format!(
+            "{}: {e}. For v3 use convert-transparent-journal.yml before deploy",
+            journal.display()
+        )
+    })?;
+    let height = store.covered_through().ok_or("empty journal")?;
+    if details {
+        store.display_at(height)?;
+    }
+    Ok(serde_json::json!({"store_version":store.version(),"covered_through":height}))
+}
+
 pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
-    let report = match Cli::parse_from(args).command {
+    let started = std::time::Instant::now();
+    let mut report = match Cli::parse_from(args).command {
         Command::Upgrade {
             from,
             to,
@@ -383,17 +412,9 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
         Command::Check {
             journal,
             txid_display,
-        } => {
-            let store = EventStore::open_existing(&journal).map_err(|e| {
-                format!("{e}. For v3 use convert-transparent-journal.yml before deploy")
-            })?;
-            let height = store.covered_through().ok_or("empty journal")?;
-            if txid_display {
-                store.display_at(height)?;
-            }
-            serde_json::json!({"store_version":store.version(),"covered_through":height})
-        }
+        } => check(&journal, txid_display)?,
     };
+    report["elapsed_seconds"] = started.elapsed().as_secs_f64().into();
     println!("{report}");
     Ok(())
 }

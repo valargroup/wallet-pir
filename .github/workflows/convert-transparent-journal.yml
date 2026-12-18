@@ -1,0 +1,87 @@
+name: Convert Transparent journal
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA of the published build
+        required: true
+        type: string
+      archive_sha256:
+        description: SHA-256 of pir-publisher.tar.gz from that release
+        required: true
+        type: string
+      product:
+        description: Staged journal under /srv/transparent-journal-upgrade
+        required: true
+        type: choice
+        options: [history, details]
+      stop_height:
+        description: Inclusive pre-NU8 mainnet height
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: transparent-event-backfill
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64, wallet-pir-deploy]
+    environment: production
+    timeout-minutes: 1440
+    steps:
+      - name: Verify publisher release and convert the staged copy
+        env:
+          REVISION: ${{ inputs.revision }}
+          ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+          PRODUCT: ${{ inputs.product }}
+          STOP: ${{ inputs.stop_height }}
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$STOP" =~ ^[0-9]+$ ]]
+          flags=()
+          verify=()
+          case "$PRODUCT" in
+            history) ;;
+            details) flags+=(--txid-display); verify+=(--rederive) ;;
+            *) exit 1 ;;
+          esac
+          root="/srv/transparent-journal-upgrade/$PRODUCT"
+          work=$(mktemp -d "$RUNNER_TEMP/convert.XXXXXX")
+          cd "$work"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/build-${REVISION:0:12}"
+          curl -fsSL --retry 3 --max-time 300 "$url/pir-publisher.tar.gz" -o pir-publisher.tar.gz
+          printf '%s  pir-publisher.tar.gz\n' "$ARCHIVE_SHA256" | sha256sum -c -
+          tar -xzf pir-publisher.tar.gz ./pir-publisher ./revision
+          [[ "$(cat revision)" == "$REVISION" ]]
+          mkdir receipts
+          echo "receipts=$work/receipts" >> "$GITHUB_ENV"
+          cp revision receipts/
+          sha256sum pir-publisher pir-publisher.tar.gz > receipts/SHA256SUMS
+          run_journal() {
+            sudo systemd-run --wait --pipe --collect --quiet \
+              --unit="transparent-convert-$PRODUCT-$1" \
+              --property=CPUWeight=20 --property=IOWeight=20 --property=MemoryMax=12G \
+              --property=Nice=10 --property=NoNewPrivileges=yes \
+              --property=ProtectSystem=strict --property="ReadWritePaths=$root/v4" \
+              --property=PrivateNetwork=yes \
+              "$work/pir-publisher" journal "$@"
+          }
+          run_journal upgrade --network mainnet --from "$root/v3" --to "$root/v4" \
+            --stop-height "$STOP" "${flags[@]}" | tee receipts/upgrade.json
+          run_journal diff "$root/v3" "$root/v4" --stop-height "$STOP" \
+            "${verify[@]}" | tee receipts/diff.json
+          jq -e --arg product "$PRODUCT" \
+            '.start_height == 0 and .details == ($product == "details")' receipts/diff.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && env.receipts != ''
+        with:
+          name: conversion-${{ inputs.product }}-${{ github.run_id }}
+          path: ${{ env.receipts }}
+          if-no-files-found: error

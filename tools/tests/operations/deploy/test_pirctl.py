@@ -87,6 +87,7 @@ state_file.write_text(json.dumps(state))
 
 EXECUTABLE = '''#!/bin/sh
 dir=$(cd "$(dirname "$0")" && pwd)
+if [ "$4" = --check-journals ] && [ -e "$PIRCTL_ROOT/incompatible-journal" ]; then exit 1; fi
 if [ "$3" = --check ]; then test ! -e "$dir/BAD_CONFIG"; exit $?; fi
 if [ "$1" = --contract-info ]; then echo '{"contract_major": 1}'; fi
 '''
@@ -186,6 +187,16 @@ class PirctlTest(unittest.TestCase):
 
     def deploy(self, sha):
         return self.fleet.pirctl(self.host, 'deploy', 'query', sha)
+
+    def test_incompatible_journal_stops_publisher_before_restart(self):
+        root = self.fleet.host('publisher', [('publisher', 'pir-publisher', '')])
+        self.fleet.release(SHA_A)
+        (root / 'incompatible-journal').touch()
+        result = self.fleet.pirctl(root, 'deploy', 'publisher', SHA_A)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refuses', result.stderr)
+        self.assertIsNone(self.fleet.current(root, 'publisher'))
+        self.assertEqual(self.fleet.restarts(root, 'publisher.service'), 0)
 
     def test_a_release_without_a_probe_is_verified_by_readiness_alone(self):
         self.fleet.release(SHA_A, probe=False)

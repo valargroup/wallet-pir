@@ -72,7 +72,11 @@ def select(files, existing, rules):
     risks may use the primary slots; their main area then occupies slot four.
     Other PRs retain the usual three-label budget, including at least one area.
     """
-    manual = set(existing) - set(rules)
+    manual = set(existing) - (set(rules) - set(RISK_PRIORITY))
+    for name in set(rules).intersection(RISK_PRIORITY):
+        globs = rules[name][0]['changed-files'][0]['any-glob-to-any-file']
+        if any(path_pattern(glob).fullmatch(file['filename']) for file in files for glob in globs):
+            manual.add(name)
     risks = []
     for group in RISK_GROUPS:
         present = next((name for name in group if name in manual), None)
@@ -85,6 +89,8 @@ def select(files, existing, rules):
     selected.extend(ordinary[:budget - len(selected) - 1])
     ranked = []
     for name, matches in rules.items():
+        if name in RISK_PRIORITY:
+            continue
         globs = matches[0]['changed-files'][0]['any-glob-to-any-file']
         score = sum(max(1, file['changes']) for file in files
                     if any(path_pattern(glob).fullmatch(file['filename']) for glob in globs))

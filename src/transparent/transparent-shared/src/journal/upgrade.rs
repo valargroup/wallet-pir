@@ -129,11 +129,12 @@ impl Snapshot {
             });
         }
         check_transaction_consistency(events.iter().map(|(_, event)| event))?;
-        if let Some(records) = &records {
+        let transaction_indices = if let Some(records) = &records {
             display_journal::validate_events(records, &events)?;
-        }
-        let transaction_indices =
-            super::positions::read(dir, hash, records.as_deref().unwrap_or_default(), &events)?;
+            super::positions::read(dir, hash, records, &events)?
+        } else {
+            Vec::new()
+        };
         Ok(Block {
             hash,
             events,

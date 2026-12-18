@@ -35,6 +35,18 @@
       ]
     }
   ],
+  "journal-breaking": [
+    {
+      "changed-files": [
+        {
+          "any-glob-to-any-file": [
+            "src/transparent/transparent-shared/src/journal/**",
+            "src/transparent/transparent-publisher/src/ingest/extract.rs"
+          ]
+        }
+      ]
+    }
+  ],
   "product:transparent": [
     {
       "changed-files": [
@@ -164,6 +176,7 @@
             ".github/workflows/deploy-*.yml",
             ".github/workflows/configure-*.yml",
             ".github/workflows/backfill-*.yml",
+            ".github/workflows/convert-transparent-journal.yml",
             ".github/workflows/load-*.yml",
             ".github/workflows/publish-*.yml",
             ".github/workflows/inventory-*.yml",

@@ -8,6 +8,9 @@ struct Args {
     /// Check static configuration without opening state, listeners, or credentials.
     #[arg(long, requires = "config")]
     check: bool,
+    /// Also open enabled Transparent journals read-only during deploy preflight.
+    #[arg(long, requires = "check")]
+    check_journals: bool,
     /// Print the compiled contract version and products as JSON and exit
     /// without reading configuration or opening state.
     #[arg(long, exclusive = true)]
@@ -137,6 +140,9 @@ async fn main() -> pir_publisher::Result<()> {
         serde_json::from_slice(&std::fs::read(config_path)?)?;
     if args.check {
         config.validate()?;
+        if args.check_journals {
+            config.check_journals()?;
+        }
         println!("Publisher configuration is valid; runtime readiness was not checked");
         return Ok(());
     }

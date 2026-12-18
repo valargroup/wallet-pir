@@ -86,6 +86,7 @@ fetch() {
 
 prepare() {
   local sha dir tmp
+  local -a checks=(--check)
   sha=$(short "$1") dir=$(release_dir "$sha")
   if [ ! -x "$dir/$C_ASSET" ]; then
     mkdir -p "$OPT" "$(dirname "$dir")"
@@ -103,7 +104,10 @@ prepare() {
   # Components that serve wallets also get the probe their verification runs, even
   # when another component on this host unpacked the release first.
   [ -z "$C_PRODUCTS" ] || fetch_probe "$sha" "$dir"
-  [ -z "$C_CONFIG" ] || "$dir/$C_ASSET" --config "$C_CONFIG" --check >/dev/null ||
+  if [ "$C_ASSET" = pir-publisher ]; then
+    checks+=(--check-journals)
+  fi
+  [ -z "$C_CONFIG" ] || "$dir/$C_ASSET" --config "$C_CONFIG" "${checks[@]}" >/dev/null ||
     die "$C_ASSET from build-$sha refuses $C_CONFIG"
   say "$C_NAME: prepared build-$sha"
 }

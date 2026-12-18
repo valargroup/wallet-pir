@@ -209,3 +209,36 @@ fn position_for_an_eventless_transaction_survives_restart() {
     fs::write(path, [0; 34]).unwrap();
     assert!(snapshot.block(1).is_err());
 }
+
+#[tokio::test]
+async fn conversion_refuses_overlapping_directories_and_incomplete_sidecars() {
+    let old = fixture(true);
+    let nested = old.path().join("output");
+    assert!(
+        upgrade(old.path(), &nested, Network::Mainnet, None, true, None)
+            .await
+            .is_err()
+    );
+    assert!(!nested.exists());
+    let out = tempdir().unwrap();
+    let sidecar = old
+        .path()
+        .join(V2X_DIR)
+        .join(format!("{}.bin", "02".repeat(32)));
+    fs::write(&sidecar, [1, 2, 3]).unwrap();
+    assert!(
+        upgrade(old.path(), out.path(), Network::Mainnet, None, true, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        EventStore::open_existing(out.path())
+            .unwrap()
+            .blocks_covered(),
+        0
+    );
+    assert!(check(old.path(), true)
+        .unwrap_err()
+        .to_string()
+        .contains("convert-transparent-journal.yml"));
+}
