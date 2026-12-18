@@ -11,7 +11,9 @@
   unified address has been listed for 3 h without the audit checking it. The
   health report's `indexer.excess_refunds_checked_deposits` names the excess
   refunds checked in the last day. The idle condition stays as a backstop, with
-  its default raised to 24 h.
+  its default raised to 24 h. APM now saves both refund feeds' sightings beside
+  its incident store, so a restart no longer turns an overdue refund into an
+  unchecked baseline that a newer check clears.
 
 - Up to 32 displaced publications are retained, up from 16, so a burst of fast
   blocks no longer stalls new publications. On 2026-11-16, 21 publications landed

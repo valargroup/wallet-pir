@@ -369,6 +369,9 @@ impl RefundReference {
             .filter(|&(address, seen)| {
                 !seen.baseline
                     && now.saturating_sub(seen.at) >= after
+                    // A read drops it then, but reads may be failing while health
+                    // samples keep expiring its checked entry.
+                    && now.saturating_sub(seen.at) <= REFERENCE_KEEP_SECONDS
                     && seen.at + CHECKED_LISTED_SECONDS >= checked.since
                     && !checked.deposits.contains_key(address.as_str())
             })
@@ -1448,7 +1451,8 @@ pub fn conditions(d: &DashboardData, now: u64, p: &Policy) -> Vec<Condition> {
             let read = reference.read_at > 0
                 && now.saturating_sub(reference.read_at) <= REFERENCE_GAP_SECONDS;
             // Clear needs a watermark this monitor has seen advance, so an APM
-            // restart, which forgets its sightings, cannot recover an incident.
+            // restart without saved sightings (see `reference_path`) cannot recover
+            // an incident at once.
             let firing = match () {
                 _ if !sampled || listed.is_none() => None,
                 _ if !unchecked.is_empty() => Some(true),
@@ -1924,30 +1928,55 @@ async fn receiver_loop(d: SharedDashboard, url: String) {
     }
 }
 
+/// Where the reference loop saves its sightings: beside the incident store, so a
+/// restart keeps an overdue refund dated instead of seeing it as a baseline.
+fn reference_path() -> Option<PathBuf> {
+    std::env::var_os("PIR_APM_STATE_PATH")
+        .map(|path| PathBuf::from(path).with_file_name("refund-references.json"))
+}
+
+/// The references saved at `path` by feed, empty when the file is missing or
+/// unreadable.
+fn load_references(path: &std::path::Path) -> BTreeMap<String, RefundReference> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Saves `references` to `path` through a temporary file, so a crash leaves the
+/// previous copy whole.
+async fn save_references(
+    path: &std::path::Path,
+    references: &BTreeMap<String, RefundReference>,
+) -> std::io::Result<()> {
+    let temporary = path.with_extension("json.tmp");
+    tokio::fs::write(&temporary, serde_json::to_vec(references)?).await?;
+    tokio::fs::rename(&temporary, path).await
+}
+
 /// Reads NEAR's newest refunded swaps out of ZEC into [`View::refund_reference`], and
-/// its newest successful ones into [`View::excess_refund_reference`]. A failed read
-/// keeps the last one, which goes unknown after [`REFERENCE_GAP_SECONDS`].
+/// its newest successful ones into [`View::excess_refund_reference`], starting from
+/// the sightings saved at [`reference_path`]. A failed read keeps the last one, which
+/// goes unknown after [`REFERENCE_GAP_SECONDS`].
 async fn refund_reference_loop(d: SharedDashboard, key: String) {
     const EXPLORER: &str = "https://explorer.near-intents.org/api/v0/transactions";
+    const READS: [(&str, &str, &str); 2] = [
+        (REFUND_FEED, "REFUNDED", "100"),
+        (EXCESS_REFUND_FEED, "SUCCESS", "1000"),
+    ];
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
         .expect("NEAR explorer client");
-    let mut references = [
-        (REFUND_FEED, "REFUNDED", "100", RefundReference::default()),
-        (
-            EXCESS_REFUND_FEED,
-            "SUCCESS",
-            "1000",
-            RefundReference::default(),
-        ),
-    ];
-    for (feed, .., reference) in &references {
-        *d.write().await.monitoring.reference(feed) = Some(reference.clone());
+    let path = reference_path();
+    let mut references = path.as_deref().map(load_references).unwrap_or_default();
+    for (feed, ..) in READS {
+        let reference = references.entry(feed.into()).or_default().clone();
+        *d.write().await.monitoring.reference(feed) = Some(reference);
     }
     loop {
-        for (feed, status, count, reference) in &mut references {
-            let (feed, status, count) = (*feed, *status, *count);
+        for (feed, status, count) in READS {
             let result = async {
                 client
                     .get(EXPLORER)
@@ -1965,8 +1994,14 @@ async fn refund_reference_loop(d: SharedDashboard, key: String) {
             }
             .await;
             if let Ok(listed) = result {
+                let reference = references.entry(feed.into()).or_default();
                 reference.observe(feed, &listed, incidents::unix_time());
                 *d.write().await.monitoring.reference(feed) = Some(reference.clone());
+                if let Some(path) = &path {
+                    if let Err(error) = save_references(path, &references).await {
+                        eprintln!("refund reference not saved to {}: {error}", path.display());
+                    }
+                }
             }
             // The indexer shares the key's one request per 5 s.
             tokio::time::sleep(Duration::from_secs(6)).await;
@@ -3267,6 +3302,59 @@ mod tests {
         read(&mut d, &mut reference, end, &[]);
         assert!(reference.seen.contains_key("depC"));
         assert_eq!(check(&d, end, REFUND_BEHIND).firing, Some(false));
+    }
+    /// Saved sightings outlive a restart, so an overdue excess refund keeps firing
+    /// instead of becoming an undated baseline that a newer check clears.
+    #[tokio::test]
+    async fn saved_sightings_keep_an_overdue_refund_firing_after_a_restart() {
+        let (t, hour) = (100_000, 3600);
+        let dir = std::env::temp_dir().join(format!("pir-apm-references-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("refund-references.json");
+        assert!(load_references(&path).is_empty());
+        let excess = |deposit: &str| -> Vec<ListedRefund> {
+            serde_json::from_value(serde_json::json!([{
+                "depositAddress": deposit, "status": "SUCCESS", "refundTo": "u1abc",
+                "originChainTxHashes": ["ab".repeat(32), "cd".repeat(32)],
+            }]))
+            .unwrap()
+        };
+        let mut reference = RefundReference::default();
+        reference.observe(EXCESS_REFUND_FEED, &[], t);
+        reference.observe(EXCESS_REFUND_FEED, &excess("depA"), t + 600);
+        let saved = BTreeMap::from([(EXCESS_REFUND_FEED.to_string(), reference)]);
+        save_references(&path, &saved).await.unwrap();
+        // APM restarts 3 h later. The audit checked a newer swap B, never A.
+        let mut reference = load_references(&path).remove(EXCESS_REFUND_FEED).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let at = t + 600 + 3 * hour;
+        reference.observe(EXCESS_REFUND_FEED, &excess("depA"), at);
+        let mut d = view(at);
+        d.monitoring.excess_refund_reference = Some(reference);
+        for (now, through) in [(at, t), (at + 30, t + 2 * hour)] {
+            let body = refund_health(
+                now,
+                serde_json::json!({
+                    "excess_refunds_checked_through": through,
+                    "excess_refunds_checked_deposits": ["depB"],
+                }),
+            );
+            d.monitoring.receiver.observe(Some(&body), now);
+        }
+        assert_eq!(check(&d, at + 30, EXCESS_REFUND_BEHIND).firing, Some(true));
+    }
+    /// A sighting past its lifetime is not checked while reads fail, though health
+    /// samples keep expiring the checked entry that covered it.
+    #[test]
+    fn an_expired_sighting_is_not_checked_without_a_read() {
+        let t = 100_000;
+        let mut reference = RefundReference::default();
+        reference.observe(REFUND_FEED, &[], t);
+        reference.observe(REFUND_FEED, &listed(&[("dep", "u1a", true)]), t + 600);
+        let checked = CheckedDeposits::default();
+        let unchecked = |now| reference.unchecked(&checked, now, 10800).len();
+        assert_eq!(unchecked(t + 600 + REFERENCE_KEEP_SECONDS), 1);
+        assert_eq!(unchecked(t + 601 + REFERENCE_KEEP_SECONDS), 0);
     }
     #[test]
     fn a_restarted_monitor_does_not_clear_the_refund_check() {

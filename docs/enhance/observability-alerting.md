@@ -210,6 +210,10 @@ same rules as above. The audit checks an unmatched excess refund only once 1Clic
 confirms it, so a swap 1Click says was not refunded stays unchecked and fires.
 `receiver_excess_refund_crosscheck_idle` stays as a 24-hour backstop for NEAR
 dropping refund transactions from its records, which neither check can see.
+APM saves both feeds' sightings to `refund-references.json` beside
+`PIR_APM_STATE_PATH` after each read and reloads them on start, so a restart
+keeps an overdue refund dated. A sighting stops counting 30 days after APM first
+saw it, even while explorer reads fail.
 
 | Key | Fires when | Hold |
 | --- | --- | --- |
@@ -392,7 +396,9 @@ Before rolling APM back past the NEAR cross-check conditions, make sure
 `receiver_refunds_not_found_repeatedly` are not active. An older APM never
 evaluates these keys, so an open one would stay open. Wait for it to recover,
 or run the publisher without its refund feeds first so this APM retires the
-refund incidents. Remove their policy fields too (see the policy above).
+refund incidents. Rolling only the publisher back past the excess refund checked
+list leaves `receiver_excess_refund_crosscheck_behind` unknown, so an open one
+stays open until the publisher is upgraded again. Let it recover first. Remove their policy fields too (see the policy above).
 
 ## 2026-09-26 rollout handoff
 
