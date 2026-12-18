@@ -626,7 +626,9 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
+ "getrandom 0.4.2",
  "hybrid-array",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -1565,6 +1567,30 @@ checksum = "25e659a4bb38e810ebc252e53b5814ff908a8c58c2a9ce2fae1bbec24cbf4e20"
 dependencies = [
  "memchr",
  "serde",
+]
+
+[[package]]
+name = "ironwood-shared"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bech32",
+ "blake2b_simd",
+ "chacha20poly1305",
+ "getrandom 0.2.17",
+ "hex",
+ "pir-publication",
+ "rayon",
+ "reinspiring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.18",
+ "zakura-pir-client",
+ "zakura-pir-protocol",
+ "zakura-pir-query-server",
+ "zakura-pir-server-core",
 ]
 
 [[package]]
