@@ -198,11 +198,25 @@ advances after a restart, and while explorer reads fail. Without the key there
 is no such condition. A NEAR key rotation renames the file, so update the APM
 drop-in with the publisher's.
 
+Excess refunds that pay an Orchard receiver are more common, under 100 a day,
+but they still go quiet for over 6 hours (6.6 h on 2026-12-17).
+`receiver_excess_refund_crosscheck_behind` compares that feed with NEAR the same
+way. In the same 10-minute pass, APM reads the explorer's newest 1,000 successful
+swaps out of ZEC and notes each one to a `u1` address with a second listed
+transaction (two origin hashes, or two destination entries), which is how the
+indexer recognises an excess refund. The report's
+`excess_refunds_checked_deposits` names the ones the audit checked, under the
+same rules as above. The audit checks an unmatched excess refund only once 1Click
+confirms it, so a swap 1Click says was not refunded stays unchecked and fires.
+`receiver_excess_refund_crosscheck_idle` stays as a 24-hour backstop for NEAR
+dropping refund transactions from its records, which neither check can see.
+
 | Key | Fires when | Hold |
 | --- | --- | --- |
 | `receiver_payout_crosscheck_idle` | `indexer.payouts_checked` has not increased for `receiver_audit_idle_seconds` (6 h) | 0 |
-| `receiver_excess_refund_crosscheck_idle` | `indexer.excess_refunds_checked_through` has not advanced for `receiver_excess_refund_idle_seconds` (6 h) | 0 |
+| `receiver_excess_refund_crosscheck_idle` | `indexer.excess_refunds_checked_through` has not advanced for `receiver_excess_refund_idle_seconds` (24 h) | 0 |
 | `receiver_refund_crosscheck_behind` | NEAR has listed a refund to a unified address for `receiver_refund_behind_seconds` (3 h) and `indexer.refunds_checked_deposits` has not named it | 0 |
+| `receiver_excess_refund_crosscheck_behind` | NEAR has listed an excess refund to a unified address for `receiver_refund_behind_seconds` (3 h) and `indexer.excess_refunds_checked_deposits` has not named it | 0 |
 | `receiver_refund_not_found` | `refunds_missing_new + refunds_uncheckable_new + refunds_unconfirmed_new > 0` (last 3 h) | `receiver_refund_missing_hold_seconds` (1 h) |
 | `receiver_refunds_not_found_repeatedly` | `refunds_missing_day >= receiver_refund_pattern_count` (3) | `receiver_refund_missing_hold_seconds` (1 h) |
 
@@ -234,7 +248,7 @@ Optional `PIR_APM_ALERT_POLICY` names a JSON file. Fields and defaults:
   "publication_failure_hold_seconds": 120,
   "receiver_audit_stale_seconds": 1800,
   "receiver_audit_idle_seconds": 21600,
-  "receiver_excess_refund_idle_seconds": 21600,
+  "receiver_excess_refund_idle_seconds": 86400,
   "receiver_refund_behind_seconds": 10800,
   "receiver_refund_missing_hold_seconds": 3600,
   "receiver_refund_pattern_count": 3,
@@ -373,7 +387,8 @@ remain deployed. Never delete incident/outbox state to clear an alarm.
 
 Before rolling APM back past the NEAR cross-check conditions, make sure
 `receiver_payout_crosscheck_idle`, `receiver_excess_refund_crosscheck_idle`,
-`receiver_refund_crosscheck_behind`, `receiver_refund_not_found` and
+`receiver_refund_crosscheck_behind`, `receiver_excess_refund_crosscheck_behind`,
+`receiver_refund_not_found` and
 `receiver_refunds_not_found_repeatedly` are not active. An older APM never
 evaluates these keys, so an open one would stay open. Wait for it to recover,
 or run the publisher without its refund feeds first so this APM retires the
