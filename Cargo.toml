@@ -26,6 +26,7 @@ members = [
     "src/status/status-publisher",
     "src/transparent/transparent-shared",
     "src/ironwood/ironwood-shared",
+    "src/ironwood/ironwood-publisher",
     # Services and operational dashboard.
     "src/enhance/enhance-publisher",
     "src/shared/pir-apm",

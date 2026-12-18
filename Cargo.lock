@@ -1570,6 +1570,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironwood-publisher"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64",
+ "hex",
+ "ironwood-shared",
+ "pir-control",
+ "pir-node-rpc",
+ "pir-pipeline",
+ "rand 0.8.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "siphasher",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "zakura-server-chain",
+]
+
+[[package]]
 name = "ironwood-shared"
 version = "0.1.0"
 dependencies = [
