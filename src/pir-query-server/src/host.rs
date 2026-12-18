@@ -4,7 +4,8 @@
     feature = "transparent-history",
     feature = "transparent-detail",
     feature = "receiver",
-    feature = "recovery-witness"
+    feature = "recovery-witness",
+    feature = "ironwood"
 ))]
 use crate::config::active;
 use crate::{config::Config, readiness::Readiness, Result};
@@ -17,7 +18,8 @@ use serde_json::{json, Value};
     feature = "transparent-history",
     feature = "transparent-detail",
     feature = "receiver",
-    feature = "recovery-witness"
+    feature = "recovery-witness",
+    feature = "ironwood"
 ))]
 use std::future::Future;
 use std::{
@@ -91,7 +93,8 @@ fn take(
     feature = "transparent-history",
     feature = "transparent-detail",
     feature = "receiver",
-    feature = "recovery-witness"
+    feature = "recovery-witness",
+    feature = "ironwood"
 ))]
 fn spawn<F>(
     name: &'static str,
@@ -161,6 +164,8 @@ fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
             "receiver" => Some(crate::public::receiver()),
             #[cfg(feature = "recovery-witness")]
             "recovery_witness" => Some(crate::public::recovery_witness()),
+            #[cfg(feature = "ironwood")]
+            "ironwood" => Some(crate::public::ironwood()),
             #[cfg(feature = "enhance")]
             "enhance" => Some(crate::public::enhance()),
             #[cfg(feature = "status")]
@@ -474,6 +479,23 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
                 slots["recovery_witness"].clone(),
                 recovery_witness_operator,
                 state.readiness["recovery_witness"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            &mut group,
+            &mut owners,
+        );
+    }
+    #[cfg(feature = "ironwood")]
+    if let Some(role) = active(&config.ironwood)? {
+        let stop = Shutdown::default();
+        state.phases.lock().unwrap().insert("ironwood", "running");
+        spawn(
+            "ironwood",
+            crate::ironwood::run(
+                role.clone(),
+                slots["ironwood"].clone(),
+                state.readiness["ironwood"].clone(),
                 stop.clone(),
             ),
             stop,

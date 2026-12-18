@@ -36,7 +36,8 @@ pub(crate) fn validate(
     feature = "transparent-history",
     feature = "transparent-detail",
     feature = "receiver",
-    feature = "recovery-witness"
+    feature = "recovery-witness",
+    feature = "ironwood"
 ))]
 pub(super) fn active<'a, T>(
     product: &'a Option<super::Product<T>>,

@@ -60,6 +60,8 @@ const PRODUCTS: &[&str] = &[
     "receiver",
     #[cfg(feature = "recovery-witness")]
     "recovery_witness",
+    #[cfg(feature = "ironwood")]
+    "ironwood",
 ];
 const BACKENDS: &[&str] = &[
     #[cfg(feature = "cuda")]
