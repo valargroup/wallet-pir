@@ -123,6 +123,7 @@ pub fn index(
 ) -> Result<ExtractedBlock, ExtractError> {
     let mut events: Vec<IndexedEvent> = Vec::new();
     let mut records = Vec::new();
+    let mut transaction_indices = Vec::new();
 
     for transaction in transactions {
         let txid = Txid(transaction.txid);
@@ -207,6 +208,7 @@ pub fn index(
                 .display_record()
                 .map_err(|e| ExtractError::Metadata(e.to_string()))?;
             records.push(record);
+            transaction_indices.push(transaction_index);
         }
         // Outputs. Coinbase outputs are included; a leading OP_RETURN is not.
         for (output_index, output) in transaction.outputs.iter().enumerate() {
@@ -301,6 +303,7 @@ pub fn index(
     Ok(ExtractedBlock {
         events,
         display: records,
+        transaction_indices,
     })
 }
 
@@ -309,6 +312,7 @@ pub struct ExtractedBlock {
     /// The display source record of every transaction with a transparent
     /// input or output, in block order; empty unless display was requested.
     pub display: Vec<TransparentDisplayRecordV2x>,
+    pub transaction_indices: Vec<u16>,
 }
 
 pub fn extract_events(
@@ -395,6 +399,21 @@ mod tests {
     use zakura_server_chain::testing::{self as chain, Spend, Tx};
 
     type Outpoint = ([u8; 32], u32);
+
+    #[test]
+    fn shielded_only_transaction_preserves_later_event_positions() {
+        let coinbase = coinbase(vec![output(p2pkh(1))]);
+        let shielded = chain::Mixed::new(vec![], &[], 1).build();
+        let payment = chain::Mixed::new(vec![], &[7], 10).build();
+        let block = block_of(&[coinbase, shielded, payment]);
+        let result = extract_block(&block, &mut MapPreviousOutputs::default(), 1).unwrap();
+        assert_eq!(result.transaction_indices, [0, 2]);
+        let records = result.transaction_indices.into_iter().zip(&result.display);
+        assert_eq!(
+            super::super::display_journal::implied_events(1, records).unwrap(),
+            result.events
+        );
+    }
 
     fn p2pkh(tag: u8) -> Vec<u8> {
         let mut bytes = vec![0x76, 0xa9, 0x14];
@@ -938,7 +957,7 @@ mod tests {
             decoded.record.outputs[1].script
         );
         assert_eq!(
-            super::super::display_journal::implied_events(1, &[decoded]).unwrap(),
+            super::super::display_journal::synthetic_events(1, &[decoded]).unwrap(),
             block.events
         );
     }

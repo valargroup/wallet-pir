@@ -621,7 +621,8 @@ async fn a_restart_after_a_rollback_rewrites_what_it_replaced() {
         store.rollback_to(Some(120)).unwrap();
         for (h, (hash, sources)) in (121..).zip(fork(2, 121, 122)) {
             let events =
-                transparent_shared::journal::display_journal::implied_events(h, &sources).unwrap();
+                transparent_shared::journal::display_journal::synthetic_events(h, &sources)
+                    .unwrap();
             store
                 .append_block_with_display(h, hash, &events, &sources)
                 .unwrap();

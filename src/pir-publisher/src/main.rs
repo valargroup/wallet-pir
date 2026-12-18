@@ -33,6 +33,9 @@ enum Command {
     #[cfg(feature = "status")]
     /// Status observations and encrypted-query diagnostics.
     Status(Maintenance),
+    #[cfg(any(feature = "transparent-history", feature = "transparent-detail"))]
+    /// Convert and compare Transparent journals.
+    Journal(Maintenance),
     #[cfg(feature = "transparent-history")]
     /// Publish a history shard set once.
     PublishHistory(Maintenance),
@@ -52,6 +55,10 @@ enum Command {
 impl Command {
     async fn run(self) -> pir_publisher::Result<()> {
         match self {
+            #[cfg(any(feature = "transparent-history", feature = "transparent-detail"))]
+            Self::Journal(args) => {
+                transparent_publisher::commands::journal::run(arguments("journal", args)).await
+            }
             #[cfg(feature = "receiver")]
             Self::Receiver(args) => {
                 receiver_indexer::commands::run(arguments("receiver", args)).await
