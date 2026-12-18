@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- pir-apm checks the excess refund audit against NEAR, as it already does refunds.
+  `receiver_excess_refund_crosscheck_idle` warned after 6 h without a newly
+  checked excess refund, and on 2026-12-17 it fired twice on real quiet spells
+  (6.6 h and over 6 h) with the audit healthy. With the NEAR key, APM now also
+  reads the explorer's newest successful swaps out of ZEC and
+  `receiver_excess_refund_crosscheck_behind` warns when an excess refund to a
+  unified address has been listed for 3 h without the audit checking it. The
+  health report's `indexer.excess_refunds_checked_deposits` names the excess
+  refunds checked in the last day. The idle condition stays as a backstop, with
+  its default raised to 24 h. APM now saves both refund feeds' sightings beside
+  its incident store, so a restart no longer turns an overdue refund into an
+  unchecked baseline that a newer check clears.
+
 - Up to 32 displaced publications are retained, up from 16, so a burst of fast
   blocks no longer stalls new publications. On 2026-11-16, 21 publications landed
   within ten minutes and held the publisher back for 2.5 minutes. Each extra

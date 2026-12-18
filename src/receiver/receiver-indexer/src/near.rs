@@ -72,8 +72,9 @@ const REFRESHES_PER_POLL: usize = 5;
 const REFRESH_SECS: i64 = 60 * 60;
 /// The most deposit addresses the report lists for the day's missing refunds.
 const MISSING_LISTED: usize = 10;
-/// The most deposit addresses the report lists as checked in the last
-/// [`DAY_SECS`]. Refunds to an Orchard receiver average a few a day.
+/// The most deposit addresses the report lists per refund feed as checked in the last
+/// [`DAY_SECS`]. Refunds to an Orchard receiver average a few a day, and excess
+/// refunds fewer than 100.
 const CHECKED_LISTED: usize = 500;
 /// A completed payout to an Orchard receiver that NEAR reported without a parsable
 /// transaction is recorded under [`uncheckable_receiver`] and this many zero bytes,
@@ -126,9 +127,9 @@ pub struct Capture {
     refunds: Vec<OpenRefund>,
     /// Each refund feed's progress watermark; see [`PayoutStore::checked_through`].
     through: [Option<i64>; 2],
-    /// The REFUNDED feed's swaps checked within [`DAY_SECS`] of the anchor; see
+    /// Each refund feed's swaps checked within [`DAY_SECS`] of the anchor; see
     /// [`PayoutStore::checked_deposits`].
-    checked_deposits: Vec<String>,
+    checked_deposits: [Vec<String>; 2],
     anchor: i64,
 }
 
@@ -156,11 +157,18 @@ pub fn capture(store: &PayoutStore, anchor_time: i64) -> Result<Capture> {
                 store.checked_through(Feed::Refunds.name())?,
                 store.checked_through(Feed::ExcessRefunds.name())?,
             ],
-            checked_deposits: store.checked_deposits(
-                Feed::Refunds.name(),
-                anchor_time - DAY_SECS,
-                CHECKED_LISTED,
-            )?,
+            checked_deposits: [
+                store.checked_deposits(
+                    Feed::Refunds.name(),
+                    anchor_time - DAY_SECS,
+                    CHECKED_LISTED,
+                )?,
+                store.checked_deposits(
+                    Feed::ExcessRefunds.name(),
+                    anchor_time - DAY_SECS,
+                    CHECKED_LISTED,
+                )?,
+            ],
             anchor: anchor_time,
         })
     })
@@ -236,9 +244,9 @@ impl Capture {
     /// the last 3 h and 24 h, `refunds_unconfirmed_new` the excess refunds 1Click could
     /// not confirm, and `refunds_uncheckable_new` the refunded swaps reported without a
     /// transaction. Each feed's `*_checked_through` only moves forward.
-    /// `refunds_checked_deposits` lists the REFUNDED swaps the audit checked in the
-    /// last day, retired ones included, so a monitor can tell which refunds it never
-    /// recorded.
+    /// `refunds_checked_deposits` and `excess_refunds_checked_deposits` list each
+    /// feed's swaps the audit checked in the last day, retired ones included, so a
+    /// monitor can tell which refunds it never recorded.
     pub fn report(&self, index: &Store) -> Result<serde_json::Value> {
         self.report_with(|receiver, txid| index.paid_in(receiver, txid))
     }
@@ -309,7 +317,8 @@ impl Capture {
             "refunds_unconfirmed_new": unconfirmed,
             "refunds_checked_through": through[0],
             "excess_refunds_checked_through": through[1],
-            "refunds_checked_deposits": self.checked_deposits,
+            "refunds_checked_deposits": self.checked_deposits[0],
+            "excess_refunds_checked_deposits": self.checked_deposits[1],
         }))
     }
 }
@@ -1587,9 +1596,9 @@ mod tests {
         assert_eq!(next_day["refunds_missing"], 1);
     }
 
-    /// The report names each refunded swap checked in the last day, found or missing
-    /// and retired or not, so an unchecked swap is absent beside a later checked one.
-    /// Excess refunds and older checks are left out.
+    /// The report names each refund feed's swaps checked in the last day, found or
+    /// missing and retired or not, so an unchecked swap is absent beside a later
+    /// checked one. Each feed lists only its own, and older checks are left out.
     #[test]
     fn checked_refunds_are_listed_by_deposit() {
         let dir = tempfile::tempdir().unwrap();
@@ -1603,7 +1612,7 @@ mod tests {
         provider
             .record_refunds(
                 Feed::ExcessRefunds.name(),
-                &[refund(5, receiver(1), &[[6; 32]], now)],
+                &[5, 6].map(|swap| refund(swap, receiver(1), &[[6; 32]], now)),
                 now,
                 now,
                 now,
@@ -1626,12 +1635,17 @@ mod tests {
         provider
             .settle_refunds(&[([1; 32], RefundChange::Retire)], now + 1)
             .unwrap();
-        let mut listed: Vec<String> = serde_json::from_value(
-            report(&provider, &index, now)["refunds_checked_deposits"].clone(),
-        )
-        .unwrap();
-        listed.sort();
-        assert_eq!(listed, ["deposit-1", "deposit-3"]);
+        let listed = |field: &str| {
+            let mut listed: Vec<String> =
+                serde_json::from_value(report(&provider, &index, now)[field].clone()).unwrap();
+            listed.sort();
+            listed
+        };
+        assert_eq!(
+            listed("refunds_checked_deposits"),
+            ["deposit-1", "deposit-3"]
+        );
+        assert_eq!(listed("excess_refunds_checked_deposits"), ["deposit-5"]);
     }
 
     /// A candidate added later restarts the swap's grace, so a deposit-only list that

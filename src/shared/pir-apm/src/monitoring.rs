@@ -32,6 +32,19 @@ pub struct View {
     /// `None` without a NEAR explorer key.
     #[serde(default)]
     pub refund_reference: Option<RefundReference>,
+    /// Like `refund_reference`, for successful swaps with an excess refund.
+    #[serde(default)]
+    pub excess_refund_reference: Option<RefundReference>,
+}
+impl View {
+    /// The reference this monitor reads for refund `feed`.
+    fn reference(&mut self, feed: &str) -> &mut Option<RefundReference> {
+        if feed == EXCESS_REFUND_FEED {
+            &mut self.excess_refund_reference
+        } else {
+            &mut self.refund_reference
+        }
+    }
 }
 /// Fresh measurements used by publication rules, also retained by the observer.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -188,7 +201,8 @@ pub struct RefundFeed {
     #[serde(default)]
     pub checked: Option<CheckedDeposits>,
 }
-/// The deposit addresses in reports' `refunds_checked_deposits`.
+/// The deposit addresses in reports' checked list for one refund feed
+/// (`refunds_checked_deposits` or `excess_refunds_checked_deposits`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CheckedDeposits {
     /// When this monitor read the first list after a gap of more than
@@ -202,14 +216,14 @@ pub struct CheckedDeposits {
     pub deposits: BTreeMap<String, u64>,
 }
 impl RefundFeed {
-    /// Records the report's `refunds_checked_deposits` at `now`. Each address stays
+    /// Records the feed's checked list from a report at `now`. Each address stays
     /// for [`REFERENCE_KEEP_SECONDS`] after it was last listed. It is listed for a
     /// day after its check, and the indexer checks a refund at most one reference
     /// interval before this monitor sights it, so it outlasts the sighting it covers.
     /// A report without a list changes nothing, and the condition is unknown until
     /// one has it again.
-    fn observe_checked(&mut self, report: &serde_json::Value, now: u64) {
-        let Some(listed) = report["refunds_checked_deposits"].as_array() else {
+    fn observe_checked(&mut self, listed: &serde_json::Value, now: u64) {
+        let Some(listed) = listed.as_array() else {
             return;
         };
         let checked = self.checked.get_or_insert_with(CheckedDeposits::default);
@@ -247,11 +261,10 @@ pub struct RefundCounts {
     /// Deposit addresses of the missing refunds due in the last day.
     pub missing_deposits: Vec<String>,
 }
-/// This monitor's own reading of the refunded swaps out of ZEC that NEAR lists,
-/// which the audit's checked deposits are compared with. It keeps a refund when
-/// `refundTo` is a unified address and a transaction is listed. That is looser
-/// than the indexer's own filter on purpose, so a record the indexer stops
-/// recognising still counts here.
+/// This monitor's own reading of one refund feed's swaps out of ZEC that NEAR lists,
+/// which the audit's checked deposits are compared with. [`ListedRefund::kept`]
+/// says which it keeps. That is looser than the indexer's own filter on purpose,
+/// so a record the indexer stops recognising still counts here.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RefundReference {
     /// When the last explorer read succeeded, 0 before one.
@@ -284,24 +297,39 @@ struct ListedRefund {
     destination_chain_tx_hashes: serde_json::Value,
 }
 impl ListedRefund {
-    /// The deposit address of a refund to a unified address with a listed
-    /// transaction, kept only as a short printable string since it reaches Slack.
-    fn kept(&self) -> Option<&str> {
+    /// The deposit address of a refund to a unified address on refund `feed`, kept
+    /// only as a short printable string since it reaches Slack. A REFUNDED swap needs
+    /// a listed transaction. A successful one needs a second listed transaction, as
+    /// the indexer recognises an excess refund: two origin hashes, or two destination
+    /// entries. Neither decodes the address or reads the refund type.
+    fn kept(&self, feed: &str) -> Option<&str> {
         let listed = |hashes: &serde_json::Value| {
             hashes
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|hash| hash.as_str())
-                .any(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                .count()
+        };
+        let origin = listed(&self.origin_chain_tx_hashes);
+        let refund = if feed == EXCESS_REFUND_FEED {
+            self.status.as_str() == Some("SUCCESS")
+                && (origin >= 2
+                    || self
+                        .destination_chain_tx_hashes
+                        .as_array()
+                        .is_some_and(|entries| entries.len() >= 2))
+        } else {
+            self.status.as_str() == Some("REFUNDED")
+                && origin + listed(&self.destination_chain_tx_hashes) > 0
         };
         let address = self.deposit_address.as_str()?;
-        (self.status.as_str() == Some("REFUNDED")
+        (refund
             && self
                 .refund_to
                 .as_str()
                 .is_some_and(|to| to.starts_with("u1"))
-            && (listed(&self.origin_chain_tx_hashes) || listed(&self.destination_chain_tx_hashes))
             && (1..=128).contains(&address.len())
             && address.bytes().all(|b| b.is_ascii_graphic()))
         .then_some(address)
@@ -314,15 +342,15 @@ const REFERENCE_INTERVAL_SECONDS: u64 = 600;
 /// reference is unknown once its last read is this old.
 const REFERENCE_GAP_SECONDS: u64 = 2 * REFERENCE_INTERVAL_SECONDS;
 /// Sightings are dropped after this long. NEAR's newest 100 refunds span about 12
-/// days.
+/// days, and its newest 1,000 successful swaps about a day.
 const REFERENCE_KEEP_SECONDS: u64 = 30 * 86400;
 impl RefundReference {
-    /// Records one successful explorer read at `now`. A refund keeps its first
-    /// sighting, including through a read that omits it.
-    fn observe(&mut self, listed: &[ListedRefund], now: u64) {
+    /// Records one successful explorer read of refund `feed` at `now`. A refund keeps
+    /// its first sighting, including through a read that omits it.
+    fn observe(&mut self, feed: &str, listed: &[ListedRefund], now: u64) {
         let baseline =
             self.read_at == 0 || now.saturating_sub(self.read_at) > REFERENCE_GAP_SECONDS;
-        for address in listed.iter().filter_map(ListedRefund::kept) {
+        for address in listed.iter().filter_map(|listed| listed.kept(feed)) {
             self.seen
                 .entry(address.to_owned())
                 .or_insert(Sighting { at: now, baseline });
@@ -341,6 +369,9 @@ impl RefundReference {
             .filter(|&(address, seen)| {
                 !seen.baseline
                     && now.saturating_sub(seen.at) >= after
+                    // A read drops it then, but reads may be failing while health
+                    // samples keep expiring its checked entry.
+                    && now.saturating_sub(seen.at) <= REFERENCE_KEEP_SECONDS
                     && seen.at + CHECKED_LISTED_SECONDS >= checked.since
                     && !checked.deposits.contains_key(address.as_str())
             })
@@ -356,6 +387,7 @@ const EXCESS_REFUND_FEED: &str = "near-excess-refund-audit";
 const REFUND_BEHIND: &str = "receiver_refund_crosscheck_behind";
 /// The idle timer [`REFUND_BEHIND`] replaced. An incident it left open is retired.
 const REFUND_IDLE_REPLACED: &str = "receiver_refund_crosscheck_idle";
+const EXCESS_REFUND_BEHIND: &str = "receiver_excess_refund_crosscheck_behind";
 const EXCESS_REFUND_IDLE: &str = "receiver_excess_refund_crosscheck_idle";
 const REFUND_NOT_FOUND: &str = "receiver_refund_not_found";
 const REFUND_PATTERN: &str = "receiver_refunds_not_found_repeatedly";
@@ -377,11 +409,17 @@ impl ReceiverAudit {
         self.payouts_uncheckable = report["payouts_uncheckable"].as_u64();
         let reads = body["near"]["reads"].as_object();
         self.complete = reads.is_some() && report.is_object();
-        for (feed, watermark, state) in [
-            (REFUND_FEED, "refunds_checked_through", &mut self.refunds),
+        for (feed, watermark, checked, state) in [
+            (
+                REFUND_FEED,
+                "refunds_checked_through",
+                "refunds_checked_deposits",
+                &mut self.refunds,
+            ),
             (
                 EXCESS_REFUND_FEED,
                 "excess_refunds_checked_through",
+                "excess_refunds_checked_deposits",
                 &mut self.excess_refunds,
             ),
         ] {
@@ -389,9 +427,7 @@ impl ReceiverAudit {
                 let state = state.get_or_insert_with(RefundFeed::default);
                 state.last_read = state.last_read.max(audit_read(body, feed));
                 state.progress.observe(reported(report, watermark), now);
-                if feed == REFUND_FEED {
-                    state.observe_checked(report, now);
-                }
+                state.observe_checked(&report[checked], now);
             } else if self.complete {
                 *state = None;
             }
@@ -751,7 +787,8 @@ pub struct Policy {
     pub receiver_audit_idle_seconds: u64,
     /// How long the excess refund cross-check watermark may stay put.
     pub receiver_excess_refund_idle_seconds: u64,
-    /// How long a refund NEAR lists to a unified address may go unchecked.
+    /// How long a refund or excess refund NEAR lists to a unified address may go
+    /// unchecked.
     pub receiver_refund_behind_seconds: u64,
     /// Hold for both refund not-found conditions.
     pub receiver_refund_missing_hold_seconds: u64,
@@ -784,7 +821,10 @@ impl Default for Policy {
             publication_failure_hold_seconds: 120,
             receiver_audit_stale_seconds: 1800,
             receiver_audit_idle_seconds: 21600,
-            receiver_excess_refund_idle_seconds: 21600,
+            // A backstop for NEAR dropping refund transactions from its records,
+            // which the behind check cannot see. Excess refunds have gone 6.6 h
+            // without one.
+            receiver_excess_refund_idle_seconds: 86400,
             receiver_refund_behind_seconds: 10800,
             receiver_refund_missing_hold_seconds: 3600,
             receiver_refund_pattern_count: 3,
@@ -1384,7 +1424,23 @@ pub fn conditions(d: &DashboardData, now: u64, p: &Policy) -> Vec<Condition> {
                 receiver.sampled_at,
             );
         }
-        if let (Some(feed), Some(reference)) = (&receiver.refunds, &d.monitoring.refund_reference) {
+        for (key, what, feed, reference) in [
+            (
+                REFUND_BEHIND,
+                "refund",
+                &receiver.refunds,
+                &d.monitoring.refund_reference,
+            ),
+            (
+                EXCESS_REFUND_BEHIND,
+                "excess refund",
+                &receiver.excess_refunds,
+                &d.monitoring.excess_refund_reference,
+            ),
+        ] {
+            let (Some(feed), Some(reference)) = (feed, reference) else {
+                continue;
+            };
             let after = p.receiver_refund_behind_seconds;
             // Only the latest sample's list is current.
             let listed = feed
@@ -1395,7 +1451,8 @@ pub fn conditions(d: &DashboardData, now: u64, p: &Policy) -> Vec<Condition> {
             let read = reference.read_at > 0
                 && now.saturating_sub(reference.read_at) <= REFERENCE_GAP_SECONDS;
             // Clear needs a watermark this monitor has seen advance, so an APM
-            // restart, which forgets its sightings, cannot recover an incident.
+            // restart without saved sightings (see `reference_path`) cannot recover
+            // an incident at once.
             let firing = match () {
                 _ if !sampled || listed.is_none() => None,
                 _ if !unchecked.is_empty() => Some(true),
@@ -1403,13 +1460,14 @@ pub fn conditions(d: &DashboardData, now: u64, p: &Policy) -> Vec<Condition> {
                 _ => None,
             };
             add(
-                REFUND_BEHIND.into(),
+                key.into(),
                 "receiver".into(),
                 "warning",
                 firing,
-                behind_observed(reference, &unchecked, now, read, listed.is_some()),
+                behind_observed(what, reference, &unchecked, now, read, listed.is_some()),
                 format!(
-                    "a refund NEAR lists to a unified address not checked for {}",
+                    "{} {what} NEAR lists to a unified address not checked for {}",
+                    if what == "refund" { "a" } else { "an" },
                     span(after)
                 ),
                 0,
@@ -1465,7 +1523,7 @@ pub fn conditions(d: &DashboardData, now: u64, p: &Policy) -> Vec<Condition> {
                 gone.push(REFUND_BEHIND);
             }
             if receiver.excess_refunds.is_none() {
-                gone.push(EXCESS_REFUND_IDLE);
+                gone.extend([EXCESS_REFUND_BEHIND, EXCESS_REFUND_IDLE]);
             }
             if receiver.refunds.is_none() && receiver.excess_refunds.is_none() {
                 gone.extend([REFUND_NOT_FOUND, REFUND_PATTERN]);
@@ -1640,9 +1698,12 @@ fn idle_observed(
     }
 }
 
-/// Observed text for `receiver_refund_crosscheck_behind`. Recovery reuses it, so the
-/// impact and possible causes follow only the unchecked refunds.
+/// Observed text for `receiver_refund_crosscheck_behind` and
+/// `receiver_excess_refund_crosscheck_behind`, `what` naming the feed's refunds.
+/// Recovery reuses it, so the impact and possible causes follow only the unchecked
+/// refunds.
 fn behind_observed(
+    what: &str,
     reference: &RefundReference,
     unchecked: &[(&str, u64)],
     now: u64,
@@ -1652,10 +1713,10 @@ fn behind_observed(
     let Some(&(_, oldest)) = unchecked.first() else {
         let tracked = reference.seen.values().filter(|s| !s.baseline).count();
         return if !listed {
-            "The health report lists no checked refunds".into()
+            format!("The health report lists no checked {what}s")
         } else if read {
             format!(
-                "No refund NEAR lists is overdue a check ({tracked} seen since monitoring began)"
+                "No {what} NEAR lists is overdue a check ({tracked} seen since monitoring began)"
             )
         } else {
             "No NEAR explorer read to compare with".into()
@@ -1663,15 +1724,21 @@ fn behind_observed(
     };
     let addresses: Vec<_> = unchecked.iter().take(10).map(|&(a, _)| a).collect();
     format!(
-        "NEAR lists {} to a unified address that the refund audit has not checked, the oldest \
+        "NEAR lists {} to a unified address that the {what} audit has not checked, the oldest \
          first seen {} ago. Receiver lookups are unaffected. Possible causes: the explorer \
-         changed its records, the audit's refund read skips swaps, or a paused chain. Deposit \
-         addresses: {}.",
+         changed its records, the audit's {what} read skips swaps, {}or a paused chain. \
+         Deposit addresses: {}.",
         match unchecked.len() {
-            1 => "1 refund".to_string(),
-            n => format!("{n} refunds"),
+            1 => format!("1 {what}"),
+            n => format!("{n} {what}s"),
         },
         span(now.saturating_sub(oldest)),
+        // An unmatched excess refund is checked only once 1Click confirms it.
+        if what == "refund" {
+            ""
+        } else {
+            "1Click not confirming an unmatched refund, "
+        },
         addresses.join(", ")
     )
 }
@@ -1861,36 +1928,83 @@ async fn receiver_loop(d: SharedDashboard, url: String) {
     }
 }
 
-/// Reads NEAR's newest refunded swaps out of ZEC into [`View::refund_reference`]. A
-/// failed read keeps the last one, which goes unknown after [`REFERENCE_GAP_SECONDS`].
+/// Where the reference loop saves its sightings: beside the incident store, so a
+/// restart keeps an overdue refund dated instead of seeing it as a baseline.
+fn reference_path() -> Option<PathBuf> {
+    std::env::var_os("PIR_APM_STATE_PATH")
+        .map(|path| PathBuf::from(path).with_file_name("refund-references.json"))
+}
+
+/// The references saved at `path` by feed, empty when the file is missing or
+/// unreadable.
+fn load_references(path: &std::path::Path) -> BTreeMap<String, RefundReference> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Saves `references` to `path` through a temporary file, so a crash leaves the
+/// previous copy whole.
+async fn save_references(
+    path: &std::path::Path,
+    references: &BTreeMap<String, RefundReference>,
+) -> std::io::Result<()> {
+    let temporary = path.with_extension("json.tmp");
+    tokio::fs::write(&temporary, serde_json::to_vec(references)?).await?;
+    tokio::fs::rename(&temporary, path).await
+}
+
+/// Reads NEAR's newest refunded swaps out of ZEC into [`View::refund_reference`], and
+/// its newest successful ones into [`View::excess_refund_reference`], starting from
+/// the sightings saved at [`reference_path`]. A failed read keeps the last one, which
+/// goes unknown after [`REFERENCE_GAP_SECONDS`].
 async fn refund_reference_loop(d: SharedDashboard, key: String) {
     const EXPLORER: &str = "https://explorer.near-intents.org/api/v0/transactions";
+    const READS: [(&str, &str, &str); 2] = [
+        (REFUND_FEED, "REFUNDED", "100"),
+        (EXCESS_REFUND_FEED, "SUCCESS", "1000"),
+    ];
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
         .expect("NEAR explorer client");
-    let mut reference = RefundReference::default();
-    d.write().await.monitoring.refund_reference = Some(reference.clone());
+    let path = reference_path();
+    let mut references = path.as_deref().map(load_references).unwrap_or_default();
+    for (feed, ..) in READS {
+        let reference = references.entry(feed.into()).or_default().clone();
+        *d.write().await.monitoring.reference(feed) = Some(reference);
+    }
     loop {
-        let result = async {
-            client
-                .get(EXPLORER)
-                .bearer_auth(&key)
-                .query(&[
-                    ("fromChainId", "zec"),
-                    ("statuses", "REFUNDED"),
-                    ("numberOfTransactions", "100"),
-                ])
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<Vec<ListedRefund>>()
-                .await
-        }
-        .await;
-        if let Ok(listed) = result {
-            reference.observe(&listed, incidents::unix_time());
-            d.write().await.monitoring.refund_reference = Some(reference.clone());
+        for (feed, status, count) in READS {
+            let result = async {
+                client
+                    .get(EXPLORER)
+                    .bearer_auth(&key)
+                    .query(&[
+                        ("fromChainId", "zec"),
+                        ("statuses", status),
+                        ("numberOfTransactions", count),
+                    ])
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Vec<ListedRefund>>()
+                    .await
+            }
+            .await;
+            if let Ok(listed) = result {
+                let reference = references.entry(feed.into()).or_default();
+                reference.observe(feed, &listed, incidents::unix_time());
+                *d.write().await.monitoring.reference(feed) = Some(reference.clone());
+                if let Some(path) = &path {
+                    if let Err(error) = save_references(path, &references).await {
+                        eprintln!("refund reference not saved to {}: {error}", path.display());
+                    }
+                }
+            }
+            // The indexer shares the key's one request per 5 s.
+            tokio::time::sleep(Duration::from_secs(6)).await;
         }
         tokio::time::sleep(Duration::from_secs(REFERENCE_INTERVAL_SECONDS)).await;
     }
@@ -2572,7 +2686,11 @@ mod tests {
             check(&d, a, "receiver_payout_crosscheck_paused").firing,
             Some(false)
         );
-        let at = a + 21600;
+        // Six quiet hours are not enough.
+        let quiet = a + 21600;
+        d.monitoring.receiver.observe(Some(&body(quiet)), quiet);
+        assert_eq!(check(&d, quiet, EXCESS_REFUND_IDLE).firing, None);
+        let at = a + 86400;
         d.monitoring.receiver.observe(Some(&body(at)), at);
         assert_eq!(check(&d, at, EXCESS_REFUND_IDLE).firing, Some(true));
     }
@@ -2672,9 +2790,9 @@ mod tests {
                 }),
             )
         };
-        // The feed reports a null watermark for 6 h, so its idle warning fires.
+        // The feed reports a null watermark for a day, so its idle warning fires.
         let mut now = start;
-        while now <= start + 6 * hour {
+        while now <= start + 24 * hour {
             sample(
                 &mut store,
                 &mut d,
@@ -2737,7 +2855,7 @@ mod tests {
     fn the_reference_keeps_refunds_to_unified_addresses_with_a_transaction() {
         let kept = |record: serde_json::Value| {
             let record: ListedRefund = serde_json::from_value(record).unwrap();
-            record.kept().map(String::from)
+            record.kept(REFUND_FEED).map(String::from)
         };
         let hash = "0F".repeat(32);
         let refund = |to: &str, origin: serde_json::Value, destination: serde_json::Value| {
@@ -2778,11 +2896,36 @@ mod tests {
             kept(serde_json::json!({"depositAddress": 7, "status": [], "refundTo": {}})).is_none()
         );
     }
+    /// An excess refund is a successful swap to a unified address with a second
+    /// listed transaction, as the indexer recognises one.
+    #[test]
+    fn the_excess_reference_keeps_successful_swaps_with_a_second_transaction() {
+        let kept = |status: &str, to: &str, origin: &[&str], destination: &[&str]| {
+            let record: ListedRefund = serde_json::from_value(serde_json::json!({
+                "depositAddress": "t1deposit", "status": status, "refundTo": to,
+                "originChainTxHashes": origin, "destinationChainTxHashes": destination,
+            }))
+            .unwrap();
+            record.kept(EXCESS_REFUND_FEED).is_some()
+        };
+        let (deposit, refund) = (&*"0f".repeat(32), &*"1e".repeat(32));
+        assert!(kept("SUCCESS", "u1abc", &[deposit, refund], &["payout"]));
+        // NEAR lists most beside the payout, which is another chain's hash.
+        assert!(kept("SUCCESS", "u1abc", &[deposit], &["bc1payout", refund]));
+        assert!(!kept("SUCCESS", "u1abc", &[deposit], &["bc1payout"]));
+        assert!(!kept("SUCCESS", "u1abc", &[deposit, "not a hash"], &[]));
+        assert!(!kept("SUCCESS", "t1abc", &[deposit, refund], &[]));
+        assert!(!kept("REFUNDED", "u1abc", &[deposit, refund], &[]));
+    }
     #[test]
     fn the_reference_dates_only_refunds_it_saw_arrive() {
         let t = 100_000;
         let mut reference = RefundReference::default();
-        reference.observe(&listed(&[("old", "u1a", true), ("t", "t1a", true)]), t);
+        reference.observe(
+            REFUND_FEED,
+            &listed(&[("old", "u1a", true), ("t", "t1a", true)]),
+            t,
+        );
         assert!(
             reference.seen["old"].baseline,
             "listed before monitoring began"
@@ -2790,11 +2933,12 @@ mod tests {
         assert!(!reference.seen.contains_key("t"));
         // A transaction listed later dates the refund from then, as the indexer does.
         reference.observe(
+            REFUND_FEED,
             &listed(&[("old", "u1a", true), ("new", "u1b", false)]),
             t + 600,
         );
         assert!(!reference.seen.contains_key("new"));
-        reference.observe(&listed(&[("new", "u1b", true)]), t + 1200);
+        reference.observe(REFUND_FEED, &listed(&[("new", "u1b", true)]), t + 1200);
         assert_eq!(reference.seen["new"].at, t + 1200);
         assert!(!reference.seen["new"].baseline);
         assert!(
@@ -2803,14 +2947,18 @@ mod tests {
         );
         // After a gap in reads, a new record could have been listed at any time.
         let late = t + 1200 + REFERENCE_GAP_SECONDS + 1;
-        reference.observe(&listed(&[("gap", "u1c", true), ("new", "u1b", true)]), late);
+        reference.observe(
+            REFUND_FEED,
+            &listed(&[("gap", "u1c", true), ("new", "u1b", true)]),
+            late,
+        );
         assert!(reference.seen["gap"].baseline);
         assert_eq!(reference.seen["new"].at, t + 1200);
         assert_eq!(
             reference.unchecked(&CheckedDeposits::default(), late + 86400, 10800),
             [("new", t + 1200)]
         );
-        reference.observe(&[], late + REFERENCE_KEEP_SECONDS);
+        reference.observe(REFUND_FEED, &[], late + REFERENCE_KEEP_SECONDS);
         assert_eq!(reference.seen.keys().collect::<Vec<_>>(), ["gap"]);
     }
     #[test]
@@ -2831,7 +2979,7 @@ mod tests {
                 .observe(Some(&refund_health(now, report)), now);
         };
         let read = |d: &mut DashboardData, r: &mut RefundReference, now, refunds: &[_]| {
-            r.observe(&listed(refunds), now);
+            r.observe(REFUND_FEED, &listed(refunds), now);
             d.monitoring.refund_reference = Some(r.clone());
         };
         let old = serde_json::json!(t - 10 * hour);
@@ -2951,7 +3099,7 @@ mod tests {
             d.monitoring.receiver.observe(Some(&body), now);
         };
         let read = |d: &mut DashboardData, r: &mut RefundReference, now, refunds: &[_]| {
-            r.observe(&listed(refunds), now);
+            r.observe(REFUND_FEED, &listed(refunds), now);
             d.monitoring.refund_reference = Some(r.clone());
         };
         health(&mut d, t, t - 10 * hour, &[]);
@@ -2984,6 +3132,65 @@ mod tests {
         read(&mut d, &mut reference, at + 48 * hour, &[]);
         assert_eq!(check(&d, at + 48 * hour, REFUND_BEHIND).firing, Some(false));
     }
+    /// An excess refund NEAR lists must appear in the excess feed's own checked list
+    /// within the threshold; the REFUNDED feed's list does not count.
+    #[test]
+    fn an_excess_refund_near_lists_must_be_checked_within_the_threshold() {
+        let (t, hour) = (100_000, 3600);
+        let mut d = view(t);
+        let mut reference = RefundReference::default();
+        let health =
+            |d: &mut DashboardData, now: u64, through: u64, refunds: &[&str], excess: &[&str]| {
+                let body = refund_health(
+                    now,
+                    serde_json::json!({
+                        "excess_refunds_checked_through": through,
+                        "refunds_checked_deposits": refunds,
+                        "excess_refunds_checked_deposits": excess,
+                    }),
+                );
+                d.monitoring.receiver.observe(Some(&body), now);
+            };
+        let read = |d: &mut DashboardData, r: &mut RefundReference, now, deposits: &[&str]| {
+            let records = deposits
+                .iter()
+                .map(|deposit| {
+                    serde_json::json!({
+                        "depositAddress": deposit, "status": "SUCCESS", "refundTo": "u1abc",
+                        "originChainTxHashes": ["ab".repeat(32)],
+                        "destinationChainTxHashes": ["payout", "cd".repeat(32)],
+                    })
+                })
+                .collect();
+            let listed: Vec<ListedRefund> =
+                serde_json::from_value(serde_json::Value::Array(records)).unwrap();
+            r.observe(EXCESS_REFUND_FEED, &listed, now);
+            d.monitoring.excess_refund_reference = Some(r.clone());
+        };
+        health(&mut d, t, t - 10 * hour, &[], &[]);
+        read(&mut d, &mut reference, t, &[]);
+        let a = t + 600;
+        read(&mut d, &mut reference, a, &["depA"]);
+        let at = a + 3 * hour;
+        read(&mut d, &mut reference, at, &["depA"]);
+        health(&mut d, at, t - 10 * hour, &["depA"], &[]);
+        let c = check(&d, at, EXCESS_REFUND_BEHIND);
+        assert_eq!(c.firing, Some(true));
+        assert_eq!(
+            c.observed,
+            "NEAR lists 1 excess refund to a unified address that the excess refund audit has \
+             not checked, the oldest first seen 3 h ago. Receiver lookups are unaffected. \
+             Possible causes: the explorer changed its records, the audit's excess refund read \
+             skips swaps, 1Click not confirming an unmatched refund, or a paused chain. Deposit \
+             addresses: depA."
+        );
+        assert_eq!(
+            c.threshold,
+            "an excess refund NEAR lists to a unified address not checked for 3 h"
+        );
+        health(&mut d, at + 30, a + hour, &[], &["depA"]);
+        assert_eq!(check(&d, at + 30, EXCESS_REFUND_BEHIND).firing, Some(false));
+    }
     /// A refund sighted before the checked lists could cover it, before the first
     /// list or across more than 23 h without one, is not checked. A report without
     /// the list is unknown and keeps what was listed.
@@ -3005,7 +3212,7 @@ mod tests {
                 .observe(Some(&refund_health(now, report)), now);
         };
         let read = |d: &mut DashboardData, r: &mut RefundReference, now, refunds: &[_]| {
-            r.observe(&listed(refunds), now);
+            r.observe(REFUND_FEED, &listed(refunds), now);
             d.monitoring.refund_reference = Some(r.clone());
         };
         health(&mut d, t, serde_json::json!(t - 10 * hour), None);
@@ -3075,7 +3282,7 @@ mod tests {
             d.monitoring.receiver.observe(Some(&body), now);
         };
         let read = |d: &mut DashboardData, r: &mut RefundReference, now, refunds: &[_]| {
-            r.observe(&listed(refunds), now);
+            r.observe(REFUND_FEED, &listed(refunds), now);
             d.monitoring.refund_reference = Some(r.clone());
         };
         health(&mut d, t, t - 10 * hour, &[]);
@@ -3096,6 +3303,59 @@ mod tests {
         assert!(reference.seen.contains_key("depC"));
         assert_eq!(check(&d, end, REFUND_BEHIND).firing, Some(false));
     }
+    /// Saved sightings outlive a restart, so an overdue excess refund keeps firing
+    /// instead of becoming an undated baseline that a newer check clears.
+    #[tokio::test]
+    async fn saved_sightings_keep_an_overdue_refund_firing_after_a_restart() {
+        let (t, hour) = (100_000, 3600);
+        let dir = std::env::temp_dir().join(format!("pir-apm-references-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("refund-references.json");
+        assert!(load_references(&path).is_empty());
+        let excess = |deposit: &str| -> Vec<ListedRefund> {
+            serde_json::from_value(serde_json::json!([{
+                "depositAddress": deposit, "status": "SUCCESS", "refundTo": "u1abc",
+                "originChainTxHashes": ["ab".repeat(32), "cd".repeat(32)],
+            }]))
+            .unwrap()
+        };
+        let mut reference = RefundReference::default();
+        reference.observe(EXCESS_REFUND_FEED, &[], t);
+        reference.observe(EXCESS_REFUND_FEED, &excess("depA"), t + 600);
+        let saved = BTreeMap::from([(EXCESS_REFUND_FEED.to_string(), reference)]);
+        save_references(&path, &saved).await.unwrap();
+        // APM restarts 3 h later. The audit checked a newer swap B, never A.
+        let mut reference = load_references(&path).remove(EXCESS_REFUND_FEED).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let at = t + 600 + 3 * hour;
+        reference.observe(EXCESS_REFUND_FEED, &excess("depA"), at);
+        let mut d = view(at);
+        d.monitoring.excess_refund_reference = Some(reference);
+        for (now, through) in [(at, t), (at + 30, t + 2 * hour)] {
+            let body = refund_health(
+                now,
+                serde_json::json!({
+                    "excess_refunds_checked_through": through,
+                    "excess_refunds_checked_deposits": ["depB"],
+                }),
+            );
+            d.monitoring.receiver.observe(Some(&body), now);
+        }
+        assert_eq!(check(&d, at + 30, EXCESS_REFUND_BEHIND).firing, Some(true));
+    }
+    /// A sighting past its lifetime is not checked while reads fail, though health
+    /// samples keep expiring the checked entry that covered it.
+    #[test]
+    fn an_expired_sighting_is_not_checked_without_a_read() {
+        let t = 100_000;
+        let mut reference = RefundReference::default();
+        reference.observe(REFUND_FEED, &[], t);
+        reference.observe(REFUND_FEED, &listed(&[("dep", "u1a", true)]), t + 600);
+        let checked = CheckedDeposits::default();
+        let unchecked = |now| reference.unchecked(&checked, now, 10800).len();
+        assert_eq!(unchecked(t + 600 + REFERENCE_KEEP_SECONDS), 1);
+        assert_eq!(unchecked(t + 601 + REFERENCE_KEEP_SECONDS), 0);
+    }
     #[test]
     fn a_restarted_monitor_does_not_clear_the_refund_check() {
         let t = 100_000;
@@ -3113,7 +3373,7 @@ mod tests {
             (None, "No NEAR explorer read to compare with")
         );
         let mut reference = RefundReference::default();
-        reference.observe(&listed(&[("dep", "u1a", true)]), t);
+        reference.observe(REFUND_FEED, &listed(&[("dep", "u1a", true)]), t);
         d.monitoring.refund_reference = Some(reference);
         let later = t + 30;
         let body = refund_health(
