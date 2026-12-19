@@ -1,0 +1,45 @@
+[package]
+name = "ironwood-publisher"
+version = "0.1.0"
+edition = "2021"
+description = "Ironwood ML-KEM PKI Registry, Payment Discovery PIR publisher, and Benefactor Relay intake library; hosted by pir-publisher"
+publish = false
+autobins = false
+
+[lib]
+name = "ironwood_publisher"
+path = "src/lib.rs"
+
+[features]
+default = []
+chain = [
+    "dep:zakura-server-chain",
+    "dep:pir-node-rpc",
+    "dep:pir-pipeline",
+    "dep:tokio",
+    "dep:axum",
+]
+native-reinspiring = ["ironwood-shared/native-reinspiring"]
+
+[dependencies]
+ironwood-shared = { path = "../ironwood-shared" }
+pir-control = { path = "../../shared/pir-control" }
+pir-publication = { path = "../../shared/pir-publication" }
+pir-pipeline = { path = "../../shared/pir-pipeline", optional = true }
+pir-node-rpc = { path = "../../shared/pir-node-rpc", optional = true }
+zakura-server-chain = { path = "../../shared/pir-chain", default-features = false, features = ["ironwood", "rpc"], optional = true }
+axum = { version = "0.7", optional = true }
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+siphasher = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"], optional = true }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "macros"] }
