@@ -374,7 +374,7 @@ pub fn synth_journal(
             Sha256::digest([b"synthetic".as_slice(), &block_seed.to_le_bytes()].concat()).into(),
         );
         let events =
-            transparent_shared::journal::display_journal::implied_events(height, &sources)?;
+            transparent_shared::journal::display_journal::synthetic_events(height, &sources)?;
         store.append_block_with_display(height, hash, &events, &sources)?;
         total += count;
         if (height - start + 1).is_multiple_of(1_000) {

@@ -100,6 +100,7 @@ impl StateReader {
             block_hash: BlockHash::from_internal_bytes(read.hash),
             events: extracted.events,
             display: extracted.display,
+            transaction_indices: extracted.transaction_indices,
             // Named for the field the RPC path fills. These are local database
             // reads, and a run reporting thousands of them per second is
             // reporting that, not network traffic.

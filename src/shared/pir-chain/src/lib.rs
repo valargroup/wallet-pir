@@ -72,6 +72,15 @@ impl Network {
         .expect("fixed genesis hash")
     }
 
+    /// First block that can carry v7 transactions.
+    pub fn nu8_activation(self) -> Option<u32> {
+        zcash_protocol::consensus::Parameters::activation_height(
+            &self.consensus(),
+            zcash_protocol::consensus::NetworkUpgrade::Nu8,
+        )
+        .map(u32::from)
+    }
+
     /// The first height with an Ironwood note commitment tree (NU6.3).
     pub fn ironwood_activation(self) -> u32 {
         zcash_protocol::consensus::Parameters::activation_height(

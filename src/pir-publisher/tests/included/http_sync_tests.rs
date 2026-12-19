@@ -438,7 +438,8 @@ async fn http_display_publisher_recovers_after_an_offline_reorg() {
             let mut store = open_writer(&journal).unwrap();
             store.rollback_to(Some(2)).unwrap();
             let events =
-                transparent_shared::journal::display_journal::implied_events(3, &records).unwrap();
+                transparent_shared::journal::display_journal::synthetic_events(3, &records)
+                    .unwrap();
             store
                 .append_block_with_display(3, fork_hash, &events, &records)
                 .unwrap();
@@ -563,7 +564,7 @@ async fn recheck_after_recovery(phase: Recheck, reorg: bool) {
         for height in 3..=4 {
             let records = fixture::chain_sources(1, height);
             let events =
-                transparent_shared::journal::display_journal::implied_events(height, &records)
+                transparent_shared::journal::display_journal::synthetic_events(height, &records)
                     .unwrap();
             fork.append_block_with_display(
                 height,

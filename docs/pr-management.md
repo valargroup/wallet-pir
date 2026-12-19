@@ -120,7 +120,10 @@ added or removed. Draft PRs are included. Updates made with the workflow's own
 GitHub token do not trigger another run.
 
 Automation adds component labels only. Migration, breaking-change, security, privacy, and
-PIR-scheme labels are applied by authors, agents, or reviewers. Existing label
+PIR-scheme labels are applied by authors, agents, or reviewers. A PR that changes the
+Transparent journal format or what extraction records takes `journal-breaking`; its
+description names the upgrade path (convert, re-derive or rebuild), any rebuild duration
+and the latest merge date that leaves time before activation. Existing label
 definitions outside the catalog, including `prepare-hosted-cache`, are left
 untouched. On a PR, non-component labels count toward the limit. Adding a risk
 label displaces an ordinary label or additional component, while retaining the

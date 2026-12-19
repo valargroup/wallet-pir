@@ -19,6 +19,7 @@ pub struct BuiltEvents {
     /// Display source records, one per transaction with a transparent input
     /// or output, when requested; otherwise empty.
     pub display: Vec<transparent_shard::txid_v2x::TransparentDisplayRecordV2x>,
+    pub transaction_indices: Vec<u16>,
     pub rpc_lookups: u64,
     pub cache_hits: u64,
 }
@@ -68,6 +69,7 @@ pub async fn build_fetched_block_events(
         block_hash: BlockHash::from_internal_bytes(read.hash),
         events: extracted.events,
         display: extracted.display,
+        transaction_indices: extracted.transaction_indices,
         // The pre-pass did the fetching; any straggler resolved during
         // extraction is counted with it.
         rpc_lookups: read.lookups,

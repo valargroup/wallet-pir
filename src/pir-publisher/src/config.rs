@@ -76,6 +76,23 @@ impl Chain {
 }
 
 impl Config {
+    /// Deploy preflight runs separately from static validation.
+    pub fn check_journals(&self) -> Result<()> {
+        #[cfg(feature = "transparent-history")]
+        if let Some(settings) =
+            validation::active(&self.transparent_history, "transparent_history")?
+        {
+            transparent_publisher::commands::journal::check(&settings.data_dir, false)?;
+        }
+        #[cfg(feature = "transparent-detail")]
+        if let Some(settings) =
+            validation::active(&self.transaction_details, "transaction_details")?
+        {
+            transparent_publisher::commands::journal::check(&settings.journal, true)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn chain_settings(&self) -> Option<pir_pipeline::ingestion::ChainSettings> {
         self.chain.as_ref().and_then(|chain| chain.settings().ok())
     }

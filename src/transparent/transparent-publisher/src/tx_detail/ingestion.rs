@@ -98,11 +98,12 @@ impl DetailIngestion {
         {
             return Err(transient("block became noncanonical during extraction"));
         }
-        self.store.append_block_with_display(
+        self.store.append_indexed_block(
             height,
             built.block_hash,
             &built.events,
             &built.display,
+            &built.transaction_indices,
         )?;
         self.store.commit()?;
         Ok(())

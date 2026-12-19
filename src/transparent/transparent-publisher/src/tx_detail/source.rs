@@ -360,7 +360,7 @@ fn append(
     for (offset, (hash, sources)) in blocks.into_iter().enumerate() {
         let height = next + offset as u64;
         let events =
-            transparent_shared::journal::display_journal::implied_events(height, &sources)?;
+            transparent_shared::journal::display_journal::synthetic_events(height, &sources)?;
         store.append_block_with_display(height, hash, &events, &sources)?;
     }
     store.commit()

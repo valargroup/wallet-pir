@@ -127,11 +127,12 @@ fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-fn check_extent(entry: BlockEntry, end: u64) -> Result<u64, EventStoreError> {
+fn check_extent(entry: BlockEntry, end: u64, version: u16) -> Result<u64, EventStoreError> {
     let available = end
         .checked_sub(entry.offset)
         .ok_or_else(|| EventStoreError::Invariant("invalid committed block extent".into()))?;
-    if entry.event_count > available / (EVENT_BYTES as u64 + 7)
+    let framing = if version == 3 { 4 } else { 7 };
+    if entry.event_count > available / (EVENT_BYTES as u64 + framing)
         || available
             > entry
                 .event_count
@@ -207,7 +208,11 @@ impl EventStore {
 
     /// Opens a read-only view of the committed prefix while ingest can continue.
     pub fn open_existing(dir: impl AsRef<Path>) -> Result<Self, EventStoreError> {
-        let dir = dir.as_ref().to_path_buf();
+        Self::open_reader(dir.as_ref(), false)
+    }
+
+    pub(super) fn open_reader(dir: &Path, upgrade: bool) -> Result<Self, EventStoreError> {
+        let dir = dir.to_path_buf();
         let meta_path = dir.join("meta.json");
         if !meta_path.exists() {
             return Err(EventStoreError::Invariant(format!(
@@ -216,7 +221,7 @@ impl EventStore {
             )));
         }
         let meta: Meta = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
-        if meta.version != STORE_VERSION {
+        if meta.version != STORE_VERSION && !(upgrade && meta.version == 3) {
             return Err(EventStoreError::Invariant(format!(
                 "journal is version {}, this build reads {STORE_VERSION}",
                 meta.version
@@ -254,7 +259,7 @@ impl EventStore {
         Ok(store)
     }
 
-    fn require_writer(&self) -> Result<(), EventStoreError> {
+    pub(super) fn require_writer(&self) -> Result<(), EventStoreError> {
         if self._writer_lock.is_none() {
             return Err(EventStoreError::Invariant("read-only journal".into()));
         }
@@ -466,7 +471,7 @@ impl EventStore {
         let end = self
             .block_at(height + 1)
             .map_or(self.events_len, |next| next.offset);
-        read_event_record_version(&self.events, entry, end, self.meta.version, height)
+        read_entries(&self.events, entry, end, self.meta.version, height)
     }
 
     /// Copies a committed suffix while the caller holds the journal lock.
@@ -504,7 +509,14 @@ impl EventStore {
             }
             other => other?,
         };
-        if bytes.len() != 24 {
+        if self.meta.version == 3 && bytes.len() == 16 {
+            return Ok(Checkpoint {
+                events_len: read_u64(&bytes[..8]),
+                blocks_len: read_u64(&bytes[8..]),
+                generation: 0,
+            });
+        }
+        if self.meta.version == 3 || bytes.len() != 24 {
             return Err(EventStoreError::Invariant(
                 "checkpoint is not 24 bytes".into(),
             ));
@@ -606,7 +618,7 @@ impl EventStore {
             let tail = Self::read_records(&self.index, common..count)?;
             let mut end = checkpoint.events_len;
             for &entry in tail.iter().rev().chain(self.blocks[..common].last()) {
-                check_extent(entry, end)?;
+                check_extent(entry, end, self.meta.version)?;
                 end = entry.offset;
             }
             if common == 0 && end != 0 {
@@ -1436,7 +1448,17 @@ pub fn read_event_record_version(
             "unsupported journal snapshot version".into(),
         ));
     }
-    let available = check_extent(entry, end)?;
+    read_entries(file, entry, end, version, height)
+}
+
+fn read_entries(
+    file: &File,
+    entry: BlockEntry,
+    end: u64,
+    version: u16,
+    height: u64,
+) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
+    let available = check_extent(entry, end, version)?;
     if available == 0 {
         return Ok(Some(Vec::new()));
     }
@@ -1449,9 +1471,13 @@ pub fn read_event_record_version(
     let mut events = Vec::new();
     for _ in 0..entry.event_count {
         let mut kind = [0u8; 1];
-        reader.read_exact(&mut kind)?;
         let mut length = [0u8; 4];
-        reader.read_exact(&mut length)?;
+        if version == 3 {
+            reader.read_exact(&mut length[..2])?;
+        } else {
+            reader.read_exact(&mut kind)?;
+            reader.read_exact(&mut length)?;
+        }
         let length = u32::from_le_bytes(length) as usize;
         if length > MAX_SCRIPT_BYTES {
             return Err(EventStoreError::Invariant(format!(

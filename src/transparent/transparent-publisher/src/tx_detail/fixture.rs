@@ -116,7 +116,8 @@ pub(crate) fn write_journal(dir: &Path, start: u64, through: u64, tag: u8) {
     for height in start..=through {
         let sources = chain_sources(tag, height);
         let events =
-            transparent_shared::journal::display_journal::implied_events(height, &sources).unwrap();
+            transparent_shared::journal::display_journal::synthetic_events(height, &sources)
+                .unwrap();
         store
             .append_block_with_display(height, block_hash(tag, height), &events, &sources)
             .unwrap();
