@@ -3,7 +3,8 @@
     feature = "status",
     feature = "transparent-history",
     feature = "transparent-detail",
-    feature = "receiver"
+    feature = "receiver",
+    feature = "ironwood"
 ))]
 use crate::config::active;
 use crate::{config::Config, readiness::Readiness, Result};
@@ -15,7 +16,8 @@ use serde_json::{json, Value};
     feature = "status",
     feature = "transparent-history",
     feature = "transparent-detail",
-    feature = "receiver"
+    feature = "receiver",
+    feature = "ironwood"
 ))]
 use std::future::Future;
 use std::{
@@ -88,7 +90,8 @@ fn take(
     feature = "status",
     feature = "transparent-history",
     feature = "transparent-detail",
-    feature = "receiver"
+    feature = "receiver",
+    feature = "ironwood"
 ))]
 fn spawn<F>(
     name: &'static str,
@@ -156,6 +159,8 @@ fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
         .filter_map(|product| match *product {
             #[cfg(feature = "receiver")]
             "receiver" => Some(crate::public::receiver()),
+            #[cfg(feature = "ironwood")]
+            "ironwood" => Some(crate::public::ironwood()),
             #[cfg(feature = "enhance")]
             "enhance" => Some(crate::public::enhance()),
             #[cfg(feature = "status")]
@@ -425,6 +430,23 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
                 slots["receiver"].clone(),
                 receiver_operator,
                 state.readiness["receiver"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            &mut group,
+            &mut owners,
+        );
+    }
+    #[cfg(feature = "ironwood")]
+    if let Some(role) = active(&config.ironwood)? {
+        let stop = Shutdown::default();
+        state.phases.lock().unwrap().insert("ironwood", "running");
+        spawn(
+            "ironwood",
+            crate::ironwood::run(
+                role.clone(),
+                slots["ironwood"].clone(),
+                state.readiness["ironwood"].clone(),
                 stop.clone(),
             ),
             stop,
