@@ -104,7 +104,10 @@ prepare() {
   # Components that serve wallets also get the probe their verification runs, even
   # when another component on this host unpacked the release first.
   [ -z "$C_PRODUCTS" ] || fetch_probe "$sha" "$dir"
-  if [ "$C_ASSET" = pir-publisher ]; then
+  # A publisher also opens its journals read-only. Builds before #501 lack the
+  # flag, and the check is skipped for them so an older release still deploys.
+  if [ "$C_ASSET" = pir-publisher ] &&
+    [[ $("$dir/$C_ASSET" --help 2>/dev/null || true) == *--check-journals* ]]; then
     checks+=(--check-journals)
   fi
   [ -z "$C_CONFIG" ] || "$dir/$C_ASSET" --config "$C_CONFIG" "${checks[@]}" >/dev/null ||

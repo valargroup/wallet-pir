@@ -370,8 +370,9 @@ pub fn check(journal: &Path, details: bool) -> Result<serde_json::Value, BoxErro
             journal.display()
         )
     })?;
-    let height = store.covered_through().ok_or("empty journal")?;
-    if details {
+    // The publisher starts on an empty journal too, so only a covered tip is read.
+    let height = store.covered_through();
+    if let (true, Some(height)) = (details, height) {
         store.display_at(height)?;
     }
     Ok(serde_json::json!({"store_version":store.version(),"covered_through":height}))

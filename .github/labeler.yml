@@ -35,18 +35,6 @@
       ]
     }
   ],
-  "journal-breaking": [
-    {
-      "changed-files": [
-        {
-          "any-glob-to-any-file": [
-            "src/transparent/transparent-shared/src/journal/**",
-            "src/transparent/transparent-publisher/src/ingest/extract.rs"
-          ]
-        }
-      ]
-    }
-  ],
   "product:transparent": [
     {
       "changed-files": [

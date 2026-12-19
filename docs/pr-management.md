@@ -119,11 +119,11 @@ opens, reopens, gains commits, is edited, becomes ready for review, or has label
 added or removed. Draft PRs are included. Updates made with the workflow's own
 GitHub token do not trigger another run.
 
-Automation flags changes to the Transparent journal or transaction extractor
-with `journal-breaking` for review. For each flagged change, describe the
-upgrade path, any rebuild duration and the latest merge date that leaves time
-before activation. State when existing journals remain compatible. Authors
-and reviewers apply the other risk labels. Existing label
+Automation adds component labels only. Migration, breaking-change, security, privacy, and
+PIR-scheme labels are applied by authors, agents, or reviewers. A PR that changes the
+Transparent journal format or what extraction records takes `journal-breaking`; its
+description names the upgrade path (convert, re-derive or rebuild), any rebuild duration
+and the latest merge date that leaves time before activation. Existing label
 definitions outside the catalog, including `prepare-hosted-cache`, are left
 untouched. On a PR, non-component labels count toward the limit. Adding a risk
 label displaces an ordinary label or additional component, while retaining the
@@ -149,7 +149,7 @@ four-label maximum as automatic runs.
 When changing the taxonomy, update the catalog, path rules where relevant, and
 this guide together. Keep rules explicit for differently named Receiver
 packages and product-specific infrastructure. Do not create functional labels
-for every internal module or extend the journal rule to unrelated paths.
+for every internal module or automatically infer semantic breaking changes.
 The catalog can also be synchronized from a trusted checkout:
 
 ```sh

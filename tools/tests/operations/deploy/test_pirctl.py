@@ -87,7 +87,11 @@ state_file.write_text(json.dumps(state))
 
 EXECUTABLE = '''#!/bin/sh
 dir=$(cd "$(dirname "$0")" && pwd)
-if [ "$4" = --check-journals ] && [ -e "$PIRCTL_ROOT/incompatible-journal" ]; then exit 1; fi
+if [ "$1" = --help ]; then test -e "$dir/OLD_PUBLISHER" || echo '      --check-journals'; exit 0; fi
+if [ "$4" = --check-journals ]; then
+  test ! -e "$dir/OLD_PUBLISHER" || exit 2
+  test ! -e "$PIRCTL_ROOT/incompatible-journal" || exit 1
+fi
 if [ "$3" = --check ]; then test ! -e "$dir/BAD_CONFIG"; exit $?; fi
 if [ "$1" = --contract-info ]; then echo '{"contract_major": 1}'; fi
 '''
@@ -125,7 +129,8 @@ class Fleet:
         if probe:
             archives['pir-probe'] = {'pir-probe': PROBE}
         for marker in markers:
-            archives['pir-probe' if marker == 'PROBE_FAILS' else 'pir-query-server'][marker] = ''
+            target = {'PROBE_FAILS': 'pir-probe', 'OLD_PUBLISHER': 'pir-publisher'}
+            archives[target.get(marker, 'pir-query-server')][marker] = ''
         sums = []
         for asset, members in archives.items():
             data = io.BytesIO()
@@ -197,6 +202,13 @@ class PirctlTest(unittest.TestCase):
         self.assertIn('refuses', result.stderr)
         self.assertIsNone(self.fleet.current(root, 'publisher'))
         self.assertEqual(self.fleet.restarts(root, 'publisher.service'), 0)
+
+    def test_a_publisher_without_the_journal_check_still_prepares(self):
+        root = self.fleet.host('publisher', [('publisher', 'pir-publisher', '')])
+        self.fleet.release(SHA_A, markers=('OLD_PUBLISHER',))
+        (root / 'incompatible-journal').touch()
+        result = self.fleet.pirctl(root, 'prepare', 'publisher', SHA_A)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_release_without_a_probe_is_verified_by_readiness_alone(self):
         self.fleet.release(SHA_A, probe=False)

@@ -502,11 +502,18 @@ skipped because an unrelated response happened to mention a watched script. Sour
 
 ### API versions
 
-The unified wallet endpoint uses `/transparent/v1/`. The standalone host
-also accepts `/v2/` as an alias. Both paths reach the same handlers.
-The v12 and v13 releases share these paths. A future incompatible format
-needs a distinct wallet prefix, a separate fleet and a client that uses
-one compatible publication for every height in a recovery pass.
+Every wallet-facing path carries a version prefix:
+
+| Prefix | Serves |
+|---|---|
+| `/v1/` | retired 2026-10-13; answers 410 (it served schema v11 history with 16-bit tables and the txid-2k display) |
+| `/transparent/v1/`, with `/v2/` as its legacy alias | the current History and Details publication; both prefixes reach the same handlers |
+
+Schema v12 and v13 share `/transparent/v1/`, because wallet-libraries'
+`PirProduct::route_prefix` returns that prefix for every schema. A server
+therefore serves one of them, and a wallet that reads only the other loses
+private History. The next incompatible format needs a new prefix in the
+client, its own fleet, and a publication that covers every height on its own.
 See the [recovery checks](deployment.md#verify-the-upgrade).
 
 Under `/v2/` the shard server answers `/v2/shards`, `/v2/shards/init`, manifests,

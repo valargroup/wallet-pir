@@ -49,10 +49,10 @@ sibling `v4` directory for each product. Dispatch
 `convert-transparent-journal.yml` on main with the release revision, the
 SHA-256 of `pir-publisher.tar.gz`, product and stop height. The workflow
 runs offline and uploads the conversion and comparison receipts. It never
-switches the live publisher. Install the matching publisher and `pirctl`
-together. During prepare and dry runs, `pirctl` passes `--check-journals`
-to the candidate publisher. Earlier publishers lack this flag. Use the
-existing rollback command to restore the previous release.
+switches the live publisher. During prepare and dry runs, `pirctl` passes
+`--check-journals` to a candidate publisher whose `--help` lists it, so the
+candidate opens the configured journals read-only before any restart.
+Builds before the flag skip the check and still deploy and roll back.
 
 ### Verify the upgrade
 
