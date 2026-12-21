@@ -418,6 +418,11 @@ impl Controller {
         if map.seal != layout.seal || map.genesis_hash != layout.genesis_hash {
             return Err("the active map's parameters differ from the display root".into());
         }
+        if layout.require_full_history
+            && (map.start_height != layout.start_height || map.first_shard_id != 0)
+        {
+            return Err("the active map lost the first Details archive".into());
+        }
         let recent = map
             .shards
             .last()

@@ -80,6 +80,7 @@ wallet-pir.valargroup.dev {
 		}
 	}
 
+	# Begin current Transparent handlers
 	handle /transparent/v1/filters/parents/* {
 		uri strip_prefix /transparent/v1/filters/parents
 		root * /srv/transparent-parent-filters/public
@@ -105,6 +106,8 @@ wallet-pir.valargroup.dev {
 			}
 		}
 	}
+	# End current Transparent handlers
+	# Candidate Transparent handlers
 	handle /status/v1/* {
 		reverse_proxy 127.0.0.1:8492
 	}

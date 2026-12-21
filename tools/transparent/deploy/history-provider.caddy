@@ -5,6 +5,9 @@
 # operator-managed loopback display service, never this forwarding site's URL.
 # `/transparent/v1/` is the canonical wallet prefix; `/v2/` remains its alias.
 provider.example.invalid {
+    # Install the output of transparent-public-router.py render --provider-snippet
+    # here only after verifying both candidate services on separate listeners.
+    import transparent-candidate/*.caddy
     @history path /v2/shards /v2/shards/* /v2/filters/shards /v2/filters/shards/* /transparent/v1/shards /transparent/v1/shards/* /transparent/v1/filters/shards /transparent/v1/filters/shards/*
     handle @history {
         reverse_proxy 127.0.0.1:8092
