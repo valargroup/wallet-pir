@@ -507,7 +507,8 @@ Every wallet-facing path carries a version prefix:
 | Prefix | Serves |
 |---|---|
 | `/v1/` | retired 2026-10-13; answers 410 (it served schema v11 history with 16-bit tables and the txid-2k display) |
-| `/transparent/v1/`, with `/v2/` as its legacy alias | the current History and Details publication; both prefixes reach the same handlers |
+| `wallet-pir.valargroup.dev/transparent/v1/` | The unified host serves current History and Details. |
+| `transparent-pir.valargroup.dev/v2/` | The standalone host serves the same handlers through this legacy alias. |
 
 Schema v12 and v13 share `/transparent/v1/`, because wallet-libraries'
 `PirProduct::route_prefix` returns that prefix for every schema. A server
