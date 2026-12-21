@@ -125,9 +125,10 @@ parse_args() {
       --local) LOCAL_ONLY=1 ;;
       --retire-transparent-v1) RETIRE_CURRENT=1 ;;
       --transparent-v2-port)
-        [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] && (( $2 <= 65535 )) &&
-          [[ "127.0.0.1:$2" != "$PUBLIC" && "127.0.0.1:$2" != "$MANAGEMENT" ]] ||
+        if [[ ! "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || (( $2 > 65535 )) ||
+          [[ "127.0.0.1:$2" == "$PUBLIC" || "127.0.0.1:$2" == "$MANAGEMENT" ]]; then
           die usage 2 "choose a separate query listener for --transparent-v2-port"
+        fi
         CANDIDATE_PORT="$2"
         shift
         ;;
