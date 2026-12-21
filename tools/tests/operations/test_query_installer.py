@@ -99,16 +99,6 @@ class QueryInstallerTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 4)
                 self.assertIn(words, result.stdout)
 
-    def test_candidate_requires_a_separate_listener(self):
-        self.assertEqual(self.check('--transparent-v2-port').returncode, 2)
-        for port in ('0', '08090', '8090', '18081', '65536', '1;echo'):
-            with self.subTest(port=port):
-                result = self.check('--domain', 'pir.example.org', '--transparent-v2-port', port)
-                self.assertEqual(result.returncode, 2)
-        self.assertEqual(self.check('--retire-transparent-v1').returncode, 2)
-        self.assertEqual(self.check('--domain', 'pir.example.org', '--transparent-v2-port',
-                                    '8091', '--retire-transparent-v1').returncode, 0)
-
     def test_unknown_options_are_usage_errors(self):
         result = self.check('--profile', 'small')
         self.assertEqual(result.returncode, 2)

@@ -449,7 +449,6 @@ async fn run_range(
     let layout = DisplayRoot {
         geometry: TXID_2K8.name.to_string(),
         seal,
-        require_full_history: false,
         max_archive_shards: 4,
         network: transparent_filter::NETWORK.to_string(),
         genesis_hash: store.genesis_hash().to_string(),

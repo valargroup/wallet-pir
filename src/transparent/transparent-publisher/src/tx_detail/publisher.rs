@@ -65,10 +65,7 @@ pub const CANDIDATE_PREFIX: &str = "candidate-";
 pub struct DisplayRoot {
     pub geometry: String,
     pub seal: DisplaySealParams,
-    /// Keep the first archive on every publication. Older roots use a sliding window.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub require_full_history: bool,
-    /// Maximum number of archives the map can list.
+    /// Archives the map lists at most; a seal beyond it drops the oldest.
     pub max_archive_shards: u64,
     pub network: String,
     pub genesis_hash: String,
@@ -696,12 +693,6 @@ pub fn bootstrap(
     let count_s = started.elapsed().as_secs_f64();
     let ranges = plan_seals(&layout.seal, start, &counts);
 
-    if layout.require_full_history && ranges.len() as u64 > layout.max_archive_shards {
-        return Err(format!(
-            "full Details history needs {} archives through block {through}, limit is {}. Increase --max-archive-shards and bootstrap a fresh root",
-            ranges.len(), layout.max_archive_shards
-        ).into());
-    }
     let mut seals: Vec<SealRecord> = Vec::new();
     let mut entries = Vec::new();
     for (id, range) in ranges.iter().enumerate() {
@@ -892,7 +883,6 @@ mod tests {
         let layout = DisplayRoot {
             geometry: "txid-2k8".into(),
             seal: fixture::params(),
-            require_full_history: false,
             max_archive_shards: 4,
             network: transparent_filter::NETWORK.into(),
             genesis_hash: fixture::GENESIS.into(),

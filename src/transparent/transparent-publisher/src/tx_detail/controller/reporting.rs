@@ -36,11 +36,6 @@ impl Controller {
             "published": {"tip": self.active.tip, "tip_hash": self.active.tip_hash,
                 "map_sha256": self.active.map_sha256, "directory": self.active.directory,
                 "archives": self.map.shards.len().saturating_sub(1),
-                "start_height": self.map.start_height,
-                "require_full_history": self.layout.require_full_history,
-                "max_archive_shards": self.layout.max_archive_shards,
-                "remaining_archive_slots": self.layout.max_archive_shards
-                    .saturating_sub(self.map.shards.len().saturating_sub(1) as u64),
                 "first_shard_id": self.map.first_shard_id, "seals": self.active.seals.len()},
             "queue": self.queue.iter().map(SealJob::summary).collect::<Vec<_>>(),
             "last_cycle": self.last_cycle,

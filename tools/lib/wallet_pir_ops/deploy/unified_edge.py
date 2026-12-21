@@ -49,28 +49,23 @@ def require(condition, message):
         raise DeployError('coordinator edge: ' + message)
 
 
-def unified_block(template, enhance_url, transparent_phase):
-    rendered = coordinator_edge.render(template, enhance_url, transparent_phase)
+def unified_block(template, enhance_url):
+    rendered = coordinator_edge.render(template, enhance_url)
     return rendered[slice(*coordinator_edge.site_span(rendered, HOST))]
 
 
-def candidate(live, template, enhance_url, transparent_phase='current'):
+def candidate(live, template, enhance_url):
     """The live file with the rendered unified site added or replaced.
 
     The live file must already serve the Enhance host named by `enhance_url`,
     which identifies it as the coordinator edge. Every other byte, including
     other sites and global options, is kept.
     """
-    block = unified_block(template, enhance_url, transparent_phase)
+    block = unified_block(template, enhance_url)
     found = coordinator_edge.sites(live)
     host = urlsplit(enhance_url).hostname
     require(host in found, 'live Caddyfile does not serve the Enhance host ' + str(host))
     if HOST in found:
-        previous = live[slice(*found[HOST])]
-        require('/transparent/v2/' not in previous or transparent_phase != 'current',
-                'refusing to remove the candidate route')
-        require('handle /transparent/v1/* {\n\t\trespond 410' not in previous or transparent_phase == 'retired',
-                'refusing to reopen a retired route')
         return coordinator_edge.replace_in_site(live, found[HOST], lambda _old: block)
     separator = '' if live.endswith('\n\n') else '\n' if live.endswith('\n') else '\n\n'
     after = live + separator + block
@@ -82,8 +77,7 @@ def load_request(path, expected):
     data = path.read_bytes()
     require(hashlib.sha256(data).hexdigest() == expected, 'request checksum differs')
     request = json.loads(data)
-    require(request.get('transparent_phase', 'current') in coordinator_edge.PHASES, 'unknown Transparent phase')
-    require(set(request) - {'transparent_phase'} == {'schema', 'host', 'machine_id', 'enhance_public_url'}, 'unknown or missing request fields')
+    require(set(request) == {'schema', 'host', 'machine_id', 'enhance_public_url'}, 'unknown or missing request fields')
     require(request['schema'] == 'coordinator-unified-edge/1', 'unsupported request schema')
     require(re.fullmatch('[0-9a-f]{32}', request['machine_id']) is not None, 'invalid machine identity')
     url = urlsplit(request['enhance_public_url'])
@@ -126,8 +120,7 @@ class UnifiedEdge:
                 'Caddy must be active and use the installed Caddyfile')
         before = self.ex.read(self.host, CONFIG)
         require(before is not None, 'Caddyfile is absent')
-        after = candidate(before, self.template, self.request['enhance_public_url'],
-                          self.request.get('transparent_phase', 'current'))
+        after = candidate(before, self.template, self.request['enhance_public_url'])
         self.validate(after)
         plan = {'request': self.request, 'before_sha256': digest(before), 'after_sha256': digest(after),
                 'template_sha256': digest(self.template), 'action': 'skip' if before == after else 'reload'}
@@ -231,13 +224,6 @@ class UnifiedEdge:
         """
         expected = ({path: '200' for path in SERVED} | {path: '302' for path in REDIRECTED}
                     | {path: '404' for path in REFUSED})
-        phase = self.request.get('transparent_phase', 'current')
-        if phase != 'current':
-            for operation in ('shards/init', 'shards', 'filters/shards', 'txid/init', 'txid/map'):
-                expected['/transparent/v2/' + operation] = '200'
-                expected['/transparent/v1/' + operation] = '410' if phase == 'retired' else '200'
-            expected['/transparent/v3/shards'] = '404'
-            expected['/transparent/v2/metrics'] = '404'
         for attempt in range(PROBE_ATTEMPTS):
             try:
                 observed = {path: self.status_code(path) for path in expected}

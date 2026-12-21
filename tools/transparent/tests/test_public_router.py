@@ -5,13 +5,7 @@ The shell holds no version. Each committed `api/v<N>.caddy` is inlined in both
 sites, a file may only handle its own prefix, a withdrawn version answers 503
 on its prefix alone, and a retired version answers 410.
 """
-from contextlib import ExitStack
-from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
-import socket
-import threading
-import time
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,113 +46,6 @@ class PublicRouterTests(unittest.TestCase):
         # Versions come in numeric order and before the catch-all.
         self.assertLess(text.index('handle /v1/*'), text.index('handle /v2/txid/*'))
         self.assertLess(text.index('handle /v2/*'), text.index('\thandle {\n\t\trespond 404'))
-
-    def test_candidate_isolation_and_retirement(self):
-        listeners = dict(history='127.0.0.1:9091', details='127.0.0.1:9092')
-        config = dict(CONFIG, transparent_v2=listeners)
-        for invalid in ('10.142.0.9:8080', '10.142.0.18:8095', '127.0.0.1:0', '0.0.0.0:8081',
-                        '127.0.0.1:8080\n}', 'pir.example:443'):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                ROUTER.render(dict(config, transparent_v2=dict(listeners, history=invalid)))
-        self.assertNotIn('127.0.0.1:9091', ROUTER.render(dict(config, withdraw_candidate=True)))
-        retired = ROUTER.render(dict(config, retire_current=True))
-        self.assertNotIn('10.142.0.9:8080', retired)
-        self.assertIn('127.0.0.1:9091', retired)
-        for path in ('/v2', '/transparent/v1'):
-            self.assertIn(f'handle {path}/* {{\n\t\trespond 410', retired)
-
-    def test_stale_apply_cannot_remove_the_new_fleet_or_undo_retirement(self):
-        config = dict(CONFIG, transparent_v2=dict(history='127.0.0.1:9091', details='127.0.0.1:9092'))
-        overlap = ROUTER.render(config)
-        retired = ROUTER.render(dict(config, retire_current=True))
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / 'Caddyfile'
-            for installed, stale in ((overlap, ROUTER.render(CONFIG)), (retired, overlap)):
-                target.write_text(installed)
-                result = subprocess.run(['sh', '-c', ROUTER.swap_command(str(target), stale)],
-                                        input=stale, text=True, capture_output=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('refusing stale', result.stderr)
-                self.assertEqual(target.read_text(), installed)
-
-    @unittest.skipUnless(shutil.which('caddy'), 'requires Caddy')
-    def test_real_requests_stay_on_one_fleet(self):
-        class Backend(BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.server.seen.append((self.command, self.path))
-                self.send_response(self.server.status)
-                self.end_headers()
-                self.wfile.write(self.server.name.encode())
-
-            do_POST = do_GET
-
-            def log_message(self, *args):
-                pass
-
-        with ExitStack() as stack:
-            def backend(name):
-                server = ThreadingHTTPServer(('127.0.0.1', 0), Backend)
-                server.name, server.seen, server.status = name, [], 200
-                server.address = f'127.0.0.1:{server.server_port}'
-                stack.callback(server.server_close)
-                threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
-                stack.callback(server.shutdown)
-                return server
-
-            old, history, details = map(backend, ('old', 'history', 'details'))
-            with socket.socket() as sock:
-                sock.bind(('127.0.0.1', 0))
-                port = sock.getsockname()[1]
-            address = f'127.0.0.1:{port}'
-            config = dict(public_host=address, transparent_v2=dict(history=history.address, details=details.address))
-            text = ROUTER.render(config).replace(address + ' {', 'http://' + address + ' {')
-            text = text.replace('10.142.0.9:8080', old.address).replace('10.142.0.18:8095', old.address)
-            path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'Caddyfile'
-            path.write_text(text.replace('servers {', 'admin off\n\tservers {', 1))
-            caddy = subprocess.Popen(['caddy', 'run', '--config', str(path)], stderr=subprocess.PIPE)
-            stack.callback(caddy.stderr.close)
-            stack.callback(caddy.wait, timeout=5)
-            stack.callback(caddy.terminate)
-
-            def request(prefix, operation, method='GET'):
-                conn = HTTPConnection('127.0.0.1', port, timeout=3)
-                try:
-                    conn.request(method, prefix + operation)
-                    reply = conn.getresponse()
-                    return reply.status, reply.read().decode()
-                finally:
-                    conn.close()
-
-            for _ in range(100):
-                if caddy.poll() is not None:
-                    self.fail(caddy.stderr.read().decode())
-                try:
-                    self.assertEqual(request('/transparent/v3', '/shards')[0], 404)
-                    break
-                except ConnectionRefusedError:
-                    time.sleep(0.03)
-            for prefix in ('/v2', '/transparent/v1'):
-                self.assertEqual(request(prefix, '/shards/init'), (200, 'old'))
-                self.assertEqual(request(prefix, '/txid/map'), (200, 'old'))
-            candidate = '/transparent/v2'
-            for operation in ('/shards', '/shards/init', '/filters/shards', '/filters/shards/0/filter',
-                              '/shards/0/revisions/abc/manifest', '/shards/0/revisions/abc/setup/pages/0',
-                              '/shards/0/revisions/abc/query/directory', '/shards/0/revisions/abc/query/pages-0',
-                              '/txid/map', '/txid/init', '/txid/map/0/abc', '/txid/shards/0/revisions/abc/manifest',
-                              '/txid/archive/shards/0/revisions/abc/query/directory-0',
-                              '/txid/recent/shards/0/revisions/abc/setup/directory-0/0'):
-                method = 'POST' if '/query/' in operation else 'GET'
-                service = details if operation.startswith('/txid/') else history
-                self.assertEqual(request(candidate, operation, method), (200, service.name))
-                self.assertEqual(service.seen[-1], (method, '/transparent/v1' + operation))
-            for path in ('/metrics', '/ready', '/control', '/shardsX'):
-                self.assertEqual(request(candidate, path)[0], 404)
-            history.status = 503
-            self.assertEqual(request(candidate, '/shards'), (503, 'history'))
-            self.assertEqual(len(old.seen), 4)
-            self.assertEqual(request('/transparent/v1', '/shards'), (200, 'old'))
-            history.status, old.status = 200, 503
-            self.assertEqual(request(candidate, '/shards'), (200, 'history'))
 
     def test_a_new_version_is_one_more_file(self):
         v2 = (ROOT / 'tools/transparent/deploy/api/v2.caddy').read_text()

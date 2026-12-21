@@ -26,7 +26,6 @@ fn archive_written_after_collection_scan_keeps_its_objects_and_can_be_retried() 
     let layout = DisplayRoot {
         geometry: "txid-2k8".into(),
         seal: fixture::params(),
-        require_full_history: false,
         max_archive_shards: 4,
         network: zakura_pir_publisher::transparent::filter::NETWORK.into(),
         genesis_hash: fixture::GENESIS.into(),
@@ -88,7 +87,6 @@ fn display_advances_reuse_archive_objects_and_collection_respects_live_readers()
     let layout = DisplayRoot {
         geometry: "txid-2k8".into(),
         seal: fixture::params(),
-        require_full_history: false,
         max_archive_shards: 4,
         network: zakura_pir_publisher::transparent::filter::NETWORK.into(),
         genesis_hash: fixture::GENESIS.into(),

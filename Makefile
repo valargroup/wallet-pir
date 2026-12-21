@@ -85,6 +85,7 @@ check-ops-fleet:
 
 check-ops-publication:
 	python3 tools/transparent/tests/test_transparent_publication.py
+	python3 -m unittest tools.transparent.tests.test_verify_publication
 
 check-ops-burst:
 	python3 tools/transparent/tests/test_transparent_burst.py

@@ -133,6 +133,19 @@ query-server answer.
    [monitoring](../enhance/observability-alerting.md), wallet recovery and
    tail publication before admitting traffic. Record the release, map, probe
    and anchor hashes with the qualification results.
+5. Require that the public maps cover every block from genesis through a
+   height `TARGET` read from the node. `DISPLAY_ROOT` is a copy of the Details
+   root's `display-root.json`.
+
+   ```sh
+   python3 tools/transparent/scripts/verify_publication.py --base "$ORIGIN" \
+     --target "$TARGET" --rpc-url "$RPC" --cookie "$COOKIE" \
+     --display-root "$DISPLAY_ROOT" --reserve 100
+   ```
+
+   Past `max_archive_shards`, each new Details archive drops the oldest one from
+   the map, and wallets lose that history. `detail bootstrap` allows 1,000
+   archives by default. Mainnet listed 97 on 2026-12-21.
 
 On failure, withdraw History from routing. Preserve logs and verified data.
 A release symlink rollback leaves external configuration and data in place.
@@ -838,112 +851,14 @@ coordinator under the production lock:
 - `apply --config <file>` installs it;
 - `--withdraw vN` answers that prefix 503 and leaves the others serving.
 
-### Run two Transparent fleets
+Adding a version means one more `v<N>.caddy` that sends `/v<N>/*` to the new
+fleet's router, then `apply`. Each version's fleet keeps rendering its own
+router; no fleet writes the public one. **Firewall:** the v12 worker's firewall
+admits the router's tag on 8080 (`transparent-v12.tf`), and the display site's
+worker rule admits it on 8095.
 
-The current unified route is `/transparent/v1/`. The standalone host also
-serves it at `/v2/`. The next wallet uses `/transparent/v2/` exclusively.
-Keep both current names on the current fleet. The unified host forwards
-the candidate path unchanged. Only the edge that selects the dedicated
-candidate listener translates its prefix to the query server's internal
-`/transparent/v1/`. Never send a candidate request to the standalone
-`/v2/` alias.
-
-1. Prepare an isolated [publisher](../../tools/deploy/publisher/transparent-v2.example.json)
-   and [query server](../../tools/deploy/query-server/transparent-v2.example.json).
-   Use separate services, release targets, journals, publications, caches,
-   ports and probe fixtures. Set the actual source revision, bootstrap
-   boundary, profile, geometries, publisher HTTPS origins and byte budgets.
-   Use the management listeners only for administration. Run each binary
-   with `--config FILE --check`. Verify that each query server holds all
-   shards. Preserve the public base path in provider configurations.
-2. Read the live `display-root.json` before copying or rebuilding Details.
-   Pass the verified geometry and an explicit `--max-archive-shards` to
-   `detail bootstrap`. Allow enough slots for the entire overlap and repair
-   time. The default of 24 archives is below the 97 observed on mainnet
-   on December 21, 2026. New roots reject loss of coverage at bootstrap
-   and halt before evicting the first archive during sealing. Only use
-   `--allow-archive-eviction` for intentionally bounded services. Existing
-   roots retain their policy. Alert on changes to the earliest height,
-   shrinking free slots or increasing tip lag for either fleet.
-3. In the standalone router config add
-   `"transparent_v2": {"history":"127.0.0.1:8192","details":"127.0.0.1:8195"}`
-   for co-located services. Otherwise use dedicated private listeners.
-   Verify the actual current upstreams in `api/v2.caddy` before rendering.
-   Allow only the router to reach the private ports. Inspect the rendered
-   config and validate it with Caddy before applying under the deploy lock.
-   Omitting the field keeps a new installation on the current route.
-4. Under each provider base, provision the second query server first.
-   For the query installer use `--domain HOST --transparent-v2-port 8190`
-   with the candidate public listener on loopback. For the History
-   provider template, install the output of `render --provider-snippet`
-   in `transparent-candidate/routes.caddy` beside the Caddyfile. Check the
-   two listeners against the current History and display upstreams.
-5. Set `"transparent_phase":"overlap"` in the coordinator edge request.
-   Plan and deploy the unified site through the normal transaction. Probes
-   require both generations. Check every configured base with both wallets.
-   Stop one fleet at a time and verify the other still serves its own data.
-   Use `"withdraw_candidate":true` to return 503 only on the candidate
-   or `--withdraw v2` to withdraw both current aliases. Restore the
-   affected fleet from its own verified snapshot.
-6. Before releasing the wallet, run the recovery checks below. Repeat after
-   activation. Once the release owner approves retirement, set the coordinator
-   phase to `retired`, set `"retire_current":true` at the standalone router,
-   and use `--retire-transparent-v1` with the candidate port at installer
-   sites. On standalone provider templates replace both current handlers
-   with HTTP 410 for `/transparent/v1/*` and `/v2/*`. Verify every alias
-   and repeat recovery. Keep rollback snapshots until deletion approval.
-
-### Verify the recovery range
-
-Use an independent target height. Supply a JSON object mapping decimal
-heights to independently validated block hashes for every shard terminal
-and predecessor, including genesis. Set the reserve to the projected
-number of additional archives. Run the check for each supported base.
-Use the current prefix for the v13 cutover and the candidate prefix for
-the next release. Set the expected History schema explicitly.
-
-```sh
-python3 tools/transparent/scripts/verify_publication.py \
-  --base "$WALLET_BASE" --prefix "$PREFIX" --target "$TARGET" \
-  --history-schema "$HISTORY_SCHEMA" --display-root "$DISPLAY_ROOT" \
-  --reserve "$ARCHIVE_RESERVE" --anchors "$CHAIN_HASHES"
-```
-
-Use `--inventory-only` without the two files for a preliminary public
-inventory. It cannot establish chain identity or capacity. For a full run,
-repeat if the publication advances between reads. Keep both map hashes.
-With older services and caches offline, restore an empty wallet through the
-same target. Compare accounts, spent and unspent outpoints, amounts and
-early and recent Details against an independent reference. Count attempts
-to contact old routes and public fallback services. Require zero of both.
-Keep seeds, addresses and raw request logs out of reports.
-
-Use the local comparison tool with controlled accounts. Supply independent
-JSON exports from the reference and the wallet. Each export has `network`,
-`target` and an `accounts` object keyed by the same local account labels.
-The wallet also reports `complete`. Each account lists its integer `balance`
-in zatoshis and four arrays. Both exports must use the same units and
-transaction ID representation.
-
-| Array | Required fields per row |
-| --- | --- |
-| `receipts` | `txid`, output `index`, `amount`, `height` |
-| `spends` | spending `txid`, previous txid `prev`, previous output `index`, `height` |
-| `unspent` | `txid`, output `index`, `amount` |
-| `details` | `txid`, `height`, `inputs`, `outputs`, `fee` |
-
-Capture the trace separately from the wallet. Record the observed `prefix`,
-`history_sha256`, `details_sha256`, `cold_start`, `old_services_offline`
-and counts for `old_route_attempts`, `public_lookups`, `history_queries`,
-`archive_queries` and `recent_queries`. The comparator checks supplied
-evidence. Operators must verify isolation and retain the supporting logs
-privately. Include known activity on both sides of the last seal.
-
-```sh
-python3 tools/transparent/scripts/compare_restore.py \
-  --publication "$VERIFIED_REPORT" --trace "$TRACE" \
-  --reference "$REFERENCE" --restore "$WALLET_EXPORT"
-```
+**Rollback:** reinstall the previous router file (`Caddyfile.live-previous` on
+the router) and reload Caddy.
 
 ## Txid display one-query site (2026-10-12)
 

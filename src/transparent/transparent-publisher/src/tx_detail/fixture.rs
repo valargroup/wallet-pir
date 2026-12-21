@@ -128,7 +128,6 @@ pub(crate) fn layout(store: &impl Journal, start: u64, max_archive_shards: u64) 
     DisplayRoot {
         geometry: TXID_2K8.name.to_string(),
         seal: params(),
-        require_full_history: false,
         max_archive_shards,
         network: transparent_filter::NETWORK.to_string(),
         genesis_hash: store.genesis_hash().to_string(),

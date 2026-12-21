@@ -75,20 +75,7 @@ def replace_in_site(text, span, edit):
     return text[:start] + edit(text[start:end]) + text[end:]
 
 
-PHASES = ('current', 'overlap', 'retired')
-# The standalone router selects the candidate upstream. Keep the generation
-# in the path all the way to that router.
-CANDIDATE = """	handle /transparent/v2/* {
-		reverse_proxy https://transparent-pir.valargroup.dev {
-			header_up Host transparent-pir.valargroup.dev
-			transport http {
-				tls_server_name transparent-pir.valargroup.dev
-			}
-		}
-	}"""
-
-
-def render(template, enhance_url, transparent_phase='current'):
+def render(template, enhance_url):
     """Substitute the Enhance host and check both sites survive.
 
     Refuses an Enhance host equal to the unified host, which would collapse
@@ -98,19 +85,7 @@ def render(template, enhance_url, transparent_phase='current'):
     require(isinstance(host, str) and HOSTNAME.fullmatch(host), 'invalid Enhance public host')
     require(host != UNIFIED_HOST, 'Enhance public host must differ from the unified host')
     require(template.count(TOKEN + ' {') == 1, 'template must name the Enhance site once')
-    require(transparent_phase in PHASES, 'unknown Transparent phase')
     rendered = template.replace(TOKEN, host)
-    if transparent_phase != 'current':
-        marker = '\t# Candidate Transparent handlers'
-        require(rendered.count(marker) == 1, 'missing candidate handler marker')
-        rendered = rendered.replace(marker, CANDIDATE)
-    if transparent_phase == 'retired':
-        begin, end = '# Begin current Transparent handlers', '# End current Transparent handlers'
-        require(rendered.count(begin) == rendered.count(end) == 1, 'missing current handler markers')
-        before, rest = rendered.split(begin)
-        current, after = rest.split(end)
-        require('handle /transparent/v1/* {' in current, 'missing current route')
-        rendered = before + 'handle /transparent/v1/* {\n\t\trespond 410\n\t}' + after
     found = sites(rendered)
     require(set(found) == {host, UNIFIED_HOST}, 'rendered edge must serve exactly the Enhance and unified sites')
     unified = rendered[slice(*found[UNIFIED_HOST])]
@@ -123,12 +98,11 @@ def render(template, enhance_url, transparent_phase='current'):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--enhance-public-url', required=True)
-    parser.add_argument('--transparent-phase', choices=PHASES, default='current')
     parser.add_argument('--template', type=Path, default=TEMPLATE)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        args.output.write_text(render(args.template.read_text(), args.enhance_public_url, args.transparent_phase))
+        args.output.write_text(render(args.template.read_text(), args.enhance_public_url))
     except EdgeError as error:
         print(error, file=sys.stderr)
         return 1

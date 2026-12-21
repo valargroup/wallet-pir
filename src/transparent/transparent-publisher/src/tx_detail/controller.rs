@@ -119,10 +119,6 @@ pub enum Outcome {
 /// Why sealing stopped. Each is a hard error by design.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum Halt {
-    #[error(
-        "full Details history exceeds {limit} archives. Bootstrap a larger root before resuming"
-    )]
-    ArchiveLimit { limit: u64 },
     #[error("display activation could not commit durably: {0}")]
     Activation(String),
     #[error("reorg ancestor {ancestor} is below the sealed floor {floor}")]
@@ -417,11 +413,6 @@ impl Controller {
         let map = read_map(&active.directory, &active.map_sha256)?;
         if map.seal != layout.seal || map.genesis_hash != layout.genesis_hash {
             return Err("the active map's parameters differ from the display root".into());
-        }
-        if layout.require_full_history
-            && (map.start_height != layout.start_height || map.first_shard_id != 0)
-        {
-            return Err("the active map lost the first Details archive".into());
         }
         let recent = map
             .shards

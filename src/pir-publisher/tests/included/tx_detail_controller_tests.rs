@@ -517,33 +517,6 @@ async fn restart_resumes_without_touching_sealed_files() {
 
 #[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
-async fn full_history_preserves_first_archive_across_restart_and_capacity_failure() {
-    let temp = tempfile::tempdir().unwrap();
-    let journal = temp.path().join("journal");
-    fixture::write_journal(&journal, 100, 124, 0);
-    let mut layout = layout(&journal, 4);
-    layout.require_full_history = true;
-    let store = EventStore::open_existing(&journal).unwrap();
-    let short = temp.path().join("short");
-    let error = bootstrap(&store, &short, &layout, 124).err().unwrap();
-    assert!(error.to_string().contains("full Details history"));
-    assert!(!short.join("active.json").exists());
-    drop(store);
-
-    let root = temp.path().join("root");
-    bootstrap_at(&journal, &root, &layout, 110);
-    let first = active_map(&root).shards[0].clone();
-    let run = run_script(&root, &journal, advance(110, 114, 2), settings()).await;
-    assert_eq!(run.outcome, Outcome::Idle);
-    let run = run_script(&root, &journal, advance(114, 124, 2), settings()).await;
-    assert!(matches!(run.outcome, Outcome::Halted(ref r) if r.contains("full Details history")));
-    let map = active_map(&root);
-    assert_eq!(map.start_height, 101);
-    assert_eq!(map.shards[0].manifest_digest, first.manifest_digest);
-}
-
-#[cfg(feature = "qualification-tests")]
-#[tokio::test(flavor = "multi_thread")]
 async fn the_window_drops_oldest_archives_and_keeps_the_rest() {
     let through = if cfg!(feature = "qualification-tests") {
         130

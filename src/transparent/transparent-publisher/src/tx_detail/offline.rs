@@ -248,7 +248,6 @@ pub fn bench_recent(
         let layout = DisplayRoot {
             geometry: geometry.to_string(),
             seal: Default::default(),
-            require_full_history: false,
             max_archive_shards: 1,
             network: transparent_filter::NETWORK.to_string(),
             genesis_hash: "00".repeat(32),

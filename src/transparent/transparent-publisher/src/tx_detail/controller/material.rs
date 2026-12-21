@@ -25,11 +25,6 @@ impl Controller {
         let excess = archives
             .len()
             .saturating_sub(self.layout.max_archive_shards as usize);
-        if self.layout.require_full_history && excess > 0 {
-            return Err(CycleError::Halt(Halt::ArchiveLimit {
-                limit: self.layout.max_archive_shards,
-            }));
-        }
         let dropped: Vec<DisplayMapEntry> = archives.drain(..excess).collect();
 
         let last = new_seals.last().or(self.active.seals.last());
