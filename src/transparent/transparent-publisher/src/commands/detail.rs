@@ -40,7 +40,7 @@ struct SealArgs {
     /// Blocks a sealed range must lie below the tip.
     #[arg(long, default_value_t = 100)]
     reorg_margin: u64,
-    /// Archives the map lists at most; a seal beyond it drops the oldest.
+    /// Maximum archives in the map. Leave room for future seals.
     #[arg(long, default_value_t = 24)]
     max_archive_shards: u64,
 }
@@ -72,6 +72,9 @@ enum Command {
         start: u64,
         #[arg(long)]
         through: u64,
+        /// Allow a rolling window to discard early archives at the limit.
+        #[arg(long)]
+        allow_archive_eviction: bool,
         #[command(flatten)]
         seal: SealArgs,
     },
@@ -150,6 +153,7 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
             journal,
             start,
             through,
+            allow_archive_eviction,
             seal,
         } => {
             // Names a missing journal before the lock file would be created.
@@ -167,6 +171,7 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
             let layout = DisplayRoot {
                 geometry: seal.geometry.clone(),
                 seal: seal.params(),
+                require_full_history: !allow_archive_eviction,
                 max_archive_shards: seal.max_archive_shards,
                 network: transparent_filter::NETWORK.to_string(),
                 genesis_hash: store.genesis_hash().to_string(),

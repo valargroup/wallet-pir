@@ -119,6 +119,10 @@ pub enum Outcome {
 /// Why sealing stopped. Each is a hard error by design.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum Halt {
+    #[error(
+        "full Details history exceeds {limit} archives. Bootstrap a larger root before resuming"
+    )]
+    ArchiveLimit { limit: u64 },
     #[error("display activation could not commit durably: {0}")]
     Activation(String),
     #[error("reorg ancestor {ancestor} is below the sealed floor {floor}")]

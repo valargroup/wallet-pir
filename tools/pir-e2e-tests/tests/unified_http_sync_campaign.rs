@@ -556,6 +556,7 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
                 recent_window: 3,
                 reorg_margin: 1,
             },
+            require_full_history: true,
             max_archive_shards: 64,
             network: "main".into(),
             genesis_hash: GENESIS.into(),
@@ -769,6 +770,7 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
         )
         .await;
         recovery(&client, &origins[2], &history, &ledger).await;
+        display_lookup(&origins[3], &display, 1, &ledger).await;
         display_lookup(&origins[3], &display, height, &ledger).await;
         ledger.record("live_update", serde_json::json!({"height":height}));
     }
@@ -820,6 +822,17 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
         .wait_through(&origins[0], &origins[1], 10)
         .await;
     no_builds(&origins, &out).await;
+    // Use a fresh client after a provider restart. Exercise both ends of
+    // Details while the other provider cannot answer a single request.
+    providers[1].process.stop().await;
+    recovery(&client, &origins[0], &history, &ledger).await;
+    for height in [1, 10] {
+        display_lookup(&origins[1], &display, height, &ledger).await;
+    }
+    providers[1].process.start();
+    providers[1]
+        .wait_through(&origins[2], &origins[3], 10)
+        .await;
     canonical.store(false, Ordering::Release);
     let deadline = Instant::now() + Duration::from_secs(30);
     // The wallet requests no error body for the map. Check the server's
