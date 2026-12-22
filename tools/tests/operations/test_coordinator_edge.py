@@ -63,6 +63,16 @@ class Rendering(unittest.TestCase):
         for legacy in ('/v1/enhance', '/v1/status', '/v1/filters', '/v2/', '/v1/receiver', '/provider/'):
             self.assertFalse([path for path in handled if path.startswith(legacy)])
 
+    def test_overlap_preserves_candidate_prefix_and_retirement_removes_old_rewrites(self):
+        for phase in ('overlap', 'retired'):
+            config = render(coordinator_edge.TEMPLATE.read_text(), ENHANCE_HOST, phase)
+            unified = site(config, UNIFIED_HOST)
+            self.assertIn('handle /transparent/v2/* {', unified)
+            self.assertNotIn('uri replace /transparent/v2', unified)
+            self.assertEqual('respond 410' in unified, phase == 'retired')
+            self.assertEqual('uri replace /transparent/v1 /v2' in unified, phase == 'overlap')
+            self.assertEqual(site(config, ENHANCE_HOST), site(rendered(), ENHANCE_HOST))
+
     def test_status_routing_moves_every_alias_with_the_legacy_route(self):
         from tools.status.lib.routing import candidate
         text = rendered().replace('127.0.0.1:8492', '127.0.0.1:8489')
@@ -203,7 +213,8 @@ class LiveEdge(unittest.TestCase):
         (parents / 'parent.bin').write_bytes(b'parent filter')
         cls.https_port = free_port()
         cls.caddyfile = root / 'Caddyfile'
-        cls.caddyfile.write_text(cls.plumb(rendered(), root, parents))
+        overlap = render(coordinator_edge.TEMPLATE.read_text(), ENHANCE_HOST, 'overlap')
+        cls.caddyfile.write_text(cls.plumb(overlap, root, parents))
         cls.log = (root / 'caddy.log').open('wb')
         cls.caddy = subprocess.Popen([shutil.which('caddy'), 'run', '--config', str(cls.caddyfile), '--adapter', 'caddyfile'],
                                      stdout=subprocess.DEVNULL, stderr=cls.log,
@@ -299,6 +310,13 @@ class LiveEdge(unittest.TestCase):
                      '/transparent/v1/filters/shards/3/filter'):
             self.assertEqual(self.request(UNIFIED_HOST, 'GET', path), (200, TRANSPARENT_HOST.encode()))
             self.assertEqual(self.only('transparent')['path'], path.replace('/transparent/v1', '/v2'))
+
+    def test_candidate_keeps_its_namespace_until_the_standalone_router(self):
+        for path in ('/transparent/v2/shards/init', '/transparent/v2/filters/shards',
+                     '/transparent/v2/txid/map', '/transparent/v2/shards/3/revisions/abc/query/pages'):
+            method = 'POST' if '/query/' in path else 'GET'
+            self.assertEqual(self.request(UNIFIED_HOST, method, path)[0], 200)
+            self.assertEqual(self.only('transparent')['path'], path)
 
     def test_cross_origin_hops_name_the_origin_as_host_and_sni(self):
         for host, name in ((TRANSPARENT_HOST, 'transparent'), (RECEIVER_HOST, 'receiver')):

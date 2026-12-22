@@ -132,7 +132,10 @@ subcommands, and product features are selected independently.
   signals, `scp` of binaries) or while another session holds the lease or
   lock, and never during a monitoring-only task.
   Report `status` and the rollback command after each deploy.
-- The fleet runs but has no users yet: change schemes, formats and protocols with a direct cutover, and never plan dual runtimes, compatibility windows or transitions for older wallets or servers.
+- Use direct cutovers by default. For an incompatible Transparent wallet API, stage
+  an isolated fleet on a new prefix. Keep the current prefix live until every
+  provider passes a full wallet restore on the new prefix, wallets ship with
+  that prefix and operators approve retirement.
 
 ## Documentation and operations
 

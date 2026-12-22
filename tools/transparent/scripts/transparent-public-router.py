@@ -19,6 +19,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -27,7 +28,7 @@ ROUTES = HERE.parent / 'deploy/api'
 ADDRESS = re.compile(r'[A-Za-z0-9_.:-]+')
 VERSION_FILE = re.compile(r'(v[1-9][0-9]*)\.caddy')
 # Canonical public prefix of a wallet API version, served beside `/v<N>/`.
-CANONICAL = {'v2': 'transparent/v1'}
+CANONICAL = {'v2': 'transparent/v1', 'v3': 'transparent/v2'}
 
 
 def prefixes(version):
@@ -60,6 +61,11 @@ def version_routes(directory, withdrawn=()):
                     stripped.startswith(f'handle /{prefix}/') for prefix in prefixes(version)):
                 raise ValueError(f'{path.name} handles a path outside /{version}/: {stripped}')
         found[version] = text
+    if 'v3' in found and 'v2' in found:
+        def upstreams(version):
+            return set(re.findall(r'(?m)^\s*reverse_proxy\s+(?:@\S+\s+)?(\S+)', found[version]))
+        if upstreams('v2') & upstreams('v3'):
+            raise ValueError('candidate cannot share a current upstream')
     unknown = set(withdrawn) - set(found)
     if unknown:
         raise ValueError(f'no route file to withdraw for {sorted(unknown)}')
@@ -83,8 +89,19 @@ def render(config, directory=ROUTES, withdrawn=()):
     return '{\n\tservers {\n\t\tmetrics\n\t}\n}\n' + '\n'.join(site + ' {\n' + '\n'.join(body) + '\n}\n' for site in sites)
 
 
+def swap_command(target, text):
+    # An older request must not drop an active route or undo retirement.
+    commands = []
+    for marker in ('/transparent/v2/', '# Retired Transparent v1'):
+        if marker not in text:
+            commands.append(f'if grep -Fq {shlex.quote(marker)} {shlex.quote(target)}; then '
+                            'echo "refusing stale Transparent configuration" >&2; exit 1; fi')
+    commands.append(live_fleet().caddy_swap_command(target))
+    return '\n'.join(commands)
+
+
 def apply(config, text):
-    command = live_fleet().caddy_swap_command(config.get('router_file', '/etc/caddy/Caddyfile'))
+    command = swap_command(config.get('router_file', '/etc/caddy/Caddyfile'), text)
     ssh = ['ssh', '-i', config['ssh_key'], '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
            '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' + config['known_hosts'],
            '-o', 'ConnectTimeout=10', 'root@' + config['router_host'], command]
