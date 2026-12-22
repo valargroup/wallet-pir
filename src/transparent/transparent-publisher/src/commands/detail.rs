@@ -40,8 +40,9 @@ struct SealArgs {
     /// Blocks a sealed range must lie below the tip.
     #[arg(long, default_value_t = 100)]
     reorg_margin: u64,
-    /// Archives the map lists at most; a seal beyond it drops the oldest.
-    #[arg(long, default_value_t = 24)]
+    /// Archives the map lists at most; a seal beyond it drops the oldest, and
+    /// wallets lose that history. Mainnet listed 97 on 2026-12-21.
+    #[arg(long, default_value_t = 1000)]
     max_archive_shards: u64,
 }
 
