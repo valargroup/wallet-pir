@@ -256,16 +256,31 @@ async fn upgrade(
     {
         return Err("journal products differ".into());
     }
+    let mut counts = Counts::default();
+    let mut repaired = 0u64;
     // Verify committed data before extending an existing destination. A hash
     // alone cannot detect an interrupted copy or incorrect translation.
     if let Some(end) = writer.covered_through() {
         let prefix = Snapshot::open(to)?;
         for h in start..=end {
-            compare(&source.block(h)?, &prefix.block(h)?, h)?;
+            let mut block = prefix.block(h)?;
+            compare(&source.block(h)?, &block, h)?;
+            if let Some(node) = node.filter(|_| block.transaction_indices.contains(&None)) {
+                fill_positions(&mut block, h, node).await?;
+                let indices = block
+                    .transaction_indices
+                    .iter()
+                    .copied()
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("incomplete transaction indices")?;
+                writer.fill_display_positions(h, block.hash, &indices)?;
+                counts.node_blocks += 1;
+                repaired += 1;
+            }
+            counts.add(&block);
         }
     }
     let resume = writer.next_height();
-    let mut counts = Counts::default();
     for h in resume..=stop {
         let mut block = source
             .block(h)
@@ -306,13 +321,15 @@ async fn upgrade(
         }
         counts.add(&block);
         // Match ingest-events' checkpoint interval.
-        if counts.blocks.is_multiple_of(1_000) || h == stop {
+        if (h - resume + 1).is_multiple_of(1_000) || h == stop {
             source.check_anchor(h)?;
             writer.commit()?;
         }
     }
     let mut report = receipt(&source, start, stop, counts)?;
     report["resume_height"] = resume.into();
+    report["appended_blocks"] = (writer.next_height() - resume).into();
+    report["repaired_blocks"] = repaired.into();
     Ok(report)
 }
 

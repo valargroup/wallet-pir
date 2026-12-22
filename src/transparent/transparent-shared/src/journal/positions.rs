@@ -96,10 +96,40 @@ impl EventStore {
         records: &[Record],
         indices: &[u16],
     ) -> Result<(), Error> {
+        if height != self.next_height() {
+            return Err(conflict());
+        }
+        self.store_positions(hash, events, records, indices)?;
+        self.append_block_with_display(height, hash, events, records)
+    }
+
+    /// Supply missing positions without rewriting a committed block. Bind
+    /// the sidecar to the destination's own transaction IDs and block hash.
+    pub fn fill_display_positions(
+        &self,
+        height: u64,
+        hash: BlockHash,
+        indices: &[u16],
+    ) -> Result<(), Error> {
+        if self.block_at(height).map(|b| b.block_hash) != Some(hash) {
+            return Err(conflict());
+        }
+        let records = super::display_journal::read_sources(self.directory(), hash)?;
+        let events = self.events_at(height)?.ok_or_else(conflict)?;
+        super::display_journal::validate_events(&records, &events)?;
+        self.store_positions(hash, &events, &records, indices)
+    }
+
+    fn store_positions(
+        &self,
+        hash: BlockHash,
+        events: &[Event],
+        records: &[Record],
+        indices: &[u16],
+    ) -> Result<(), Error> {
         self.require_writer()?;
         let known = from_events(records, events);
-        if height != self.next_height()
-            || records.len() != indices.len()
+        if records.len() != indices.len()
             || known
                 .iter()
                 .zip(indices)
@@ -134,6 +164,6 @@ impl EventStore {
                 Err(e) => return Err(e.error.into()),
             }
         }
-        self.append_block_with_display(height, hash, events, records)
+        Ok(())
     }
 }

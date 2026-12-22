@@ -214,13 +214,57 @@ async fn the_node_fills_a_position_that_no_event_gives() {
     )
     .await
     .unwrap();
-    server.abort();
     assert_eq!(report["counts"]["missing_indices"], 0);
     assert_eq!(report["counts"]["node_blocks"], 1);
     assert_eq!(node.1.load(Ordering::Relaxed), 1);
     let block = Snapshot::open(&out).unwrap().block(1).unwrap();
     assert_eq!(block.transaction_indices, [Some(0), Some(2)]);
     diff(old.path(), Some(&out), true, None, None).unwrap();
+
+    // Reuse the completed offline conversion. A no-op retry must report
+    // the old gap. An online retry repairs it exactly once.
+    let before = fs::read_dir(offline.path())
+        .unwrap()
+        .filter_map(|e| {
+            let path = e.unwrap().path();
+            path.is_file()
+                .then(|| (path.clone(), fs::read(path).unwrap()))
+        })
+        .collect::<Vec<_>>();
+    let retry = upgrade(
+        old.path(),
+        offline.path(),
+        Network::Mainnet,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry["counts"]["missing_indices"], 1);
+    for expected in [1, 0] {
+        let resumed = upgrade(
+            old.path(),
+            offline.path(),
+            Network::Mainnet,
+            None,
+            true,
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed["appended_blocks"], 0);
+        assert_eq!(resumed["repaired_blocks"], expected);
+        assert_eq!(resumed["counts"]["node_blocks"], expected);
+        assert_eq!(resumed["counts"]["missing_indices"], 0);
+        assert_eq!(node.1.load(Ordering::Relaxed), 2);
+        let checked = diff(offline.path(), None, true, None, None).unwrap();
+        assert_eq!(checked["counts"]["missing_indices"], 0);
+    }
+    for (path, data) in before {
+        assert_eq!(fs::read(path).unwrap(), data);
+    }
+    server.abort();
 }
 
 #[tokio::test]

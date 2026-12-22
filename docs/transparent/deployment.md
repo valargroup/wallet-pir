@@ -39,8 +39,11 @@ the transaction IDs. It never resolves previous outputs for this step.
 The source writer can keep appending. The converter checks the source
 anchor before each commit. Rerun the same command after interruption.
 The converter verifies the committed prefix before extending it. The
-conversion counts cover the new suffix. The diff counts cover the entire
-requested range. If a rollback changed the prefix, retain the failed copy
+upgrade and diff counts cover the entire requested range. Rerun the
+upgrade with the cookie to fill gaps in the committed destination too.
+The writer adds only missing position files. The receipt reports how many
+blocks this invocation appended (`appended_blocks`) or repaired in place
+(`repaired_blocks`). Check `counts.missing_indices` on the destination. If a rollback changed the prefix, retain the failed copy
 and use a fresh destination on the new branch.
 
 For a timed run on the coordinator, stage a complete genesis copy under
