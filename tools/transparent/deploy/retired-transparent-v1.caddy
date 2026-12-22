@@ -1,0 +1,7 @@
+# Retired Transparent v1
+handle /transparent/v1/* {
+    respond 410
+}
+handle /v2/* {
+    respond 410
+}

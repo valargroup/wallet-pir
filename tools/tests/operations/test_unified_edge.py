@@ -134,6 +134,29 @@ class UnifiedEdgeTransaction(unittest.TestCase):
         self.assertEqual(self.host.read('coordinator', CONFIG), LIVE)
         self.assertEqual(Journal.load(self.temp.name, 'coordinator-edge').status, 'rolled-back')
 
+    def test_overlap_requires_both_fleets_and_retirement_preserves_candidate(self):
+        self.edge.request = dict(REQUEST, transparent_phase='overlap')
+        codes = self.host.codes
+        for operation in ('shards/init', 'shards', 'filters/shards', 'txid/init', 'txid/map'):
+            codes['/transparent/v1/' + operation] = codes['/transparent/v2/' + operation] = '200'
+        codes['/transparent/v3/shards'] = codes['/transparent/v2/metrics'] = '404'
+        codes['/transparent/v2/txid/map'] = '503'
+        with self.assertRaisesRegex(DeployError, 'probes failed'):
+            self.edge.deploy(self.plan())
+        self.assertEqual(self.host.read('coordinator', CONFIG), LIVE)
+        codes['/transparent/v2/txid/map'] = '200'
+        self.edge.deploy(self.plan())
+        with self.assertRaisesRegex(DeployError, 'remove the candidate'):
+            self.plan(self.make(self.host))
+        self.edge.request = dict(REQUEST, transparent_phase='retired')
+        for path in codes:
+            if path.startswith('/transparent/v1/'):
+                codes[path] = '410'
+        self.edge.deploy(self.plan())
+        self.edge.request = dict(REQUEST, transparent_phase='overlap')
+        with self.assertRaisesRegex(DeployError, 'reopen'):
+            self.plan()
+
     def test_a_second_run_is_unchanged_and_an_edited_site_is_replaced_alone(self):
         self.edge.deploy(self.plan())
         installed = self.host.read('coordinator', CONFIG)

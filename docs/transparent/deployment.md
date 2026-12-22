@@ -847,6 +847,43 @@ worker rule admits it on 8095.
 **Rollback:** reinstall the previous router file (`Caddyfile.live-previous` on
 the router) and reload Caddy.
 
+## Stage an incompatible Transparent wallet API
+
+Use this procedure only when wallets need a new prefix. The default configuration
+serves the current API. Installing the routing tools leaves that configuration
+in place. The tools do not start a second fleet or change any wire format.
+
+1. Provision a separate query server with its own data and a loopback public
+   listener on each provider. The examples use `127.0.0.1:8190`. Verify that
+   its internal `/transparent/v1/` serves the candidate History, filters and
+   Details from genesis. Never point this listener at the current fleet.
+2. Copy the standalone router's live route files into a staging directory.
+   Add `tools/transparent/deploy/transparent-v2.caddy` as `v3.caddy`.
+   Pass the same directory as `--routes` to `transparent-public-router.py`
+   for both `render` and the approved `apply`. Keep `v2.caddy` for the
+   current `/v2/` and `/transparent/v1/` routes. The candidate handler
+   rewrites the prefix only for the candidate listener.
+3. On providers using `history-provider.caddy`, place the candidate file in
+   `transparent-candidate/` beside the Caddyfile. For independent query
+   server installations, pass `--domain HOST --transparent-v2-port 8190`
+   on each install. Fleet operators must stage equivalent routes separately
+   on managed nodes. The installer refuses managed nodes.
+4. Set `transparent_phase` to `overlap` in the coordinator unified edge
+   request. Review the plan and use the normal deployment lock. The unified
+   edge forwards `/transparent/v2/` unchanged. Its existing rewrite to
+   `/v2/` applies only to `/transparent/v1/`.
+5. Exercise both wallet versions on every provider. Verify a cold restore
+   with only the candidate reachable before releasing the new wallet.
+   If the candidate fails, use `--withdraw v3` on the standalone router
+   to return 503 and fix the candidate. Never redirect to the old data.
+6. After operators approve retirement, set the coordinator phase to
+   `retired`. Replace the standalone `v2.caddy` with
+   `tools/transparent/deploy/retired-transparent-v1.caddy`. Replace the
+   provider's current History and Details handlers with the same stub.
+   Independent installers must also pass `--retire-transparent-v1`.
+   Check that old routes return 410 and the candidate still serves both
+   products before stopping the old fleet.
+
 ## Txid display one-query site (2026-10-12)
 
 Vizor `main` ships the `txid-2k` client, which refuses the one-query map, so

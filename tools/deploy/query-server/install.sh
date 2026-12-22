@@ -50,6 +50,8 @@ DOMAIN_ATTEMPTS=3
 CHECK_ONLY=0
 DRY_RUN=0
 WAIT_READY=0
+CANDIDATE_PORT=""
+RETIRE_CURRENT=0
 LOCAL_ONLY=0
 DOMAIN=""
 VERSION=""
@@ -67,6 +69,10 @@ Run from a terminal, it asks for the public domain to serve wallets at.
                  NAME (its DNS must already point here, ports 80 and 443 open)
   --local        do not ask; serve this machine only, on 127.0.0.1:8090
   --version TAG  install another query-server-v* release than the pinned one
+  --transparent-v2-port PORT
+                 route /transparent/v2 to a separate loopback query server
+  --retire-transparent-v1
+                 return 410 for both older aliases (requires the new port)
   --wait-ready   wait (up to 3 hours) until the node serves every product
 
 Requires Linux x86-64-v3, systemd, root, 16 vCPUs, 92 GiB RAM and 500 GB disk
@@ -117,6 +123,15 @@ parse_args() {
       --dry-run) DRY_RUN=1 ;;
       --wait-ready) WAIT_READY=1 ;;
       --local) LOCAL_ONLY=1 ;;
+      --retire-transparent-v1) RETIRE_CURRENT=1 ;;
+      --transparent-v2-port)
+        if [[ ! "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || (( $2 > 65535 )) ||
+          [[ "127.0.0.1:$2" == "$PUBLIC" || "127.0.0.1:$2" == "$MANAGEMENT" ]]; then
+          die usage 2 "choose a separate query listener for --transparent-v2-port"
+        fi
+        CANDIDATE_PORT="$2"
+        shift
+        ;;
       --domain)
         (($# > 1)) || die usage 2 "--domain needs a host name"
         DOMAIN="$2"
@@ -135,6 +150,12 @@ parse_args() {
     esac
     shift
   done
+  if ((RETIRE_CURRENT)) && [[ -z "$CANDIDATE_PORT" ]]; then
+    die usage 2 "retirement requires --transparent-v2-port"
+  fi
+  if [[ -n "$CANDIDATE_PORT" && -z "$DOMAIN" ]]; then
+    die usage 2 "--transparent-v2-port requires --domain"
+  fi
   [[ -z "$DOMAIN" ]] || ((!LOCAL_ONLY)) || die usage 2 "--domain and --local exclude each other"
   if [[ -n "$DOMAIN" ]] && ! host_name "$DOMAIN"; then
     die usage 2 "--domain must be a plain host name, got $DOMAIN"
@@ -409,10 +430,27 @@ install_caddy() {
   fi
   # Wallet routes as on fleet query nodes (tools/infra/digitalocean/query-serving/cloud-init.yaml.tftpl),
   # plus Receiver, which fleet nodes serve through a separate edge.
+  local current="/transparent/v1/* /v2/*" candidate="" retired=""
+  if [[ -n "$CANDIDATE_PORT" ]]; then
+    candidate=" @candidate path /transparent/v2/shards /transparent/v2/shards/* /transparent/v2/filters/shards /transparent/v2/filters/shards/* /transparent/v2/txid /transparent/v2/txid/*
+ handle @candidate {
+  uri replace /transparent/v2 /transparent/v1 1
+  reverse_proxy 127.0.0.1:$CANDIDATE_PORT
+ }"
+  fi
+  if ((RETIRE_CURRENT)); then
+    retired=" @retired path $current
+ handle @retired {
+  respond 410
+ }"
+    current=""
+  fi
   write_file "$CADDYFILE" 0644 <<EOF
 $CADDY_MARKER
 $DOMAIN {
-	@wallet path /enhance/v1/* /status/v1/* /transparent/v1/* /receiver/v1/* /v1/enhance/* /v1/status/* /v1/receiver/* /v2/*
+$candidate
+$retired
+	@wallet path /enhance/v1/* /status/v1/* /receiver/v1/* /v1/enhance/* /v1/status/* /v1/receiver/* $current
 	handle @wallet {
 		# A restart closes the port for a few seconds; wallets wait instead of
 		# getting 502.
@@ -469,6 +507,14 @@ main() {
   [[ ! -e "$FLEET_VOLUME_UNIT" ]] ||
     die platform 4 "this is a fleet-provisioned query node; deploy it with wallet-pir-deploy.py instead"
   choose_domain
+  if [[ -n "$DOMAIN" && -f "$CADDYFILE" ]]; then
+    if grep -qF '/transparent/v2/' "$CADDYFILE" && [[ -z "$CANDIDATE_PORT" ]]; then
+      die usage 2 "preserve the installed route with --transparent-v2-port"
+    fi
+    if grep -qF '@retired path' "$CADDYFILE" && ((!RETIRE_CURRENT)); then
+      die usage 2 "preserve retirement with --retire-transparent-v1"
+    fi
+  fi
   ensure_tools
   check_sources
   resolve_release

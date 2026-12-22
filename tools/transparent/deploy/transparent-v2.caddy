@@ -1,0 +1,10 @@
+# Install as v3.caddy in the operator's route directory. The candidate
+# query server serves both products on its own loopback public listener.
+handle /transparent/v2/* {
+    route {
+        uri replace /transparent/v2 /transparent/v1 1
+        @candidate path /transparent/v1/shards /transparent/v1/shards/* /transparent/v1/filters/shards /transparent/v1/filters/shards/* /transparent/v1/txid /transparent/v1/txid/*
+        reverse_proxy @candidate 127.0.0.1:8190
+        respond 404
+    }
+}
