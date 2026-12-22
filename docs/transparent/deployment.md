@@ -143,6 +143,13 @@ query-server answer.
      --display-root "$DISPLAY_ROOT" --reserve 100
    ```
 
+   Require `node_checked` and `capacity_checked` in the report. The check
+   compares the overlapping recent shard's parent with the node even when
+   it lies inside an archive. It checks index chunk addresses, schemas,
+   ranges and sealed entries against the Details map. Use the deployed
+   root for this publication. A different root can have the same layout
+   and a different capacity. Run the wallet restore separately.
+
    Past `max_archive_shards`, each new Details archive drops the oldest one from
    the map, and wallets lose that history. `detail bootstrap` allows 1,000
    archives by default. Mainnet listed 97 on 2026-12-21.

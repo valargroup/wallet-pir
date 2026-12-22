@@ -12,36 +12,39 @@ def block_hash(height):
 
 
 def entry(number, start, end, sealed=True):
-    return {'shard_id': number, 'start_height': start, 'end_height': end, 'sealed': sealed,
+    return {'shard_id': number, 'geometry': 'txid-4k8', 'start_height': start, 'end_height': end, 'sealed': sealed,
             'manifest_digest': 'ab' * 32, 'terminal_block_hash': block_hash(end),
             'parent_block_hash': block_hash(start - 1) if start else '0' * 64}
 
 
 class VerifyPublicationTests(unittest.TestCase):
     def setUp(self):
-        self.history = CHAIN | {'start_height': 0, 'shards': [entry(0, 0, 5), entry(1, 6, 8, False)]}
+        self.history = CHAIN | {'profile': 'test', 'start_height': 0, 'shards': [entry(0, 0, 5), entry(1, 6, 8, False)]}
         self.details = CHAIN | {'start_height': 1, 'first_shard_id': 0, 'seal': {}, 'schema': DETAILS,
                                 'shards': [entry(0, 1, 4), entry(1, 5, 7), entry(2, 6, 8, False)]}
-        self.root = CHAIN | {'start_height': 1, 'seal': {}, 'max_archive_shards': 3}
+        self.root = CHAIN | {'start_height': 1, 'seal': {}, 'max_archive_shards': 3,
+                                  'base_parent': GENESIS, 'geometry': 'txid-4k8'}
 
-    def served(self):
+    def served(self, **chunk_fields):
         files = {}
         for init, shards, schema, data in (('shards/init', 'shards', HISTORY, self.history),
                                            ('txid/init', 'txid/shards', DETAILS, self.details)):
             raw = files[shards] = json.dumps(data).encode()
-            files[init] = json.dumps({key: data[key] for key in ('network', 'genesis_hash', 'start_height')} | {
+            files[init] = json.dumps({key: data[key] for key in ('network', 'genesis_hash', 'start_height',
+                          'profile' if schema == HISTORY else 'first_shard_id')} | {
                 'schema': schema, 'map_sha256': digest(raw), 'shards': len(data['shards']),
                 'covered_through': data['shards'][-1]['end_height']}).encode()
         files['filters/shards'] = files['shards']
         index = {key: value for key, value in self.details.items() if key != 'shards'}
         *archives, recent = self.details['shards']
         chunks = []
-        for base in range(len(archives)):
-            raw = json.dumps({'shards': archives[base:base + 1]}).encode()
+        for base in range(0, len(archives), 32):
+            raw = json.dumps({'shards': archives[base:base + 32], 'schema': DETAILS,
+                              'base_shard_id': base} | chunk_fields).encode()
             files[f'txid/map/{base}/{digest(raw)}'] = raw
-            chunks.append({'sha256': digest(raw)})
+            chunks.append({'sha256': digest(raw), 'start_height': archives[base]['start_height']})
         files['txid/map'] = json.dumps(index | {
-            'recent': recent, 'archives': len(archives), 'chunk_shards': 1, 'chunks': chunks,
+            'recent': recent, 'archives': len(archives), 'chunk_shards': 32, 'chunks': chunks,
             'unsealed_start': archives[-1]['end_height'] + 1}).encode()
         return files
 
@@ -76,8 +79,40 @@ class VerifyPublicationTests(unittest.TestCase):
         files = self.served()
         self.refuses('filters and History', files | {'filters/shards': b'{}'})
         self.refuses('map and init differ', files | {'shards': files['shards'] + b' '})
-        chunk = next(name for name in files if name.startswith('txid/map/1/'))
-        self.refuses('index chunk 1', files | {chunk: b'{"shards": []}'})
+        chunk = next(name for name in files if name.startswith('txid/map/0/'))
+        self.refuses('index chunk 0', files | {chunk: b'{"shards": []}'})
+
+    def test_wallet_index_metadata_must_match_even_when_the_digest_is_valid(self):
+        self.refuses('index chunk', self.served(base_shard_id=32))
+        self.refuses('index chunk', self.served(schema='other'))
+        files = self.served()
+        index = json.loads(files['txid/map'])
+        for size in (0, 1, 64):
+            self.refuses('chunk size', files | {'txid/map': json.dumps(index | {'chunk_shards': size})})
+        index['chunks'][0]['start_height'] += 1
+        self.refuses('wrong reference', files | {'txid/map': json.dumps(index)})
+        self.details['shards'][0]['sealed'] = False
+        self.refuses('unsealed archive')
+
+    def test_second_chunk_is_addressed_by_shard_id(self):
+        self.details['shards'] = [entry(i, i+1, i+1) for i in range(33)] + [entry(33, 31, 34, False)]
+        files = self.served()
+        verify(files.__getitem__, 8, block_hash)
+        chunk = next(name for name in files if name.startswith('txid/map/32/'))
+        self.refuses('chunk 32', files | {chunk: b'{}'})
+
+    def test_recent_parent_inside_an_archive_requires_the_node(self):
+        recent = self.details['shards'][-1]
+        recent.update(start_height=7, parent_block_hash='ff' * 32)
+        self.refuses('starts off', block_hash=block_hash)
+        recent['start_height'] = 5
+        self.refuses('wrong parent')
+
+    def test_an_unrelated_display_root_cannot_attest_capacity(self):
+        for wrong in ({'network': 'test'}, {'base_parent': 'ff' * 32}, {'geometry': 'other'}):
+            self.refuses('root', root=self.root | wrong)
+        self.refuses('positive', reserve=0)
+        self.refuses('positive', target=-1)
 
     def test_an_old_schema_is_refused(self):
         files = self.served()

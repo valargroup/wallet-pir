@@ -27,6 +27,8 @@ HISTORY = 'transparent-shard-v13'
 DETAILS = 'transparent-txid-display-shard-v3'
 # The wallet's directory budget.
 MAP_BYTES = 8 << 20
+# The wallet addresses Details index chunks by multiples of this shard count.
+INDEX_CHUNK_SHARDS = 32
 HASH = re.compile('[0-9a-f]{64}')
 
 
@@ -75,19 +77,38 @@ def coverage(product, init, raw, schema, start, target, block_hash):
     for header in (init, data):
         require(header['network'] == 'main' and header['genesis_hash'] == GENESIS, f'{product} is another chain')
         require(header['start_height'] == start, f"{product} starts at {header['start_height']}, not {start}")
+    if product == 'Details':
+        require(data['schema'] == DETAILS, 'unsupported Details map schema')
+        require(data['first_shard_id'] == init['first_shard_id'] == 0, 'missing first Details shard')
+    else:
+        require(init['profile'] == data['profile'], 'History profile differs from init')
     shards = data['shards']
     require(shards and init['shards'] == len(shards), f'{product} shard count differs from its init')
+    if product == 'Details' and block_hash:
+        require(block_hash(0) == GENESIS, 'node has the wrong genesis')
     height, parent = start, GENESIS if start else '0' * 64
+    # A recent shard can begin inside an archive. Only the node can
+    # check that parent unless it coincides with a known boundary.
+    parents = {start: parent}
     for index, shard in enumerate(shards):
         low, high = shard['start_height'], shard['end_height']
         name = f'{product} shard {index}'
+        require(type(low) is int and type(high) is int and HASH.fullmatch(shard['parent_block_hash']),
+                f'{name} has invalid boundaries')
         require(shard['shard_id'] == index and HASH.fullmatch(shard['manifest_digest']), f'{name} is malformed')
         if product == 'Details' and index == len(shards) - 1:
             # The recent Details shard reaches back over the newest archives.
             require(shard['sealed'] is False and start <= low <= height <= high, f'{name} leaves a gap')
+            if low in parents:
+                require(shard['parent_block_hash'] == parents[low], f'{name} has the wrong parent')
+            elif block_hash:
+                require(block_hash(low - 1) == shard['parent_block_hash'], f'{name} starts off the node chain')
         else:
+            if product == 'Details':
+                require(shard['sealed'] is True, f'{name} is an unsealed archive')
             require(low == height <= high and shard['parent_block_hash'] == parent, f'{name} leaves a gap')
         height, parent = high + 1, shard['terminal_block_hash']
+        parents[height] = parent
         require(HASH.fullmatch(parent), f'{name} is malformed')
         if block_hash:
             require(block_hash(high) == parent, f'{name} ends off the node\'s chain at {high}')
@@ -103,17 +124,24 @@ def split_index(read, full):
     archives, recent = full['shards'][:-1], full['shards'][-1]
     for key in ('network', 'genesis_hash', 'schema', 'seal', 'start_height', 'first_shard_id'):
         require(index[key] == full[key], f'Details index differs from the map in {key}')
-    size = index['chunk_shards']
+    size = INDEX_CHUNK_SHARDS
+    require(index['chunk_shards'] == size, 'unsupported Details index chunk size')
     require(index['recent'] == recent and index['archives'] == len(archives)
             and index['unsealed_start'] == (archives[-1]['end_height'] + 1 if archives else full['start_height'])
             and len(index['chunks']) == -(-len(archives) // size), 'Details index differs from the map')
     for base, chunk in zip(range(0, len(archives), size), index['chunks']):
+        require(chunk['start_height'] == archives[base]['start_height'] and HASH.fullmatch(chunk['sha256']),
+                f'Details index chunk {base} has a wrong reference')
         raw = read(f"txid/map/{base}/{chunk['sha256']}")
-        require(digest(raw) == chunk['sha256'] and json.loads(raw)['shards'] == archives[base:base + size],
+        require(digest(raw) == chunk['sha256'], f'Details index chunk {base} has the wrong digest')
+        data = json.loads(raw)
+        require(data['schema'] == DETAILS and data['base_shard_id'] == base
+                and data['shards'] == archives[base:base + size],
                 f'Details index chunk {base} differs from the map')
 
 
 def verify(read, target, block_hash=None, root=None, reserve=1):
+    require(target >= 1 and reserve >= 1, 'target height and archive reserve must be positive')
     raw = read('shards')
     _, history = coverage('History', json.loads(read('shards/init')), raw, HISTORY, 0, target, block_hash)
     require(read('filters/shards') == raw, 'filters and History serve different maps; retry if one just advanced')
@@ -121,8 +149,12 @@ def verify(read, target, block_hash=None, root=None, reserve=1):
                              block_hash)
     split_index(read, full)
     if root is not None:
-        for key in ('genesis_hash', 'seal', 'start_height'):
+        for key in ('network', 'genesis_hash', 'seal', 'start_height'):
             require(root[key] == full[key], f'the display root is not the served one: {key} differs')
+        require(root['base_parent'] == GENESIS, 'wrong Details root parent')
+        require(all(shard['geometry'] == root['geometry'] for shard in full['shards']),
+                'wrong Details root geometry')
+        require(type(root['max_archive_shards']) is int, 'invalid archive limit')
         details['free_archive_slots'] = root['max_archive_shards'] - (len(full['shards']) - 1)
         require(details['free_archive_slots'] >= reserve,
                 f"Details has {details['free_archive_slots']} free archive slots, not {reserve}")
