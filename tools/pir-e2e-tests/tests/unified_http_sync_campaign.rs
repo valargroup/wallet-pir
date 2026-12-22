@@ -19,7 +19,7 @@ use transparent_publisher::{
         publisher::{self, DisplayRoot},
     },
 };
-use transparent_shared::journal::{display_journal::implied_events, events::EventStore};
+use transparent_shared::journal::{display_journal::synthetic_events, events::EventStore};
 use zakura_pir_protocol::transparent::{
     events::{FeeState, ReceiveEvent, SpendEvent, TransactionMetadata, TransparentEvent, Txid},
     filter::{BlockHash, LookupKey, ScriptBytes},
@@ -121,7 +121,7 @@ fn append(history: &Path, display: &Path, height: u64) {
     } else {
         synthetic_sources(2, 0x5eed + height)
     };
-    let events = implied_events(height, &sources).unwrap();
+    let events = synthetic_events(height, &sources).unwrap();
     d.append_block_with_display(height, hash(height), &events, &sources)
         .unwrap();
     d.commit().unwrap();
