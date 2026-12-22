@@ -261,9 +261,15 @@ HINT_HOST_ROLES = ('pir-query-server/enhance', 'pir-query-server/status')
 # shared graph on the stable command. Pinning them keeps that graph warm:
 # `receiver` comes from the publisher and receiver-indexer dev edges,
 # `status` from the Status publisher's chain dependency, and publication
-# test helpers from the publisher dev edges.
+# test helpers from the publisher dev edges. Naming the chain reader on the
+# stable command also enables its empty default feature; omitting that pin
+# rebuilds the reader and its publisher dependents. Receiver indexing enables
+# publisher `receiver-crypto`, which Transparent test-support then unifies
+# into `transparent-shared`.
 HINT_GRAPH_PINS = (
     'pir-publication/test-support',
+    'zakura-pir-publisher/receiver-crypto',
+    'zakura-server-chain/default',
     'zakura-server-chain/receiver',
     'zakura-server-chain/status',
 )

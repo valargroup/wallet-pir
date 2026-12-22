@@ -85,8 +85,10 @@ because that links the same library again. The query host's dev-dependency does
 not force those roles. Fast diagnostic binaries leave `transparent-tools/query-host`
 off for the same reason. The in-process Enhance hint target stays on a second
 command with the query host's Enhance and Status roles only, so one rustc does
-not build the Transparent stack beside them. Operator tests from the first
-command keep that command's query-server binary.
+not build the Transparent stack beside them. That command pins the chain
+reader's default feature and publisher `receiver-crypto` so those shared
+crates stay on the feature set the stable command already compiled. Operator
+tests from the first command keep that command's query-server binary.
 The chain reader stays on that command with its Enhance and Transparent targets. Receiver, status, and RocksDB chain-node targets stay in qualification so they do not rebuild the shared graph.
 Executables
 then run with at most three programs active and one case per program. The fast

@@ -68,7 +68,10 @@ off. Publisher fixtures stay off this command. The publisher and query hosts
 stay on that command for every diff. The in-process Enhance hint target stays
 on a second command with the query host's Enhance and Status roles only. That
 command links those two harnesses and pins the shared features the other roots
-contribute, instead of relinking every root under the swapped host features.
+contribute, including the chain reader's default feature and publisher
+`receiver-crypto`, instead of relinking every root under the swapped host
+features. Those pins keep the chain reader and Transparent publisher crate on
+the same feature set the stable command already compiled.
 That command replaces the shared query-server executable, so operator tests
 from the stable command run the binary that command produced.
 Shared crates stay warm and one rustc does not build both stacks.
