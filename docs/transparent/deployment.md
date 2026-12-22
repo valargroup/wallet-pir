@@ -2,11 +2,74 @@
 
 ## Bootstrap Transparent History v13
 
-Start with an empty journal and publication root. History reads journal v4
+Use a separate v4 journal and a fresh publication root. History reads journal v4
 (`key_kind || key_len || key_bytes`) and publishes `transparent-shard-v13`
 with `FLAG_PQ`. It rejects older journals and shard manifests. Use matching
 wallets and new query-server state and cache directories. See [status](status.md)
 for live state and [remaining work](remaining-work.md) for open gates.
+
+### Convert a v3 journal
+
+Build `pir-publisher` as shown below. Choose a finalized `STOP` that the old
+journal covers. Mainnet NU8 starts at height 3,685,000. The converter rejects
+an explicit stop at or after activation because v3 cannot express v7 activity.
+Without a stop, it uses the earlier of the source checkpoint and the last
+pre-activation block.
+
+Use a fresh destination on a volume with room for both journals. Keep the
+source and its sidecars together. Run these commands once for History and
+once for Details with separate directories. For Details add `--txid-display`
+to both `upgrade` and `ingest-events`. The flag on `upgrade` requires the
+source sidecars even if a copy omitted the entire directory.
+
+```sh
+pir-publisher journal upgrade --network mainnet --from "$OLD" --to "$NEW" --stop-height "$STOP"
+pir-publisher journal diff "$OLD" "$NEW" --stop-height "$STOP"
+pir-publisher ingest-events --state-dir "$STATE" --data-dir "$NEW" --start-height 0 --stop-height "$ANCHOR"
+```
+
+Run `pir-publisher journal diff --rederive "$NEW"` on Details. Check
+`counts.missing_indices` before using records for a new event rule.
+Older records without events can lack a transaction position. Offline
+conversion preserves their records and reports the gap. To fill gaps, pass
+`--zakura-cookie "$COOKIE" --zakura-rpc-url "$RPC"` during conversion.
+The publisher requests only affected blocks, checks their hashes and reads
+the transaction IDs. It never resolves previous outputs for this step.
+
+The source writer can keep appending. The converter checks the source
+anchor before each commit. Rerun the same command after interruption.
+The converter verifies the committed prefix before extending it. The
+upgrade and diff counts cover the entire requested range. Rerun the
+upgrade with the cookie to fill gaps in the committed destination too.
+The writer adds only missing position files. The receipt reports how many
+blocks this invocation appended (`appended_blocks`) or repaired in place
+(`repaired_blocks`). Check `counts.missing_indices` on the destination. If a rollback changed the prefix, retain the failed copy
+and use a fresh destination on the new branch.
+
+For a timed run on the coordinator, stage a complete genesis copy under
+`/srv/transparent-journal-upgrade/{history,details}/v3` and create an empty
+sibling `v4` directory for each product. Dispatch
+`convert-transparent-journal.yml` on main with the release revision, the
+SHA-256 of `pir-publisher.tar.gz`, product and stop height. The workflow
+runs offline and uploads the conversion and comparison receipts. It never
+switches the live publisher. During prepare and dry runs, `pirctl` passes
+`--check-journals` to a candidate publisher whose `--help` lists it, so the
+candidate opens the configured journals read-only before any restart.
+Builds before the flag skip the check and still deploy and roll back.
+
+### Verify the upgrade
+
+- Ingest independent samples from the node into fresh directories. Compare
+  each range with `journal diff "$NEW" "$SAMPLE" --start-height "$FIRST" --stop-height "$LAST"`.
+  Include the activation block and its two neighbors after normal ingest.
+- Verify both publications and the Details records. Compare the terminal
+  hashes with the node. Run the full genesis audit on spare capacity.
+- For a new wire format, publish History, filters and Details from genesis
+  through the anchor under a distinct route. Test a seed restore with all
+  older fleets offline. Include a skipped release, an interrupted restore,
+  a spend across activation and a reorg. Compare the wallet balance,
+  transaction history, fees and spent outputs with an independent chain
+  reference before retiring any route.
 
 ### Build and ingest from genesis
 
@@ -483,7 +546,7 @@ and host identity. Production catch-up remains a separate deployment check.
 
 ## Ingest, infrastructure and aging
 
-The journal's start height is persistent identity, not a resume cursor. Read metadata before starting ingestion; a genesis journal requires `start_height=0`. A mismatched start can set the old journal aside. Keep the workflow mismatch guard and resume from committed next height. Publication uses the read-only journal-opening path.
+The journal's start height is persistent identity, not a resume cursor. Read metadata before starting ingestion; a genesis journal requires `start_height=0`. The writer refuses a mismatched start. Keep the workflow mismatch guard and resume from committed next height. Publication uses the read-only journal-opening path.
 
 Ingest reads the chain from the node's own RocksDB (`--state-dir`, the
 workflow's `state_dir` input, `/root/.cache/zakura` on the coordinator) as a

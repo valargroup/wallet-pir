@@ -108,7 +108,13 @@ fn append(
     built: crate::ingest::blocks::BuiltEvents,
 ) -> Result<(), BoxError> {
     if cli.txid_display {
-        store.append_block_with_display(height, built.block_hash, &built.events, &built.display)?;
+        store.append_indexed_block(
+            height,
+            built.block_hash,
+            &built.events,
+            &built.display,
+            &built.transaction_indices,
+        )?;
     } else {
         store.append_block(height, built.block_hash, &built.events)?;
     }

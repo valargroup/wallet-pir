@@ -20,7 +20,7 @@ use transparent_events::{TransparentEvent, Txid};
 use transparent_filter::{BlockHash, LookupKey};
 use transparent_shard::txid::DisplayRecord;
 use transparent_shard::txid_v2x::TransparentDisplayRecordV2x;
-type IndexedEvents = Vec<(LookupKey, TransparentEvent)>;
+pub(super) type IndexedEvents = Vec<(LookupKey, TransparentEvent)>;
 
 /// The bytes that `DisplayInput.script` stores for `key`: legacy keys carry
 /// their raw locking script; PQ keys carry the 35-byte `OP_RETURN`-prefixed
@@ -109,10 +109,34 @@ pub fn read_sources(
     dir: &Path,
     hash: BlockHash,
 ) -> Result<Vec<TransparentDisplayRecordV2x>, EventStoreError> {
+    let (records, _) = read_envelope(dir, hash, Envelope::Current, |id, payload| {
+        TransparentDisplayRecordV2x::decode(id, payload)
+            .map_err(|e| EventStoreError::Invariant(e.to_string()))
+    })?;
+    Ok(records)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Envelope {
+    Current,
+    LegacyDetails,
+    LegacyHistory,
+}
+
+pub(super) fn read_envelope<T>(
+    dir: &Path,
+    hash: BlockHash,
+    envelope: Envelope,
+    decode: impl Fn(Txid, &[u8]) -> Result<T, EventStoreError>,
+) -> Result<(Vec<T>, IndexedEvents), EventStoreError> {
+    let (family, magic, limit) = match envelope {
+        Envelope::LegacyHistory => ("display-v1", b"TPIRTX01", 8_000_076),
+        _ => (V2X_DIR, MAGIC, MAX_BYTES),
+    };
     let bytes = bounded_read(
-        &dir.join(V2X_DIR)
+        &dir.join(family)
             .join(format!("{}.bin", hash.to_display_hex())),
-        MAX_BYTES,
+        limit,
     )?;
     let fail = || EventStoreError::Invariant("invalid display sidecar".into());
     if bytes.len() < 76 {
@@ -122,7 +146,7 @@ pub fn read_sources(
     if Sha256::digest(bytes).as_slice() != digest {
         return Err(fail());
     }
-    if bytes.len() < 44 || bytes[..8] != MAGIC[..] || bytes[8..40] != hash.internal_bytes()[..] {
+    if bytes.len() < 44 || bytes[..8] != magic[..] || bytes[8..40] != hash.internal_bytes()[..] {
         return Err(fail());
     }
     let count = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
@@ -142,16 +166,18 @@ pub fn read_sources(
         if !ids.insert(txid.0) {
             return Err(fail());
         }
-        records.push(
-            TransparentDisplayRecordV2x::decode(txid, payload)
-                .map_err(|e| EventStoreError::Invariant(e.to_string()))?,
-        );
+        records.push(decode(txid, payload)?);
         at = end;
     }
-    if at != bytes.len() {
-        return Err(fail());
-    }
-    Ok(records)
+    let oversized = if envelope == Envelope::Current {
+        if at != bytes.len() {
+            return Err(fail());
+        }
+        Vec::new()
+    } else {
+        super::v3::oversized(&bytes[at..])?
+    };
+    Ok((records, oversized))
 }
 
 /// Require exactly one event for each indexable output and input.
@@ -227,17 +253,32 @@ pub fn validate_events(
 /// output and a spend for every input whose script the filter indexes, in
 /// transaction order, as extraction writes them. Synthetic and scripted
 /// journals derive their events from their sources with this.
-pub fn implied_events(
+pub fn synthetic_events(
     height: u64,
     sources: &[TransparentDisplayRecordV2x],
+) -> Result<IndexedEvents, EventStoreError> {
+    if sources.len() > usize::from(u16::MAX) + 1 {
+        return Err(EventStoreError::Invariant(
+            "too many synthetic transactions".into(),
+        ));
+    }
+    implied_events(
+        height,
+        sources.iter().enumerate().map(|(i, r)| (i as u16, r)),
+    )
+}
+
+/// Use the position in the full block, including shielded-only transactions.
+pub fn implied_events<'a>(
+    height: u64,
+    sources: impl IntoIterator<Item = (u16, &'a TransparentDisplayRecordV2x)>,
 ) -> Result<IndexedEvents, EventStoreError> {
     use transparent_events::{ReceiveEvent, SpendEvent};
     let bound =
         |what: &str| EventStoreError::Invariant(format!("{what} exceeds the event encoding"));
     let height = u32::try_from(height).map_err(|_| bound("height"))?;
     let mut events = Vec::new();
-    for (index, source) in sources.iter().enumerate() {
-        let transaction_index = u16::try_from(index).map_err(|_| bound("transaction index"))?;
+    for (transaction_index, source) in sources {
         let record = &source.record;
         let metadata = Some(record.metadata);
         for (output_index, output) in record.outputs.iter().enumerate() {
@@ -451,14 +492,14 @@ mod tests {
         ];
         validate_events(std::slice::from_ref(&r), &pq_events).unwrap();
         assert_eq!(
-            implied_events(1, std::slice::from_ref(&r)).unwrap(),
+            synthetic_events(1, std::slice::from_ref(&r)).unwrap(),
             pq_events
         );
         let mut changed = r.clone();
         changed.pq_output_formats[0] = 7;
         assert!(validate_events(std::slice::from_ref(&changed), &pq_events).is_err());
         assert_eq!(
-            implied_events(1, &[changed]).unwrap()[0].0,
+            synthetic_events(1, &[changed]).unwrap()[0].0,
             LookupKey::pq(7, 1, [0xaa; 32])
         );
         // Dropping the PQ spend event must be rejected.
@@ -510,7 +551,7 @@ mod tests {
     fn implied_events_are_the_extracted_events() {
         let r = source(vec![0x51]);
         assert_eq!(
-            implied_events(1, std::slice::from_ref(&r)).unwrap(),
+            synthetic_events(1, std::slice::from_ref(&r)).unwrap(),
             events(&r)
         );
     }

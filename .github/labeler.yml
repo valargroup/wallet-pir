@@ -164,6 +164,7 @@
             ".github/workflows/deploy-*.yml",
             ".github/workflows/configure-*.yml",
             ".github/workflows/backfill-*.yml",
+            ".github/workflows/convert-transparent-journal.yml",
             ".github/workflows/load-*.yml",
             ".github/workflows/publish-*.yml",
             ".github/workflows/inventory-*.yml",

@@ -211,12 +211,18 @@ boundaries and aggregate exact scripts across tiers; separate tier percentile su
 cannot be added.
 
 The event journal is version 4 and stores typed lookup keys
-(`key_kind u8 | key_len u16 | key_bytes`, `0` for legacy locking scripts and `1` for 34-byte
-PQ lookup keys) alongside length-prefixed events carrying metadata and `FLAG_PQ`. Opening an
-earlier journal version (1, 2, or 3) returns an error and leaves the files untouched; a version-4
-journal for production publication is built into a new directory by re-ingesting from the
-journal's start height (with transaction metadata intact) so `pir-deploy rollback` retains the
-previous journal in place until cutover completes.
+(`key_kind u8 | key_len u32 | key_bytes`, `0` for legacy locking scripts and `1` for 34-byte
+PQ lookup keys) alongside length-prefixed events carrying metadata and `FLAG_PQ`. Ingest and publication
+refuse older journals. The [upgrade command](deployment.md#convert-a-v3-journal)
+reads v3 through the last pre-NU8 block and writes v4 in a separate directory.
+Normal ingest supplies the remaining blocks. Keep the original for rollback.
+
+Details ingest saves transaction positions in the events. When a transaction
+has no event, `display-index/<block-hash>.bin` stores the block's record
+positions as little-endian u16 values. A trailing SHA-256 digest covers the
+internal block hash, ordered transaction IDs and positions. A missing file in
+an older journal leaves eventless positions unknown. The wallet wire format
+does not include this file.
 
 ## Private record layout
 
@@ -496,14 +502,20 @@ skipped because an unrelated response happened to mention a watched script. Sour
 
 ### API versions
 
-Every wallet-facing path carries the protocol version, and one public origin,
-`https://transparent-pir.valargroup.dev`, serves each version under its own prefix. A
-version changes when the wire format does, and its servers and clients ship together:
+Every wallet-facing path carries a version prefix:
 
-| Prefix | Serves | Source |
-|---|---|---|
-| `/v1/` | retired 2026-10-13; answers 410 (it served schema v11 history with 16-bit tables and the txid-2k display) | none |
-| `/v2/` | schema v12 history with the 8-bit history profile, the one-query txid-4k8 display | `main` |
+| Prefix | Serves |
+|---|---|
+| `/v1/` | retired 2026-10-13; answers 410 (it served schema v11 history with 16-bit tables and the txid-2k display) |
+| `wallet-pir.valargroup.dev/transparent/v1/` | The unified host serves current History and Details. |
+| `transparent-pir.valargroup.dev/v2/` | The standalone host serves the same handlers through this legacy alias. |
+
+Schema v12 and v13 share `/transparent/v1/`, because wallet-libraries'
+`PirProduct::route_prefix` returns that prefix for every schema. A server
+therefore serves one of them, and a wallet that reads only the other loses
+private History. The next incompatible format needs a new prefix in the
+client, its own fleet, and a publication that covers every height on its own.
+See the [recovery checks](deployment.md#verify-the-upgrade).
 
 Under `/v2/` the shard server answers `/v2/shards`, `/v2/shards/init`, manifests,
 setup and query, and `/v2/filters/shards`; the display service answers `/v2/txid/*`.

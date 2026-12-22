@@ -195,3 +195,7 @@ reason = "Receiver root host configuration examples consumed by offline deployme
 [[allow_data]]
 pattern = "tools/deploy/probe/*.json"
 reason = "Pinned mainnet answers pir-probe checks after every deploy; shipped in the release's pir-probe archive."
+
+[[allow_data]]
+pattern = "src/transparent/transparent-publisher/src/commands/v3-*.json"
+reason = "Hex journal bytes from the v3 writer at 2afc7784 for conversion, restart and node-fill tests."
