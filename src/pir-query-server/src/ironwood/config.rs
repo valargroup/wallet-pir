@@ -3,13 +3,22 @@
 
 use std::path::PathBuf;
 
-use ironwood_shared::{hex32, IronwoodPirEngine, PirDomain, QUERY_CONCURRENCY_MAX};
+use ironwood_shared::{
+    hex32, IronwoodPirEngine, PirDomain, DEFAULT_PREPARED_TABLE_CACHE_MAX, QUERY_CONCURRENCY_MAX,
+};
 use serde::Deserialize;
 
 use crate::Result;
 
+/// Maximum configurable per-domain LRU prepared-table cache entries.
+const PREPARED_TABLE_CACHE_MAX_LIMIT: usize = 256;
+
 fn default_query_concurrency_max() -> u32 {
     QUERY_CONCURRENCY_MAX
+}
+
+fn default_table_cache_max_entries() -> usize {
+    DEFAULT_PREPARED_TABLE_CACHE_MAX
 }
 
 fn default_poll_ms() -> u64 {
@@ -31,6 +40,10 @@ pub struct Config {
     /// Maximum concurrent in-flight PIR evaluations (`1..=16`, default `16`).
     #[serde(default = "default_query_concurrency_max")]
     pub query_concurrency_max: u32,
+    /// Maximum prepared PIR tables cached per domain (Registry and Discovery) in the LRU cache
+    /// (`1..=256`, default `16`).
+    #[serde(default = "default_table_cache_max_entries")]
+    pub table_cache_max_entries: usize,
     /// Publication store reload polling interval in milliseconds (`1..=60_000`, default `1000`).
     #[serde(default = "default_poll_ms")]
     pub poll_ms: u64,
@@ -46,6 +59,14 @@ impl Config {
         if self.query_concurrency_max == 0 || self.query_concurrency_max > QUERY_CONCURRENCY_MAX {
             return Err(format!(
                 "Ironwood query_concurrency_max must be in 1..={QUERY_CONCURRENCY_MAX}"
+            )
+            .into());
+        }
+        if self.table_cache_max_entries == 0
+            || self.table_cache_max_entries > PREPARED_TABLE_CACHE_MAX_LIMIT
+        {
+            return Err(format!(
+                "Ironwood table_cache_max_entries must be in 1..={PREPARED_TABLE_CACHE_MAX_LIMIT}"
             )
             .into());
         }

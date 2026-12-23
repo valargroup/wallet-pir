@@ -89,6 +89,10 @@ pub(super) fn bad_request_response(message: impl Into<String>) -> Response {
     )
 }
 
+pub(super) fn not_found_response(message: impl Into<String>) -> Response {
+    api_error_response(StatusCode::NOT_FOUND, "not_found", message, None, None)
+}
+
 pub(super) fn payload_too_large_response(message: impl Into<String>) -> Response {
     api_error_response(
         StatusCode::PAYLOAD_TOO_LARGE,
@@ -114,6 +118,33 @@ pub(super) fn map_json_response(map_json_bytes: Vec<u8>, map_sha256: [u8; 32]) -
         response.headers_mut().insert(HEADER_MAP_SHA256, value);
     }
     response
+}
+
+pub(super) fn chunk_json_response(chunk_json_bytes: Vec<u8>, immutable: bool) -> Response {
+    let cache_control = if immutable {
+        CACHE_CONTROL_IMMUTABLE
+    } else {
+        CACHE_CONTROL_NO_STORE
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, cache_control),
+        ],
+        Body::from(chunk_json_bytes),
+    )
+        .into_response()
+}
+
+pub(super) fn parse_canonical_chunk_id(raw: &str) -> Option<u32> {
+    if raw.is_empty()
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+        || (raw.len() > 1 && raw.starts_with('0'))
+    {
+        return None;
+    }
+    raw.parse::<u32>().ok()
 }
 
 pub(super) fn immutable_binary_response(artifact_bytes: Vec<u8>) -> Response {

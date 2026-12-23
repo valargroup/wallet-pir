@@ -8,12 +8,14 @@ use ironwood_shared::store::{
 };
 use ironwood_shared::{
     build_discovery_scope_tables, encode_data_row, running_hash_initial, sha256_bytes,
-    verify_discovery_map_response, verify_public_setup, verify_registry_map_response, ApiErrorBody,
-    DataEntry, DiscoveryEntry, DiscoveryScanVerifier, DiscoveryTag, EncapsulationKey,
-    IronwoodPirEngine, PirDomain, PkiLookupVerifier, ShortReceiver, TableState,
-    CACHE_CONTROL_IMMUTABLE, CACHE_CONTROL_NO_STORE, CONFIRMATION_DEPTH_BLOCKS, HEADER_MAP_SHA256,
-    KEM_CIPHERTEXT_BYTES, KEY_BYTES, ML_KEM_1024_POLY_BYTES, P8_PUBLIC_SETUP_BYTES,
-    P8_QUERY_REPLY_BYTES, P8_QUERY_REQUEST_BYTES, ROW_BYTES, TABLE_BYTES,
+    verify_discovery_chunk_response, verify_discovery_map_response_for_profile,
+    verify_public_setup, verify_registry_chunk_response, verify_registry_map_response_for_profile,
+    ApiErrorBody, DataEntry, DiscoveryEntry, DiscoveryScanVerifier, DiscoveryTag, EncapsulationKey,
+    IronwoodPirEngine, PirDomain, PkiLookupVerifier, RankLookupResponse, ShortReceiver, TableState,
+    CACHE_CONTROL_IMMUTABLE, CACHE_CONTROL_NO_STORE, CONFIRMATION_DEPTH_BLOCKS,
+    DISCOVERY_ENTRY_BYTES, HEADER_MAP_SHA256, KEM_CIPHERTEXT_BYTES, KEY_BYTES,
+    ML_KEM_1024_POLY_BYTES, P8_PUBLIC_SETUP_BYTES, P8_QUERY_REPLY_BYTES, P8_QUERY_REQUEST_BYTES,
+    ROW_BYTES, TABLE_BYTES,
 };
 use pir_query_server::ironwood::IronwoodHost;
 use reqwest::StatusCode;
@@ -120,7 +122,7 @@ fn commit_registry_fixture(
                 activation_height: TEST_ACTIVATION,
                 anchor_height,
                 anchor_hash: block_hash(anchor_height),
-                total_entries_count: entries_count,
+                total_entries_count: u64::from(entries_count),
                 running_hash: sha256_bytes(&anchor_height.to_le_bytes()),
                 tables: vec![RegistryTableInput {
                     table_index: 0,
@@ -149,13 +151,17 @@ fn commit_discovery_fixture(
                 activation_height: TEST_ACTIVATION,
                 anchor_height,
                 anchor_hash: block_hash(anchor_height),
-                total_entries_count: entries.len() as u32,
+                total_entries_count: entries.len() as u64,
                 running_hash: running_hash_initial(),
                 spans: vec![DiscoverySpanPublish::Built(DiscoverySpanInput {
                     epoch_id: 0,
                     start_height: TEST_ACTIVATION,
                     end_height: anchor_height,
                     entries_count: entries.len() as u32,
+                    pir_entries_count: built.pir_entries_count,
+                    spill_entries_count: built.spill_entries.len() as u32,
+                    spill_bytes: built.spill_bytes,
+                    spill_sha256: built.spill_sha256,
                     n_buckets: built.n_buckets,
                     scope_seed: built.scope_seed,
                     segments: built.segments,
@@ -192,7 +198,7 @@ fn publish_fixture_store(
 ) {
     let eks = vec![make_valid_ek(10), make_valid_ek(20), make_valid_ek(30)];
 
-    // 8 actions sharing one tag: 6 fit in segment 0, 2 spill deterministically to segment 1.
+    // 8 actions sharing one tag: K = 4 fit in segment 0, 4 spill into the public spill file.
     let target_tag = DiscoveryTag::from_bytes([0xABu8; 32]);
     let other_tag = DiscoveryTag::from_bytes([0xCDu8; 32]);
     let mut disc_entries = Vec::new();
@@ -268,16 +274,99 @@ async fn registry_and_discovery_full_http_round_trips() {
         .unwrap()
         .to_owned();
     let map_bytes = map_resp.bytes().await.unwrap();
-    let reg_map = verify_registry_map_response(
+    let reg_map = verify_registry_map_response_for_profile(
         &map_bytes,
         &map_sha_header,
         &TEST_GENESIS,
         trusted_tip,
         &trusted_anchor_hash,
+        reg_engine.profile_id(),
     )
     .unwrap();
     assert_eq!(reg_map.total_entries_count, 3);
+    assert_eq!(reg_map.chunks_count, 1);
     let session_hex = reg_map.tables[0].session_id.to_hex();
+
+    // Registry chunk route: valid chunk, missing chunk (404), malformed chunk_id (400).
+    let rchunk_resp = client
+        .get(format!("{}/registry/v1/map/chunks/0", server.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rchunk_resp.status(), StatusCode::OK);
+    assert_eq!(
+        rchunk_resp.headers()[reqwest::header::CACHE_CONTROL],
+        CACHE_CONTROL_NO_STORE
+    );
+    let rchunk_bytes = rchunk_resp.bytes().await.unwrap();
+    let rchunk = verify_registry_chunk_response(&reg_map, 0, &rchunk_bytes).unwrap();
+    assert_eq!(rchunk.tables.len(), 1);
+    assert_eq!(
+        client
+            .get(format!("{}/registry/v1/map/chunks/99", server.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    for bad_cid in ["01", "abc", "+0"] {
+        assert_eq!(
+            client
+                .get(format!(
+                    "{}/registry/v1/map/chunks/{bad_cid}",
+                    server.origin
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    // Registry rank lookup (Option 7A) + mandatory PIR self-lookup verification.
+    let target_digest = eks[1].digest(&TEST_GENESIS);
+    let rank_resp = client
+        .get(format!(
+            "{}/registry/v1/rank/{}",
+            server.origin,
+            target_digest.to_hex()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rank_resp.status(), StatusCode::OK);
+    assert_eq!(
+        rank_resp.headers()[reqwest::header::CACHE_CONTROL],
+        CACHE_CONTROL_NO_STORE
+    );
+    let rank_body: RankLookupResponse = rank_resp.json().await.unwrap();
+    assert_eq!(rank_body.rank_index, 1);
+    assert_eq!(rank_body.table_index, 0);
+    assert_eq!(rank_body.anchor_height, anchor_height);
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/registry/v1/rank/{}",
+                server.origin,
+                "ff".repeat(32)
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{}/registry/v1/rank/not-hex", server.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
 
     let setup_resp = client
         .get(format!(
@@ -297,7 +386,12 @@ async fn registry_and_discovery_full_http_round_trips() {
     verify_public_setup(&setup_bytes, &reg_map.tables[0].public_sha256).unwrap();
 
     let pki_verifier = PkiLookupVerifier::new(TEST_GENESIS, reg_engine);
-    let receiver = ShortReceiver::new([0x11u8; 11], [0x22u8; 32], eks[1].digest(&TEST_GENESIS), 1);
+    let receiver = ShortReceiver::new(
+        [0x11u8; 11],
+        [0x22u8; 32],
+        target_digest,
+        rank_body.rank_index,
+    );
     let pending = pki_verifier.prepare_lookup(&reg_map, &receiver).unwrap();
     assert_eq!(pending.request_frame.len(), P8_QUERY_REQUEST_BYTES as usize);
 
@@ -317,7 +411,7 @@ async fn registry_and_discovery_full_http_round_trips() {
         eks[1]
     );
 
-    // 2. /discovery/v1 multi-segment round-trip (6 in seg 0 + 2 in seg 1 = all 8 entries).
+    // 2. /discovery/v1 bucket-row + public spill round-trip (4 in seg 0 + 4 in spill = 8 entries).
     let dmap_resp = client
         .get(format!("{}/discovery/v1/map", server.origin))
         .send()
@@ -329,23 +423,60 @@ async fn registry_and_discovery_full_http_round_trips() {
         .unwrap()
         .to_owned();
     let dmap_bytes = dmap_resp.bytes().await.unwrap();
-    let disc_map = verify_discovery_map_response(
+    let disc_map = verify_discovery_map_response_for_profile(
         &dmap_bytes,
         &dmap_sha_header,
         &TEST_GENESIS,
         trusted_tip,
         &trusted_anchor_hash,
+        disc_engine.profile_id(),
     )
     .unwrap();
     assert_eq!(disc_map.epochs.len(), 1);
+    assert_eq!(disc_map.chunks_count, 1);
     assert_eq!(disc_map.epochs[0].entries_count, 9);
-    assert_eq!(disc_map.epochs[0].tables.len(), 2);
+    assert_eq!(disc_map.epochs[0].pir_entries_count, 5);
+    assert_eq!(disc_map.epochs[0].spill_entries_count, 4);
+    assert_eq!(disc_map.epochs[0].tables.len(), 1);
+
+    // Discovery chunk route.
+    let dchunk_resp = client
+        .get(format!("{}/discovery/v1/map/chunks/0", server.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dchunk_resp.status(), StatusCode::OK);
+    assert_eq!(
+        dchunk_resp.headers()[reqwest::header::CACHE_CONTROL],
+        CACHE_CONTROL_NO_STORE
+    );
+    let dchunk_bytes = dchunk_resp.bytes().await.unwrap();
+    let dchunk = verify_discovery_chunk_response(&disc_map, 0, &dchunk_bytes).unwrap();
+    assert_eq!(dchunk.epochs.len(), 1);
+    assert_eq!(
+        client
+            .get(format!("{}/discovery/v1/map/chunks/99", server.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{}/discovery/v1/map/chunks/+0", server.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
 
     let disc_verifier = DiscoveryScanVerifier::new(TEST_GENESIS, disc_engine);
     let pending_reqs = disc_verifier
         .prepare_bucket_lookups(&disc_map, 0, target_tag)
         .unwrap();
-    assert_eq!(pending_reqs.len(), 2);
+    assert_eq!(pending_reqs.len(), 1);
     // Miss and dummy lookups emit the exact same number of segment queries and wire sizes.
     let miss_reqs = disc_verifier
         .prepare_bucket_lookups(&disc_map, 0, DiscoveryTag::from_bytes([0xFE; 32]))
@@ -392,11 +523,56 @@ async fn registry_and_discovery_full_http_round_trips() {
         .zip(fetched_replies.iter())
         .map(|(s, r)| (s.as_ref(), r.as_ref()))
         .collect();
-    let matches = disc_verifier
+    let mut matches = disc_verifier
         .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag)
         .unwrap();
+    assert_eq!(matches.len(), 4);
+
+    // Fetch and verify the canonical immutable public spill file uniformly.
+    let spill_hex = hex::encode(disc_map.epochs[0].spill_sha256);
+    let spill_resp = client
+        .get(format!("{}/discovery/v1/spill/{spill_hex}", server.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spill_resp.status(), StatusCode::OK);
+    assert_eq!(
+        spill_resp.headers()[reqwest::header::CACHE_CONTROL],
+        CACHE_CONTROL_IMMUTABLE
+    );
+    let spill_bytes = spill_resp.bytes().await.unwrap();
+    assert_eq!(spill_bytes.len(), 4 * (DISCOVERY_ENTRY_BYTES as usize));
+    let spill_matches = disc_verifier
+        .verify_and_scan_spill_file(&disc_map.epochs[0], &spill_bytes, target_tag)
+        .unwrap();
+    assert_eq!(spill_matches.len(), 4);
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/discovery/v1/spill/{}",
+                server.origin,
+                "ee".repeat(32)
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        client
+            .get(format!("{}/discovery/v1/spill/bad", server.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    matches.extend(spill_matches);
+    matches.sort_by_key(|e| e.action_pos);
     assert_eq!(matches.len(), 8);
-    // Verify action_pos & EnhancePirHandoff survive the HTTP PIR round-trip intact.
+    // Verify action_pos & EnhancePirHandoff survive the HTTP PIR + spill round-trip intact.
     for (idx, entry) in matches.iter().enumerate() {
         let handoff = entry.to_enhance_handoff();
         assert_eq!(entry.action_pos, 50 + idx as u64);
@@ -409,8 +585,19 @@ async fn registry_and_discovery_full_http_round_trips() {
     }
 
     let rendered = host.metrics().render();
-    assert!(rendered.contains("endpoint=\"ironwood_registry_query\""));
-    assert!(rendered.contains("endpoint=\"ironwood_discovery_query\""));
+    for expected_label in [
+        "ironwood_registry_chunk",
+        "ironwood_registry_rank",
+        "ironwood_registry_query",
+        "ironwood_discovery_chunk",
+        "ironwood_discovery_spill",
+        "ironwood_discovery_query",
+    ] {
+        assert!(
+            rendered.contains(&format!("endpoint=\"{expected_label}\"")),
+            "missing metric label {expected_label}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -551,7 +738,63 @@ async fn catch_up_returns_503_and_stale_session_returns_409_and_bad_sizes_return
         StatusCode::PAYLOAD_TOO_LARGE
     );
 
-    // Catch-up gating forces HTTP 503 + Retry-After: 1 + Cache-Control: no-store.
+    // Split catch-up gate (PIR-C4): gating Discovery alone keeps Registry serving 200 OK.
+    {
+        let mut disk_store = IronwoodPublicationStore::open(dir.path()).unwrap();
+        disk_store.set_discovery_catching_up(true).unwrap();
+    }
+    host.reload_from_disk().unwrap();
+    assert!(host.is_discovery_catching_up());
+    assert!(!host.is_registry_catching_up());
+    assert!(!host.is_ready());
+    assert_eq!(
+        client
+            .get(format!("{}/discovery/v1/map", server.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        client
+            .get(format!("{}/registry/v1/map", server.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{}/registry/v1/map/chunks/0", server.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!(
+                "{}/registry/v1/rank/{}",
+                server.origin,
+                eks[0].digest(&TEST_GENESIS).to_hex()
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    {
+        let mut disk_store = IronwoodPublicationStore::open(dir.path()).unwrap();
+        disk_store.set_discovery_catching_up(false).unwrap();
+    }
+    host.reload_from_disk().unwrap();
+    assert!(host.is_ready());
+
+    // Host-level catch-up override forces HTTP 503 + Retry-After: 1 + Cache-Control: no-store.
     host.set_catching_up(true);
     assert!(!host.is_ready());
     for get_path in [
@@ -593,22 +836,19 @@ async fn per_client_query_cap_returns_429_with_retry_after() {
     let dir = tempfile::tempdir().unwrap();
     let (reg_engine, disc_engine) = build_engines(false);
     let (store, _, _, _) = publish_fixture_store(dir.path(), &reg_engine, &disc_engine);
+    // query_concurrency_max = 2 yields per_client_cap = (2 / 2).clamp(1, 4) = 1.
     let host = IronwoodHost::new(store, reg_engine, disc_engine, 2).unwrap();
     let server = serve_router(host.router()).await;
     let addr = server.origin.trim_start_matches("http://").to_owned();
 
-    let mut stalled = Vec::new();
-    for _ in 0..4 {
-        let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
-        stream
-            .write_all(
-                b"POST /registry/v1/query HTTP/1.1\r\nHost: localhost\r\n\
-                  X-Forwarded-For: 10.0.0.1\r\nContent-Length: 1000\r\n\r\nZKP1",
-            )
-            .await
-            .unwrap();
-        stalled.push(stream);
-    }
+    let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    stream
+        .write_all(
+            b"POST /registry/v1/query HTTP/1.1\r\nHost: localhost\r\n\
+              X-Forwarded-For: 10.0.0.1\r\nContent-Length: 1000\r\n\r\nZKP1",
+        )
+        .await
+        .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
     let client = reqwest::Client::new();
@@ -634,5 +874,22 @@ async fn per_client_query_cap_returns_429_with_retry_after() {
         .await
         .unwrap();
     assert_eq!(other.status(), StatusCode::BAD_REQUEST);
-    drop(stalled);
+    drop(stream);
+}
+
+#[cfg(feature = "native-reinspiring")]
+#[test]
+fn host_rejects_mismatched_map_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mock_reg, mock_disc) = build_engines(false);
+    let (store, _, _, _) = publish_fixture_store(dir.path(), &mock_reg, &mock_disc);
+    let (native_reg, native_disc) = build_engines(true);
+    let err = match IronwoodHost::new(store, native_reg, native_disc, 2) {
+        Ok(_) => panic!("expected profile mismatch rejection"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string().contains("profile"),
+        "unexpected error: {err}"
+    );
 }
