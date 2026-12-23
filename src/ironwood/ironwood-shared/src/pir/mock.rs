@@ -93,12 +93,21 @@ pub struct MockTableData {
 }
 
 /// Ephemeral client secret used by [`MockPirBackend`] to unmask a row reply.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone, Eq, PartialEq)]
 pub struct MockClientSecret {
     /// Queried row index (`0..4,096`).
     pub row_index: u32,
     /// Per-query 16-byte XOR mask seed.
     pub mask_seed: [u8; 16],
+}
+
+impl std::fmt::Debug for MockClientSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockClientSecret")
+            .field("row_index", &self.row_index)
+            .field("mask_seed", &"[REDACTED]")
+            .finish()
+    }
 }
 
 fn apply_mock_mask(buf: &mut [u8], mask_seed: &[u8; 16], genesis_hash: &[u8; 32]) {

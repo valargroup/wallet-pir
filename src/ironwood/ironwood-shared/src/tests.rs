@@ -2,19 +2,20 @@
 //! wire maps, framing, client verifiers, mock PIR, and native P8 `reinspiring` round-trip.
 
 use crate::client::{
-    recover_outgoing_note_key, verify_discovery_map_response, verify_registry_map_response,
-    DiscoveryScanVerifier, PkiLookupVerifier,
+    recover_outgoing_note_key, verify_discovery_chunk_response, verify_discovery_map_response,
+    verify_registry_chunk_response, verify_registry_map_response, DiscoveryScanVerifier,
+    PkiLookupVerifier,
 };
 use crate::crypto::{
-    channel_tag, default_context_hash, derive_bound_hybrid_note_key, derive_context_hash,
-    derive_account_kem_seed, derive_diversified_kem_seed, derive_hybrid_note_key,
-    derive_outgoing_cipher_key,
-    derive_ovk_hybrid, extract_trial_kem_ciphertext, first_contact_tag, open_outgoing_note_key,
-    seal_hybrid_note_ciphertext, seal_outgoing_note_key, try_trial_decrypt_opaque_payload,
-    HybridNoteActionContext, KemDerivationScope,
+    channel_tag, default_context_hash, derive_account_kem_seed, derive_bound_hybrid_note_key,
+    derive_change_tag_key, derive_context_hash, derive_diversified_kem_seed,
+    derive_hybrid_note_key, derive_outgoing_cipher_key, derive_ovk_hybrid,
+    extract_trial_kem_ciphertext, first_contact_tag, open_outgoing_note_key,
+    seal_hybrid_note_ciphertext, seal_outgoing_note_key, self_change_tag,
+    try_trial_decrypt_opaque_payload, HybridNoteActionContext, KemDerivationScope,
 };
 use crate::error::{ClientError, PirError, ProtocolError, UriError};
-use crate::pir::{MockPirBackend, PirBackend, QueryScratchPool};
+use crate::pir::{MockClientSecret, MockPirBackend, PirBackend, QueryScratchPool};
 use crate::protocol::{
     encode_registration_action, hex32, ironwood_opaque_payload_digest_from_entries,
     is_valid_fips203_ek_bytes, opaque_payload_entry_hash, parse_registration_action,
@@ -26,27 +27,29 @@ use crate::protocol::{
     COMPACT_CIPHERTEXT_PREFIX_BYTES, DATA_ENTRY_BYTES, DATA_ROW_ENTRIES_COUNT_MAX,
     DATA_TABLE_ENTRIES_COUNT_MAX, DISCOVERY_ACTION_BYTES, DISCOVERY_ENTRY_BYTES,
     DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX,
-    DISCOVERY_SPAN_ENTRIES_TARGET, FIRST_CONTACT_TAG_DOMAIN, FULL_BATCH_REGISTRATION_FEE_ZAT,
-    HYBRID_CONTEXT, KEM_CIPHERTEXT_BYTES, KEY_BYTES, ML_KEM_1024_POLY_BYTES, ML_KEM_MODULUS_Q,
+    DISCOVERY_SPAN_ENTRIES_TARGET, DISCOVERY_SPILL_BYTES_MAX, FIRST_CONTACT_TAG_DOMAIN,
+    FULL_BATCH_REGISTRATION_FEE_ZAT, HYBRID_CONTEXT, KEM_CIPHERTEXT_BYTES, KEY_BYTES,
+    MAP_CHUNK_DESCRIPTORS_MAX, ML_KEM_1024_POLY_BYTES, ML_KEM_MODULUS_Q, MOCK_PROFILE_ID,
     OPAQUE_PAYLOAD_LEN, P8_PUBLIC_SETUP_BYTES, P8_QUERY_REPLY_BYTES, P8_QUERY_REQUEST_BYTES,
-    REGISTRATION_ACTION_BYTES, ROW_BYTES, SHORT_RECEIVER_BYTES, SHORT_RECEIVER_HRP_MAINNET,
-    SHORT_RECEIVER_HRP_TESTNET, SOLO_REGISTRATION_FEE_ZAT, TABLE_BYTES, TABLE_ROWS_COUNT,
-    ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES,
+    REGISTRATION_ACTION_BYTES, REGISTRATION_MAGIC, ROW_BYTES, SHORT_RECEIVER_BYTES,
+    SHORT_RECEIVER_HRP_MAINNET, SHORT_RECEIVER_HRP_TESTNET, SOLO_REGISTRATION_FEE_ZAT, TABLE_BYTES,
+    TABLE_ROWS_COUNT, ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES,
 };
 use crate::table::{
     build_discovery_scope_tables, decode_data_row, decode_discovery_row, decode_row_entry,
-    discovery_n_buckets_for, encode_data_row, encode_discovery_action, encode_discovery_row,
-    encode_padded_base_kem_action, is_discovery_span_sealed, parse_discovery_action,
-    row_occupied_slots_count, verify_discovery_row_zero_padding, verify_row_zero_padding,
-    DataEntry, DiscoveryActionOutcome, DiscoveryCompactContext, DiscoveryEntry, DiscoveryTag,
-    SlotAddress,
+    decode_spill_file, discovery_n_buckets_for, encode_data_row, encode_discovery_action,
+    encode_discovery_row, encode_padded_base_kem_action, is_discovery_span_sealed,
+    kem_ciphertext_avoids_reserved_prefix, parse_discovery_action, row_occupied_slots_count,
+    verify_discovery_row_zero_padding, verify_row_zero_padding, DataEntry, DiscoveryActionOutcome,
+    DiscoveryCompactContext, DiscoveryEntry, DiscoveryTag, SlotAddress,
 };
 use crate::uri::{
     decode_ek_base64url, encode_ek_base64url, PqPaymentRequest, REQ_PQEK_BASE64URL_CHARS,
 };
 use crate::wire::{
-    encode_discovery_query_frame, encode_discovery_reply_frame, encode_query_request,
-    encode_query_response, is_publish_tick, latest_publish_anchor, parse_discovery_query_frame,
+    build_discovery_map_and_chunks, build_registry_map_and_chunks, encode_discovery_query_frame,
+    encode_discovery_reply_frame, encode_query_request, encode_query_response, encode_rank_index,
+    is_publish_tick, latest_publish_anchor, lookup_rank_in_index, parse_discovery_query_frame,
     parse_discovery_reply_frame, parse_query_request, parse_query_response,
     DiscoveryEpochDescriptor, DiscoveryMapDocument, DiscoveryMapDocumentParams,
     DiscoveryQueryHeader, DiscoverySegmentDescriptor, QueryHeader, RegistryMapDocument,
@@ -389,31 +392,39 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     assert_eq!(discovery_n_buckets_for(4_096), 2);
     assert_eq!(discovery_n_buckets_for(4_097), 4);
 
-    // Forced overflow across 8 duplicate-tag entries spills deterministically to segment 1 (4 + 4).
+    // Per-tag cap K = 4: 8 duplicate-tag entries keep 4 in segment 0 and place 4 in public spill.
     let dup_entries: Vec<DiscoveryEntry> = (0..8u32)
         .map(|i| make_discovery_entry(0x77, 100, i, 0))
         .collect();
     let genesis = [0x33u8; 32];
     let built = build_discovery_scope_tables(&genesis, 0, &dup_entries).unwrap();
     assert_eq!(built.n_buckets, 1);
-    assert_eq!(built.scope_seed, 0);
-    assert_eq!(built.segments.len(), 2);
-    assert_eq!(built.segments[0].entries_count, 4);
-    assert_eq!(built.segments[1].entries_count, 4);
-    assert_eq!(built.total_entries(), 8);
+    assert_eq!(built.segments.len(), 1);
+    assert_eq!(built.pir_entries_count, 4);
+    assert_eq!(built.spill_entries.len(), 4);
+    assert_eq!(built.total_entries(), 4);
+    assert_eq!(built.total_indexed_entries(), 8);
+    let decoded_spill =
+        decode_spill_file(&built.spill_bytes, 4, &built.spill_sha256, 100, 100).unwrap();
+    assert_eq!(decoded_spill, built.spill_entries);
 
-    // Adaptive count-or-day span sealing triggers (2,048 entries or 3,456 blocks).
+    // Adaptive count-or-day span sealing triggers (2,048 entries, or non-empty and 3,456 blocks).
     assert_eq!(DISCOVERY_SPAN_ENTRIES_TARGET, 2_048);
     assert_eq!(DISCOVERY_SPAN_ENTRIES_HARD_MAX, 2_377);
     assert!(!is_discovery_span_sealed(100, 100, DISCOVERY_SPAN_ENTRIES_TARGET - 1).unwrap());
     assert!(is_discovery_span_sealed(100, 100, DISCOVERY_SPAN_ENTRIES_TARGET).unwrap());
-    assert!(!is_discovery_span_sealed(100, 100 + DISCOVERY_SPAN_BLOCKS_MAX - 2, 0).unwrap());
-    assert!(is_discovery_span_sealed(100, 100 + DISCOVERY_SPAN_BLOCKS_MAX - 1, 0).unwrap());
+    assert!(!is_discovery_span_sealed(100, 100 + DISCOVERY_SPAN_BLOCKS_MAX - 2, 1).unwrap());
+    assert!(is_discovery_span_sealed(100, 100 + DISCOVERY_SPAN_BLOCKS_MAX - 1, 1).unwrap());
+    // Empty spans stay open across quiet days instead of creating empty daily spans.
+    assert!(!is_discovery_span_sealed(100, 100 + DISCOVERY_SPAN_BLOCKS_MAX + 500, 0).unwrap());
 
-    // Empty scope yields zero tables.
+    // Empty scope yields zero tables and empty spill file.
     let empty = build_discovery_scope_tables(&genesis, 0, &[]).unwrap();
     assert_eq!(empty.n_buckets, 1);
     assert!(empty.segments.is_empty());
+    assert_eq!(empty.pir_entries_count, 0);
+    assert!(empty.spill_entries.is_empty());
+    assert_eq!(empty.spill_sha256, sha256_bytes(&[]));
 }
 
 #[test]
@@ -679,7 +690,10 @@ fn direct_mlkem_trial_decryption_discovery_filler_and_tamper_rejection() {
 #[test]
 fn req_pqek_uri_codec_roundtrip_and_fail_closed() {
     let ek = make_valid_ek(12);
-    let req = PqPaymentRequest::new("u1validtestaddress0001", ek.clone())
+    let valid_addr = ShortReceiver::new([0x01; 11], [0x02; 32], ek.digest(&[0x33; 32]), 7)
+        .to_textual(SHORT_RECEIVER_HRP_MAINNET)
+        .unwrap();
+    let req = PqPaymentRequest::new(valid_addr.clone(), ek.clone())
         .unwrap()
         .with_amount("1.25")
         .unwrap()
@@ -691,7 +705,8 @@ fn req_pqek_uri_codec_roundtrip_and_fail_closed() {
     let decoded = PqPaymentRequest::decode_uri(&uri).unwrap();
     assert_eq!(decoded, req);
 
-    // Reject unknown req-* parameter, duplicate param, fragment, and bad amount.
+    // Reject unknown req-* parameter, duplicate param, fragment, bad amount, non-Bech32m addr,
+    // unknown HRP, and indexed/address query parameters (PIR-M7).
     let with_unknown_req = format!("{uri}&req-future=1");
     assert!(matches!(
         PqPaymentRequest::decode_uri(&with_unknown_req),
@@ -707,7 +722,21 @@ fn req_pqek_uri_codec_roundtrip_and_fail_closed() {
         PqPaymentRequest::decode_uri(&with_frag),
         Err(UriError::ForbiddenCharacter)
     );
-    assert!(PqPaymentRequest::new("u1valid", ek.clone())
+    let with_indexed = format!("{uri}&amount.1=0.5");
+    assert_eq!(
+        PqPaymentRequest::decode_uri(&with_indexed),
+        Err(UriError::MalformedQueryParam)
+    );
+    let with_addr_param = format!("{uri}&address={valid_addr}");
+    assert_eq!(
+        PqPaymentRequest::decode_uri(&with_addr_param),
+        Err(UriError::MalformedQueryParam)
+    );
+    assert!(PqPaymentRequest::new("u1validtestaddress0001", ek.clone()).is_err());
+    let bad_hrp_addr =
+        bech32::encode::<bech32::Bech32m>(bech32::Hrp::parse("bc").unwrap(), &[0x01; 20]).unwrap();
+    assert!(PqPaymentRequest::new(bad_hrp_addr, ek.clone()).is_err());
+    assert!(PqPaymentRequest::new(valid_addr, ek.clone())
         .unwrap()
         .with_amount("21000000.00000001")
         .is_err());
@@ -761,9 +790,13 @@ fn map_canonicalization_freshness_and_wire_framing() {
         map.validate_freshness(105, &genesis, &anchor_hash),
         Err(ProtocolError::MapFreshnessError { .. })
     ));
-    // Stale by > 4 blocks behind tip - 2 -> MUST fail (tip=111 => raw_anchor=109, lag=5 > 4).
+    // PIR-H11: tick-aligned freshness allows 1 full tick behind expected_tick.
+    // tip=109 -> expected_tick=104 (lag 0, OK); tip=111 -> expected_tick=108 (lag 4, OK).
+    assert!(map.validate_freshness(109, &genesis, &anchor_hash).is_ok());
+    assert!(map.validate_freshness(111, &genesis, &anchor_hash).is_ok());
+    // tip=114 -> expected_tick=112 (lag 8 > 4, 2 ticks stale) -> MUST fail.
     assert!(matches!(
-        map.validate_freshness(111, &genesis, &anchor_hash),
+        map.validate_freshness(114, &genesis, &anchor_hash),
         Err(ProtocolError::MapFreshnessError { .. })
     ));
     // Non-canonical JSON with trailing space rejected.
@@ -774,9 +807,37 @@ fn map_canonicalization_freshness_and_wire_framing() {
     // Discovery map freshness & contiguity.
     let seg0 =
         DiscoverySegmentDescriptor::new(&genesis, 0, 0, 0, 0, 2, [0x44; 32], [0x55; 32]).unwrap();
-    let ep0 =
-        DiscoveryEpochDescriptor::new(&genesis, 0, 100, 104, 104, 2, 1, 0, vec![seg0.clone()])
-            .unwrap();
+    let ep0 = DiscoveryEpochDescriptor::new(
+        &genesis,
+        0,
+        100,
+        104,
+        104,
+        2,
+        2,
+        0,
+        sha256_bytes(&[]),
+        1,
+        0,
+        vec![seg0.clone()],
+    )
+    .unwrap();
+    // PIR-H3: advertising n_buckets=64 for entries_count=2 MUST be rejected.
+    assert!(DiscoveryEpochDescriptor::new(
+        &genesis,
+        0,
+        100,
+        104,
+        104,
+        2,
+        2,
+        0,
+        sha256_bytes(&[]),
+        64,
+        0,
+        vec![seg0.clone()],
+    )
+    .is_err());
     let dmap = DiscoveryMapDocument::new(DiscoveryMapDocumentParams {
         genesis_hash: genesis,
         activation_height: 100,
@@ -912,13 +973,15 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
         Err(ClientError::PublicSetupDigestMismatch)
     );
 
-    // Build Multi-segment Discovery tables with 8 duplicate-tag entries (4 in seg 0, 4 in seg 1).
+    // Option A: 8 duplicate-tag entries keep K=4 in segment 0 and 4 in the public spill file.
     let target_tag = DiscoveryTag::from_bytes([0x42u8; 32]);
     let dup_entries: Vec<DiscoveryEntry> = (0..8u32)
         .map(|i| make_discovery_entry(0x42, 101 + (i / 3), i, 0))
         .collect();
     let built = build_discovery_scope_tables(&genesis, 0, &dup_entries).unwrap();
-    assert_eq!(built.segments.len(), 2);
+    assert_eq!(built.segments.len(), 1);
+    assert_eq!(built.pir_entries_count, 4);
+    assert_eq!(built.spill_entries.len(), 4);
 
     let disc_backend = MockPirBackend::discovery(genesis);
     let mut prepared_segs = Vec::new();
@@ -948,6 +1011,9 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
         104,
         104,
         8,
+        built.pir_entries_count,
+        built.spill_entries.len() as u32,
+        built.spill_sha256,
         built.n_buckets,
         built.scope_seed,
         seg_descs,
@@ -960,7 +1026,7 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
         anchor_hash,
         total_entries_count: 8,
         running_hash: [0x11; 32],
-        epochs: vec![ep_desc],
+        epochs: vec![ep_desc.clone()],
     })
     .unwrap();
 
@@ -968,7 +1034,7 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
     let pending_reqs = dverifier
         .prepare_bucket_lookups(&dmap, 0, target_tag)
         .unwrap();
-    assert_eq!(pending_reqs.len(), 2);
+    assert_eq!(pending_reqs.len(), 1);
     // Miss and dummy lookups generate identical query counts and sizes.
     let miss_reqs = dverifier
         .prepare_bucket_lookups(&dmap, 0, DiscoveryTag::from_bytes([0xfe; 32]))
@@ -991,15 +1057,365 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
         .zip(reply_frames.iter())
         .map(|(p, r)| (p.public_setup.as_slice(), r.as_slice()))
         .collect();
-    let found = dverifier
+    let mut found = dverifier
         .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag)
         .unwrap();
+    assert_eq!(found.len(), 4);
+    let spilled = dverifier
+        .verify_and_scan_spill_file(&ep_desc, &built.spill_bytes, target_tag)
+        .unwrap();
+    assert_eq!(spilled.len(), 4);
+    found.extend(spilled);
     assert_eq!(found.len(), 8);
     let mut expected_sorted = dup_entries.clone();
     expected_sorted.sort_by_key(|e| e.sort_key());
     let mut found_sorted = found.clone();
     found_sorted.sort_by_key(|e| e.sort_key());
     assert_eq!(found_sorted, expected_sorted);
+}
+
+#[test]
+fn priority2_spill_stress_chunks_rank_change_tag_profile_and_redaction() {
+    let genesis = [0x42u8; 32];
+    let anchor_hash = [0x24u8; 32];
+
+    // PIR-C1: 33 identical tags and 2,377 identical tags MUST succeed losslessly.
+    let dup33: Vec<DiscoveryEntry> = (0..33u32)
+        .map(|i| make_discovery_entry(0x55, 200, i, 0))
+        .collect();
+    let built33 = build_discovery_scope_tables(&genesis, 0, &dup33).unwrap();
+    assert_eq!(built33.pir_entries_count, 4);
+    assert_eq!(built33.spill_entries.len(), 29);
+    assert!(built33.spill_bytes.len() <= DISCOVERY_SPILL_BYTES_MAX as usize);
+    assert_eq!(
+        decode_spill_file(&built33.spill_bytes, 29, &built33.spill_sha256, 200, 200)
+            .unwrap()
+            .len(),
+        29
+    );
+
+    let dup_max: Vec<DiscoveryEntry> = (0..DISCOVERY_SPAN_ENTRIES_HARD_MAX)
+        .map(|i| make_discovery_entry(0x66, 201, i / 4, i % 4))
+        .collect();
+    let built_max = build_discovery_scope_tables(&genesis, 1, &dup_max).unwrap();
+    assert_eq!(built_max.pir_entries_count, 4);
+    assert_eq!(
+        built_max.spill_entries.len() as u32,
+        DISCOVERY_SPAN_ENTRIES_HARD_MAX - 4
+    );
+    assert!(built_max.spill_bytes.len() <= DISCOVERY_SPILL_BYTES_MAX as usize);
+
+    // 340 distinct tags sharing heavy collisions also succeed losslessly.
+    let distinct340: Vec<DiscoveryEntry> = (0..340u32)
+        .map(|i| {
+            let mut tag = [0u8; 32];
+            tag[0..4].copy_from_slice(&i.to_le_bytes());
+            tag[31] = 0xaa;
+            let mut e = make_discovery_entry(0x11, 202, i, 0);
+            e.tag = DiscoveryTag::from_bytes(tag);
+            e
+        })
+        .collect();
+    let built340 = build_discovery_scope_tables(&genesis, 2, &distinct340).unwrap();
+    assert_eq!(built340.total_indexed_entries(), 340);
+
+    // Item 2 (PIR-C2 / PIR-C3): Head + Chunks with 300 tables and 300 spans.
+    let mut reg_tables = Vec::new();
+    for i in 0..300u32 {
+        let count = if i == 299 {
+            7
+        } else {
+            DATA_TABLE_ENTRIES_COUNT_MAX
+        };
+        let state = if i == 299 {
+            TableState::Open
+        } else {
+            TableState::Final
+        };
+        reg_tables.push(
+            TableDescriptor::new(&genesis, i, count, state, [i as u8; 32], [0xaa; 32]).unwrap(),
+        );
+    }
+    let total_reg = 299u64 * u64::from(DATA_TABLE_ENTRIES_COUNT_MAX) + 7;
+    let (rmap, rchunks) = build_registry_map_and_chunks(
+        RegistryMapDocumentParams {
+            network: "regtest".to_owned(),
+            genesis_hash: genesis,
+            activation_height: 100,
+            anchor_height: 104,
+            anchor_hash,
+            total_entries_count: total_reg,
+            running_hash: [0x77; 32],
+            tables: reg_tables,
+        },
+        crate::protocol::PROFILE_ID,
+    )
+    .unwrap();
+    assert_eq!(rmap.chunks_count, 2);
+    assert_eq!(rmap.tail_chunk_id, Some(1));
+    assert_eq!(rmap.tables.len(), 300 - MAP_CHUNK_DESCRIPTORS_MAX as usize);
+    let rchunk0 = verify_registry_chunk_response(&rmap, 0, &rchunks[0].1).unwrap();
+    assert_eq!(rchunk0.tables.len(), MAP_CHUNK_DESCRIPTORS_MAX as usize);
+
+    let mut disc_epochs = Vec::new();
+    for i in 0..300u32 {
+        let h = 100 + i;
+        disc_epochs.push(
+            DiscoveryEpochDescriptor::new(
+                &genesis,
+                i,
+                h,
+                h,
+                100 + 299,
+                0,
+                0,
+                0,
+                sha256_bytes(&[]),
+                1,
+                0,
+                vec![],
+            )
+            .unwrap_or_else(|_| {
+                let seg = DiscoverySegmentDescriptor::new(
+                    &genesis,
+                    i,
+                    0,
+                    0,
+                    0,
+                    DISCOVERY_SPAN_ENTRIES_TARGET,
+                    [0x10; 32],
+                    [0x20; 32],
+                )
+                .unwrap();
+                DiscoveryEpochDescriptor::new(
+                    &genesis,
+                    i,
+                    h,
+                    h,
+                    100 + 299,
+                    DISCOVERY_SPAN_ENTRIES_TARGET,
+                    DISCOVERY_SPAN_ENTRIES_TARGET,
+                    0,
+                    sha256_bytes(&[]),
+                    1,
+                    0,
+                    vec![seg],
+                )
+                .unwrap()
+            }),
+        );
+    }
+    let total_disc = 299u64 * u64::from(DISCOVERY_SPAN_ENTRIES_TARGET);
+    let (dmap, dchunks) = build_discovery_map_and_chunks(
+        DiscoveryMapDocumentParams {
+            genesis_hash: genesis,
+            activation_height: 100,
+            anchor_height: 399,
+            anchor_hash,
+            total_entries_count: total_disc,
+            running_hash: [0x88; 32],
+            epochs: disc_epochs,
+        },
+        crate::protocol::PROFILE_ID,
+    )
+    .unwrap();
+    assert_eq!(dmap.chunks_count, 2);
+    assert_eq!(dmap.tail_chunk_id, Some(1));
+    assert_eq!(dmap.epochs.len(), 300 - MAP_CHUNK_DESCRIPTORS_MAX as usize);
+    let dchunk0 = verify_discovery_chunk_response(&dmap, 0, &dchunks[0].1).unwrap();
+    assert_eq!(dchunk0.epochs.len(), MAP_CHUNK_DESCRIPTORS_MAX as usize);
+
+    // PIR-M5: Mock profile MUST fail production validate_invariants().
+    let mock_reg = RegistryMapDocument::new_with_profile(
+        RegistryMapDocumentParams {
+            network: "regtest".to_owned(),
+            genesis_hash: genesis,
+            activation_height: 100,
+            anchor_height: 104,
+            anchor_hash,
+            total_entries_count: 1,
+            running_hash: [0x01; 32],
+            tables: vec![TableDescriptor::new(
+                &genesis,
+                0,
+                1,
+                TableState::Open,
+                [0x11; 32],
+                [0x22; 32],
+            )
+            .unwrap()],
+        },
+        MOCK_PROFILE_ID,
+    )
+    .unwrap();
+    assert!(mock_reg.validate_invariants().is_err());
+    assert!(mock_reg
+        .validate_invariants_for_profile(MOCK_PROFILE_ID)
+        .is_ok());
+
+    // PIR-H7 (Option 5A): Self-change tag derivation.
+    let ck = derive_change_tag_key(&[0x91; 32]);
+    let ct0 = self_change_tag(&genesis, &ck, 0);
+    let ct1 = self_change_tag(&genesis, &ck, 1);
+    let ct0_other_gen = self_change_tag(&[0x43; 32], &ck, 0);
+    assert_eq!(ct0, self_change_tag(&genesis, &ck, 0));
+    assert_ne!(ct0, ct1);
+    assert_ne!(ct0, ct0_other_gen);
+
+    // PIR-H9 (Option 7A): Sorted 36-byte rank index lookup.
+    let d_a = KeyDigest::from_bytes([0x01; 32]);
+    let d_b = KeyDigest::from_bytes([0x02; 32]);
+    let d_c = KeyDigest::from_bytes([0x03; 32]);
+    let rank_idx = encode_rank_index(&[(d_c, 9), (d_a, 2), (d_b, 5)]);
+    assert_eq!(lookup_rank_in_index(&rank_idx, d_a.as_bytes()), Some(2));
+    assert_eq!(lookup_rank_in_index(&rank_idx, d_b.as_bytes()), Some(5));
+    assert_eq!(lookup_rank_in_index(&rank_idx, d_c.as_bytes()), Some(9));
+    assert_eq!(lookup_rank_in_index(&rank_idx, &[0xff; 32]), None);
+
+    // PIR-M2: Reserved "ZKR1" ciphertext prefix helper.
+    let mut ct_ok = [0x11u8; KEM_CIPHERTEXT_BYTES as usize];
+    assert!(kem_ciphertext_avoids_reserved_prefix(&ct_ok));
+    ct_ok[..4].copy_from_slice(&REGISTRATION_MAGIC);
+    assert!(!kem_ciphertext_avoids_reserved_prefix(&ct_ok));
+
+    // PIR-L1: Debug output redacts sensitive fields.
+    let secret = MockClientSecret {
+        row_index: 7,
+        mask_seed: [0xde; 16],
+    };
+    let secret_dbg = format!("{secret:?}");
+    assert!(secret_dbg.contains("[REDACTED]"));
+    assert!(!secret_dbg.contains("222"));
+    let dec = crate::crypto::DirectTrialDecryption {
+        kem_shared_secret: [0xab; 32],
+        note_key: [0xcd; 32],
+        note_plaintext: vec![0xef; 10],
+    };
+    let dec_dbg = format!("{dec:?}");
+    assert!(dec_dbg.contains("[REDACTED]"));
+    assert!(!dec_dbg.contains("171"));
+
+    // PIR-H2 & PIR-M8 frozen vectors (deterministic across implementations).
+    let vec_genesis = [0x10u8; 32];
+    let vec_ek = make_valid_ek(1);
+    let vec_digest = vec_ek.digest(&vec_genesis);
+    let vec_rows_sha = [0x20u8; 32];
+    let vec_pub_sha = [0x30u8; 32];
+    let vec_reg_sid = SessionId::compute(&vec_genesis, 0, &vec_rows_sha, &vec_pub_sha);
+    let vec_tdesc = TableDescriptor::new(
+        &vec_genesis,
+        0,
+        1,
+        TableState::Open,
+        vec_rows_sha,
+        vec_pub_sha,
+    )
+    .unwrap();
+    let vec_rmap = RegistryMapDocument::new(RegistryMapDocumentParams {
+        network: "mainnet".to_owned(),
+        genesis_hash: vec_genesis,
+        activation_height: 100,
+        anchor_height: 104,
+        anchor_hash: [0x40u8; 32],
+        total_entries_count: 1,
+        running_hash: running_hash_update(&running_hash_initial(), &vec_digest),
+        tables: vec![vec_tdesc],
+    })
+    .unwrap();
+    let (_, vec_rmap_sha) = vec_rmap.to_canonical_json_with_sha256().unwrap();
+    let vec_disc_entries: Vec<DiscoveryEntry> = (0..10u32)
+        .map(|i| make_discovery_entry(0x55, 100, i, 0))
+        .collect();
+    let vec_disc = build_discovery_scope_tables(&vec_genesis, 0, &vec_disc_entries).unwrap();
+    let vec_disc_sid = crate::table::discovery_segment_session_id(
+        &vec_genesis,
+        0,
+        vec_disc.segments[0].bucket,
+        vec_disc.segments[0].segment,
+        vec_disc.segments[0].seed,
+        &vec_disc.segments[0].rows_sha256,
+        &vec_pub_sha,
+    );
+    println!("FROZEN_REGISTRY_DIGEST={vec_digest}");
+    println!("FROZEN_REGISTRY_SESSION_ID={vec_reg_sid}");
+    println!(
+        "FROZEN_REGISTRY_MAP_SHA256={}",
+        hex32::encode_hex32(&vec_rmap_sha)
+    );
+    println!(
+        "FROZEN_DISCOVERY_META=n_buckets:{} scope_seed:{} seg0_seed:{} pir:{} spill:{}",
+        vec_disc.n_buckets,
+        vec_disc.scope_seed,
+        vec_disc.segments[0].seed,
+        vec_disc.pir_entries_count,
+        vec_disc.spill_entries.len()
+    );
+    println!(
+        "FROZEN_DISCOVERY_SEG0_ROWS_SHA256={}",
+        hex32::encode_hex32(&vec_disc.segments[0].rows_sha256)
+    );
+    println!(
+        "FROZEN_DISCOVERY_SPILL_SHA256={}",
+        hex32::encode_hex32(&vec_disc.spill_sha256)
+    );
+    println!("FROZEN_DISCOVERY_SEG0_SESSION_ID={vec_disc_sid}");
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn store_reload_preserves_prior_state_on_corrupt_manifest() {
+    use crate::pir::{IronwoodPirEngine, PirDomain};
+    use crate::store::{IronwoodPublicationStore, RegistryPublishInput, RegistryTableInput};
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "ironwood-shared-reload-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let genesis = [0x33u8; 32];
+    let engine = IronwoodPirEngine::mock(PirDomain::Registry, genesis);
+    let mut store = IronwoodPublicationStore::open(&tmp_dir).unwrap();
+
+    let mut rows = vec![0u8; TABLE_BYTES as usize];
+    let ek = make_valid_ek(5);
+    let digest = ek.digest(&genesis);
+    let entry = DataEntry::new(&genesis, ek, 0);
+    let slot: &mut [u8; DATA_ENTRY_BYTES as usize] =
+        (&mut rows[..DATA_ENTRY_BYTES as usize]).try_into().unwrap();
+    entry.encode_into(slot);
+    let rows_sha = sha256_bytes(&rows);
+
+    let published = store
+        .commit_registry_publication(
+            &engine,
+            RegistryPublishInput {
+                network: "regtest",
+                genesis_hash: genesis,
+                activation_height: 100,
+                anchor_height: 104,
+                anchor_hash: [0x99; 32],
+                total_entries_count: 1,
+                running_hash: running_hash_update(&running_hash_initial(), &digest),
+                tables: vec![RegistryTableInput {
+                    table_index: 0,
+                    entries_count: 1,
+                    state: TableState::Open,
+                    rows_bytes: &rows,
+                    rows_sha256: rows_sha,
+                }],
+            },
+        )
+        .unwrap();
+
+    // Corrupt state.json on disk and assert reload() fails WITHOUT wiping the live view (PIR-M4).
+    std::fs::write(tmp_dir.join("state.json"), b"{not valid json").unwrap();
+    assert!(store.reload().is_err());
+    assert_eq!(
+        store.active_registry().unwrap().map_sha256,
+        published.map_sha256
+    );
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[cfg(feature = "native-reinspiring")]
@@ -1102,6 +1518,9 @@ fn native_p8_roundtrip_pki_and_discovery() {
         104,
         104,
         1,
+        built.pir_entries_count,
+        built.spill_entries.len() as u32,
+        built.spill_sha256,
         built.n_buckets,
         built.scope_seed,
         vec![seg_desc],

@@ -1,6 +1,7 @@
 //! Publisher-agnostic commit APIs for [`IronwoodPublicationStore`]: incremental PIR
-//! preparation, unchanged artifact reuse, finality immutability enforcement,
-//! 2-slot ring advancement, and evicted object garbage collection.
+//! preparation, unchanged artifact reuse, chunked map persistence, rank index generation,
+//! public spill file persistence, finality immutability enforcement, 2-slot ring advancement,
+//! and evicted object garbage collection.
 
 use super::error::StoreError;
 use super::manifest::{
@@ -10,11 +11,15 @@ use super::manifest::{
 };
 use super::reload::IronwoodPublicationStore;
 use crate::pir::{IronwoodPirEngine, PirBackend, PirDomain};
+use crate::protocol::{
+    KeyDigest, DATA_ENTRY_BYTES, DATA_ROW_ENTRIES_COUNT_MAX, DIGEST_BYTES, KEY_BYTES,
+    RANK_INDEX_BYTES, ROW_BYTES,
+};
 use crate::table::BuiltDiscoverySegment;
 use crate::wire::{
-    DiscoveryEpochDescriptor, DiscoveryMapDocument, DiscoveryMapDocumentParams,
-    DiscoverySegmentDescriptor, RegistryMapDocument, RegistryMapDocumentParams, TableDescriptor,
-    TableState,
+    build_discovery_map_and_chunks, build_registry_map_and_chunks, encode_rank_index,
+    DiscoveryEpochDescriptor, DiscoveryMapDocumentParams, DiscoverySegmentDescriptor,
+    RegistryMapDocumentParams, TableDescriptor, TableState,
 };
 
 /// One PKI Registry table submitted for durable publication.
@@ -45,8 +50,8 @@ pub struct RegistryPublishInput<'a> {
     pub anchor_height: u32,
     /// Published anchor block hash.
     pub anchor_hash: [u8; 32],
-    /// Total distinct registered keys across all tables.
-    pub total_entries_count: u32,
+    /// Total distinct registered keys across all tables (`u64`, up to `2^32`).
+    pub total_entries_count: u64,
     /// Running commitment over all registered entries.
     pub running_hash: [u8; 32],
     /// Tables ordered strictly by contiguous `table_index`.
@@ -62,9 +67,17 @@ pub struct DiscoverySpanInput {
     pub start_height: u32,
     /// Inclusive ending block height of this span.
     pub end_height: u32,
-    /// Total occupied discovery entries in this span.
+    /// Total canonical discovery entries indexed in this span (`pir + spill`).
     pub entries_count: u32,
-    /// Power-of-two bucket count (`1..=64`).
+    /// Entries stored inside the primary PIR bucket-row segments.
+    pub pir_entries_count: u32,
+    /// Entries stored inside the canonical public spill file.
+    pub spill_entries_count: u32,
+    /// Encoded canonical public spill file (`spill_entries_count * 1,768 B`).
+    pub spill_bytes: Vec<u8>,
+    /// SHA-256 digest of `spill_bytes`.
+    pub spill_sha256: [u8; 32],
+    /// Exact power-of-two bucket count (`discovery_n_buckets_for(entries_count)`).
     pub n_buckets: u32,
     /// Scope placement seed for bucket assignment and segment `0`.
     pub scope_seed: u32,
@@ -75,8 +88,8 @@ pub struct DiscoverySpanInput {
 /// Per-span publication action: reuse the active snapshot's objects or prepare new segments.
 #[derive(Clone, Debug)]
 pub enum DiscoverySpanPublish {
-    /// Reuse the active publication's segment artifacts for `epoch_id`, updating only `end_height`
-    /// and the refreshed `anchor_height` state.
+    /// Reuse the active publication's segment and spill artifacts for `epoch_id`, updating only
+    /// `end_height` and the refreshed `anchor_height` state.
     Reuse {
         /// Contiguous span index.
         epoch_id: u32,
@@ -84,7 +97,7 @@ pub enum DiscoverySpanPublish {
         start_height: u32,
         /// Inclusive ending block height of this span.
         end_height: u32,
-        /// Total occupied discovery entries in this span.
+        /// Total canonical discovery entries indexed in this span.
         entries_count: u32,
     },
     /// Prepare and install a freshly built span.
@@ -102,18 +115,44 @@ pub struct DiscoveryPublishInput {
     pub anchor_height: u32,
     /// Published anchor block hash.
     pub anchor_hash: [u8; 32],
-    /// Total discovery entries across all spans.
-    pub total_entries_count: u32,
+    /// Total canonical discovery entries across all spans (`pir + spill`).
+    pub total_entries_count: u64,
     /// Running commitment over all discovery entries.
     pub running_hash: [u8; 32],
     /// Spans ordered strictly by contiguous `epoch_id`.
     pub spans: Vec<DiscoverySpanPublish>,
 }
 
+fn extract_table_rank_entries(
+    rows_bytes: &[u8],
+    entries_count: u32,
+    out: &mut Vec<(KeyDigest, u32)>,
+) {
+    let row_len = ROW_BYTES as usize;
+    let entry_len = DATA_ENTRY_BYTES as usize;
+    let dig_len = DIGEST_BYTES as usize;
+    let rank_start = (DIGEST_BYTES + KEY_BYTES) as usize;
+    let rank_end = rank_start + RANK_INDEX_BYTES as usize;
+    let slots_per_row = DATA_ROW_ENTRIES_COUNT_MAX as usize;
+
+    for local_rank in 0..entries_count as usize {
+        let row_idx = local_rank / slots_per_row;
+        let slot_idx = local_rank % slots_per_row;
+        let off = row_idx * row_len + slot_idx * entry_len;
+        let digest: [u8; 32] = rows_bytes[off..off + dig_len]
+            .try_into()
+            .expect("32-byte digest");
+        let rank_le: [u8; 4] = rows_bytes[off + rank_start..off + rank_end]
+            .try_into()
+            .expect("4-byte rank");
+        out.push((KeyDigest::from_bytes(digest), u32::from_le_bytes(rank_le)));
+    }
+}
+
 impl IronwoodPublicationStore {
     /// Commits a PKI Registry snapshot: prepares dirty PIR tables, reuses unchanged artifacts,
-    /// installs immutable objects, enforces finality immutability, and advances the 2-slot
-    /// `[active, previous]` ring while garbage-collecting evicted predecessors.
+    /// persists immutable map chunks and sorted 36-byte rank index, enforces finality
+    /// immutability across all chunks, and advances the 2-slot `[active, previous]` ring.
     pub fn commit_registry_publication(
         &mut self,
         engine: &IronwoodPirEngine,
@@ -129,14 +168,15 @@ impl IronwoodPublicationStore {
         let mut stored_tables = Vec::with_capacity(input.tables.len());
         let mut descriptors = Vec::with_capacity(input.tables.len());
         let mut newly_prepared = Vec::new();
+        let mut rank_entries = Vec::with_capacity(input.total_entries_count as usize);
 
         for meta in input.tables {
+            extract_table_rank_entries(meta.rows_bytes, meta.entries_count, &mut rank_entries);
             let reusable = prev_active
                 .as_ref()
-                .and_then(|prev| prev.tables.get(meta.table_index as usize))
+                .and_then(|prev| prev.table_by_index(meta.table_index))
                 .filter(|prev_t| {
-                    prev_t.descriptor.table_index == meta.table_index
-                        && prev_t.descriptor.entries_count == meta.entries_count
+                    prev_t.descriptor.entries_count == meta.entries_count
                         && prev_t.descriptor.rows_sha256 == meta.rows_sha256
                 });
 
@@ -178,20 +218,30 @@ impl IronwoodPublicationStore {
             }
         }
 
-        let map = RegistryMapDocument::new(RegistryMapDocumentParams {
-            network: input.network.to_owned(),
-            genesis_hash: input.genesis_hash,
-            activation_height: input.activation_height,
-            anchor_height: input.anchor_height,
-            anchor_hash: input.anchor_hash,
-            total_entries_count: input.total_entries_count,
-            running_hash: input.running_hash,
-            tables: descriptors,
-        })?;
-
         if let Some(prev) = prev_active.as_ref() {
-            verify_registry_finality_immutability(&prev.map, &map)?;
+            verify_registry_finality_immutability(prev, &stored_tables)?;
         }
+
+        let (map, chunks) = build_registry_map_and_chunks(
+            RegistryMapDocumentParams {
+                network: input.network.to_owned(),
+                genesis_hash: input.genesis_hash,
+                activation_height: input.activation_height,
+                anchor_height: input.anchor_height,
+                anchor_hash: input.anchor_hash,
+                total_entries_count: input.total_entries_count,
+                running_hash: input.running_hash,
+                tables: descriptors,
+            },
+            engine.profile_id(),
+        )?;
+
+        let mut chunk_objects = Vec::with_capacity(chunks.len());
+        for (_, chunk_bytes, _) in chunks {
+            chunk_objects.push(self.storage.install_bytes(&chunk_bytes)?);
+        }
+        let rank_index_bytes = encode_rank_index(&rank_entries);
+        let rank_index_object = self.storage.install_bytes(&rank_index_bytes)?;
 
         let (map_json, map_sha256) = map.to_canonical_json_with_sha256()?;
         let map_object = self.storage.install_bytes(&map_json)?;
@@ -199,6 +249,8 @@ impl IronwoodPublicationStore {
             map,
             map_sha256,
             map_object,
+            chunk_objects,
+            rank_index_object,
             tables: stored_tables,
         };
 
@@ -214,8 +266,8 @@ impl IronwoodPublicationStore {
     }
 
     /// Commits a Payment Discovery snapshot: prepares dirty bucket-row segment tables,
-    /// reuses unchanged spans, installs immutable objects, enforces finality immutability,
-    /// and advances the 2-slot `[active, previous]` ring.
+    /// persists canonical public spill files and immutable map chunks, reuses unchanged spans,
+    /// enforces finality immutability across all chunks, and advances the 2-slot ring.
     pub fn commit_discovery_publication(
         &mut self,
         engine: &IronwoodPirEngine,
@@ -242,10 +294,9 @@ impl IronwoodPublicationStore {
                 } => {
                     let prev_e = prev_active
                         .as_ref()
-                        .and_then(|prev| prev.epochs.get(epoch_id as usize))
+                        .and_then(|prev| prev.epoch_by_id(epoch_id))
                         .filter(|e| {
-                            e.descriptor.epoch_id == epoch_id
-                                && e.descriptor.start_height == start_height
+                            e.descriptor.start_height == start_height
                                 && e.descriptor.entries_count == entries_count
                         })
                         .ok_or_else(|| StoreError::Integrity {
@@ -260,6 +311,9 @@ impl IronwoodPublicationStore {
                         end_height,
                         input.anchor_height,
                         entries_count,
+                        prev_e.descriptor.pir_entries_count,
+                        prev_e.descriptor.spill_entries_count,
+                        prev_e.descriptor.spill_sha256,
                         prev_e.descriptor.n_buckets,
                         prev_e.descriptor.scope_seed,
                         prev_e.descriptor.tables.clone(),
@@ -267,6 +321,7 @@ impl IronwoodPublicationStore {
                     stored_epochs.push(StoredDiscoveryEpoch {
                         descriptor: descriptor.clone(),
                         segments: prev_e.segments.clone(),
+                        spill_object: prev_e.spill_object.clone(),
                     });
                     descriptors.push(descriptor);
                 }
@@ -299,6 +354,12 @@ impl IronwoodPublicationStore {
                         seg_descriptors.push(seg_desc);
                     }
 
+                    let spill_object = if built.spill_entries_count > 0 {
+                        Some(self.storage.install_bytes(&built.spill_bytes)?)
+                    } else {
+                        None
+                    };
+
                     let descriptor = DiscoveryEpochDescriptor::new(
                         &input.genesis_hash,
                         built.epoch_id,
@@ -306,6 +367,9 @@ impl IronwoodPublicationStore {
                         built.end_height,
                         input.anchor_height,
                         built.entries_count,
+                        built.pir_entries_count,
+                        built.spill_entries_count,
+                        built.spill_sha256,
                         built.n_buckets,
                         built.scope_seed,
                         seg_descriptors,
@@ -313,24 +377,33 @@ impl IronwoodPublicationStore {
                     stored_epochs.push(StoredDiscoveryEpoch {
                         descriptor: descriptor.clone(),
                         segments: stored_segments,
+                        spill_object,
                     });
                     descriptors.push(descriptor);
                 }
             }
         }
 
-        let map = DiscoveryMapDocument::new(DiscoveryMapDocumentParams {
-            genesis_hash: input.genesis_hash,
-            activation_height: input.activation_height,
-            anchor_height: input.anchor_height,
-            anchor_hash: input.anchor_hash,
-            total_entries_count: input.total_entries_count,
-            running_hash: input.running_hash,
-            epochs: descriptors,
-        })?;
-
         if let Some(prev) = prev_active.as_ref() {
-            verify_discovery_finality_immutability(&prev.map, &map)?;
+            verify_discovery_finality_immutability(prev, &stored_epochs)?;
+        }
+
+        let (map, chunks) = build_discovery_map_and_chunks(
+            DiscoveryMapDocumentParams {
+                genesis_hash: input.genesis_hash,
+                activation_height: input.activation_height,
+                anchor_height: input.anchor_height,
+                anchor_hash: input.anchor_hash,
+                total_entries_count: input.total_entries_count,
+                running_hash: input.running_hash,
+                epochs: descriptors,
+            },
+            engine.profile_id(),
+        )?;
+
+        let mut chunk_objects = Vec::with_capacity(chunks.len());
+        for (_, chunk_bytes, _) in chunks {
+            chunk_objects.push(self.storage.install_bytes(&chunk_bytes)?);
         }
 
         let (map_json, map_sha256) = map.to_canonical_json_with_sha256()?;
@@ -339,6 +412,7 @@ impl IronwoodPublicationStore {
             map,
             map_sha256,
             map_object,
+            chunk_objects,
             epochs: stored_epochs,
         };
 

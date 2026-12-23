@@ -9,11 +9,14 @@ mod query_frame;
 mod registry_map;
 
 pub use common::{
-    is_publish_tick, latest_publish_anchor, ApiErrorBody, TableState, CACHE_CONTROL_IMMUTABLE,
-    CACHE_CONTROL_NO_STORE, HEADER_MAP_SHA256,
+    is_publish_tick, latest_publish_anchor, vec_hex32, ApiErrorBody, TableState,
+    CACHE_CONTROL_IMMUTABLE, CACHE_CONTROL_NO_STORE, HEADER_MAP_SHA256,
 };
 pub use discovery_epoch::{DiscoveryEpochDescriptor, DiscoverySegmentDescriptor};
-pub use discovery_map::{DiscoveryMapDocument, DiscoveryMapDocumentParams};
+pub use discovery_map::{
+    build_discovery_map_and_chunks, DiscoveryMapChunkDocument, DiscoveryMapDocument,
+    DiscoveryMapDocumentParams,
+};
 pub use query_frame::{
     encode_discovery_query_frame, encode_discovery_reply_frame, encode_query_request,
     encode_query_response, parse_discovery_query_frame, parse_discovery_reply_frame,
@@ -21,5 +24,7 @@ pub use query_frame::{
     DISCOVERY_QUERY_MAGIC, QUERY_HEADER_BYTES, QUERY_MAGIC_BYTES, QUERY_NONCE_BYTES,
 };
 pub use registry_map::{
-    MapDocument, MapDocumentParams, RegistryMapDocument, RegistryMapDocumentParams, TableDescriptor,
+    build_registry_map_and_chunks, encode_rank_index, lookup_rank_in_index, MapDocument,
+    MapDocumentParams, RankLookupResponse, RegistryMapChunkDocument, RegistryMapDocument,
+    RegistryMapDocumentParams, TableDescriptor, REGISTRY_MAX_TOTAL_ENTRIES,
 };

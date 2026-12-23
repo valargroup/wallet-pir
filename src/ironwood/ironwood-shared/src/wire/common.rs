@@ -85,6 +85,54 @@ impl TableState {
     }
 }
 
+/// Serde helper encoding `Vec<[u8; 32]>` as canonical lowercase 64-char hex strings.
+pub mod vec_hex32 {
+    use serde::{de, ser::SerializeSeq, Deserializer, Serializer};
+
+    use crate::protocol::hex32;
+
+    /// Serializes a slice of 32-byte digests as lowercase hex strings.
+    pub fn serialize<S>(items: &[[u8; 32]], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut seq = serializer.serialize_seq(Some(items.len()))?;
+        for item in items {
+            seq.serialize_element(&hex32::encode_hex32(item))?;
+        }
+        seq.end()
+    }
+
+    /// Deserializes a JSON array of canonical lowercase 64-char hex strings into `Vec<[u8; 32]>`.
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<[u8; 32]>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct VecHex32Visitor;
+
+        impl<'de> de::Visitor<'de> for VecHex32Visitor {
+            type Value = Vec<[u8; 32]>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an array of 64-character lowercase hexadecimal strings")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: de::SeqAccess<'de>,
+            {
+                let mut out = Vec::new();
+                while let Some(s) = seq.next_element::<String>()? {
+                    out.push(hex32::decode_hex32(&s, "vec_hex32").map_err(de::Error::custom)?);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_seq(VecHex32Visitor)
+    }
+}
+
 /// Returns `true` iff `anchor_height` falls on an unconditional 4-block publication tick
 /// at or after `activation_height`.
 #[inline]
