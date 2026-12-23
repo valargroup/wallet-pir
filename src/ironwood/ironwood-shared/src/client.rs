@@ -7,21 +7,21 @@ use crate::error::{ClientError, PirError};
 use crate::pir::PirBackend;
 use crate::protocol::{
     hex32, sha256_bytes, EncapsulationKey, SessionId, ShortReceiver, P8_PUBLIC_SETUP_BYTES,
-    PK_D_BYTES, TABLE_ROWS_COUNT,
+    PK_D_BYTES, PROFILE_ID, TABLE_ROWS_COUNT,
 };
 use crate::table::{
-    decode_discovery_row, decode_row_entry, discovery_bucket_index, discovery_row_index,
-    DiscoveryEntry, DiscoveryTag, SlotAddress,
+    decode_discovery_row, decode_row_entry, decode_spill_file, discovery_bucket_index,
+    discovery_row_index, DiscoveryEntry, DiscoveryTag, SlotAddress,
 };
 use crate::wire::{
     encode_discovery_query_frame, encode_query_request, parse_discovery_reply_frame,
-    parse_query_response, DiscoveryEpochDescriptor, DiscoveryMapDocument, DiscoveryQueryHeader,
-    DiscoverySegmentDescriptor, QueryHeader, RegistryMapDocument, TableDescriptor,
-    QUERY_NONCE_BYTES,
+    parse_query_response, DiscoveryEpochDescriptor, DiscoveryMapChunkDocument,
+    DiscoveryMapDocument, DiscoveryQueryHeader, DiscoverySegmentDescriptor, QueryHeader,
+    RegistryMapChunkDocument, RegistryMapDocument, TableDescriptor, QUERY_NONCE_BYTES,
 };
 
 /// Verifies a raw `/registry/v1/map` JSON body and its `X-Map-Sha256` header against an
-/// independently trusted chain view `(genesis_hash, tip_height, expected_anchor_hash)`.
+/// independently trusted chain view enforcing production [`PROFILE_ID`].
 pub fn verify_registry_map_response(
     body: &[u8],
     map_sha256_header_hex: &str,
@@ -29,14 +29,61 @@ pub fn verify_registry_map_response(
     tip_height: u32,
     expected_anchor_hash: &[u8; 32],
 ) -> Result<RegistryMapDocument, ClientError> {
+    verify_registry_map_response_for_profile(
+        body,
+        map_sha256_header_hex,
+        genesis_hash,
+        tip_height,
+        expected_anchor_hash,
+        PROFILE_ID,
+    )
+}
+
+/// Verifies a raw `/registry/v1/map` JSON body enforcing `expected_profile`.
+pub fn verify_registry_map_response_for_profile(
+    body: &[u8],
+    map_sha256_header_hex: &str,
+    genesis_hash: &[u8; 32],
+    tip_height: u32,
+    expected_anchor_hash: &[u8; 32],
+    expected_profile: &str,
+) -> Result<RegistryMapDocument, ClientError> {
     let expected_sha = hex32::decode_hex32(map_sha256_header_hex, "X-Map-Sha256")?;
-    let map = RegistryMapDocument::from_canonical_json(body, Some(&expected_sha))?;
-    map.validate_freshness(tip_height, genesis_hash, expected_anchor_hash)?;
+    let map = RegistryMapDocument::from_canonical_json_for_profile(
+        body,
+        Some(&expected_sha),
+        expected_profile,
+    )?;
+    map.validate_freshness_for_profile(
+        tip_height,
+        genesis_hash,
+        expected_anchor_hash,
+        expected_profile,
+    )?;
     Ok(map)
 }
 
+/// Verifies a fetched `/registry/v1/map/chunks/:chunk_id` body against the verified map head.
+pub fn verify_registry_chunk_response(
+    map: &RegistryMapDocument,
+    chunk_id: u32,
+    body: &[u8],
+) -> Result<RegistryMapChunkDocument, ClientError> {
+    let expected_sha = map
+        .chunk_sha256s
+        .get(chunk_id as usize)
+        .ok_or(ClientError::ChunkDigestMismatch { chunk_id })?;
+    Ok(RegistryMapChunkDocument::from_canonical_json(
+        body,
+        expected_sha,
+        &map.genesis_hash,
+        chunk_id,
+        map.total_entries_count,
+    )?)
+}
+
 /// Verifies a raw `/discovery/v1/map` JSON body and its `X-Map-Sha256` header against an
-/// independently trusted chain view `(genesis_hash, tip_height, expected_anchor_hash)`.
+/// independently trusted chain view enforcing production [`PROFILE_ID`].
 pub fn verify_discovery_map_response(
     body: &[u8],
     map_sha256_header_hex: &str,
@@ -44,10 +91,57 @@ pub fn verify_discovery_map_response(
     tip_height: u32,
     expected_anchor_hash: &[u8; 32],
 ) -> Result<DiscoveryMapDocument, ClientError> {
+    verify_discovery_map_response_for_profile(
+        body,
+        map_sha256_header_hex,
+        genesis_hash,
+        tip_height,
+        expected_anchor_hash,
+        PROFILE_ID,
+    )
+}
+
+/// Verifies a raw `/discovery/v1/map` JSON body enforcing `expected_profile`.
+pub fn verify_discovery_map_response_for_profile(
+    body: &[u8],
+    map_sha256_header_hex: &str,
+    genesis_hash: &[u8; 32],
+    tip_height: u32,
+    expected_anchor_hash: &[u8; 32],
+    expected_profile: &str,
+) -> Result<DiscoveryMapDocument, ClientError> {
     let expected_sha = hex32::decode_hex32(map_sha256_header_hex, "X-Map-Sha256")?;
-    let map = DiscoveryMapDocument::from_canonical_json(body, Some(&expected_sha))?;
-    map.validate_freshness(tip_height, genesis_hash, expected_anchor_hash)?;
+    let map = DiscoveryMapDocument::from_canonical_json_for_profile(
+        body,
+        Some(&expected_sha),
+        expected_profile,
+    )?;
+    map.validate_freshness_for_profile(
+        tip_height,
+        genesis_hash,
+        expected_anchor_hash,
+        expected_profile,
+    )?;
     Ok(map)
+}
+
+/// Verifies a fetched `/discovery/v1/map/chunks/:chunk_id` body against the verified map head.
+pub fn verify_discovery_chunk_response(
+    map: &DiscoveryMapDocument,
+    chunk_id: u32,
+    body: &[u8],
+) -> Result<DiscoveryMapChunkDocument, ClientError> {
+    let expected_sha = map
+        .chunk_sha256s
+        .get(chunk_id as usize)
+        .ok_or(ClientError::ChunkDigestMismatch { chunk_id })?;
+    Ok(DiscoveryMapChunkDocument::from_canonical_json(
+        body,
+        expected_sha,
+        &map.genesis_hash,
+        chunk_id,
+        map.anchor_height,
+    )?)
 }
 
 /// Verifies an untrusted `45,056`-byte native P8 public setup payload against the
@@ -109,13 +203,14 @@ impl<B: PirBackend> PkiLookupVerifier<B> {
         &self.backend
     }
 
-    /// Prepares a framed `28,212 B` `ZKP1` PIR query for `receiver` against a verified `map`.
+    /// Prepares a framed `28,212 B` `ZKP1` PIR query for `receiver` against a verified `map`
+    /// (for tables located in the inline tail chunk).
     pub fn prepare_lookup(
         &self,
         map: &RegistryMapDocument,
         receiver: &ShortReceiver,
     ) -> Result<PendingPkiLookup<B::ClientSecret>, ClientError> {
-        if receiver.rank_index >= map.total_entries_count {
+        if u64::from(receiver.rank_index) >= map.total_entries_count {
             return Err(ClientError::RankNotConfirmed {
                 rank_index: receiver.rank_index,
                 total_entries_count: map.total_entries_count,
@@ -126,8 +221,31 @@ impl<B: PirBackend> PkiLookupVerifier<B> {
             .table(address.table_index)
             .ok_or(ClientError::TableNotFound {
                 table_index: address.table_index,
-            })?
-            .clone();
+            })?;
+        self.prepare_lookup_with_descriptor(map.total_entries_count, table, receiver)
+    }
+
+    /// Prepares a framed `28,212 B` `ZKP1` PIR query using a verified [`TableDescriptor`]
+    /// obtained either from the map head or from a verified map chunk.
+    pub fn prepare_lookup_with_descriptor(
+        &self,
+        total_entries_count: u64,
+        table: &TableDescriptor,
+        receiver: &ShortReceiver,
+    ) -> Result<PendingPkiLookup<B::ClientSecret>, ClientError> {
+        if u64::from(receiver.rank_index) >= total_entries_count {
+            return Err(ClientError::RankNotConfirmed {
+                rank_index: receiver.rank_index,
+                total_entries_count,
+            });
+        }
+        let address = receiver.slot_address();
+        if table.table_index != address.table_index {
+            return Err(ClientError::TableNotFound {
+                table_index: address.table_index,
+            });
+        }
+        let table = table.clone();
 
         let (secret, raw_query) = self.backend.prepare_client_query(address.row_index)?;
         let mut nonce = [0u8; QUERY_NONCE_BYTES as usize];
@@ -222,10 +340,7 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
         &self.backend
     }
 
-    /// Prepares one `ZDQ1` query for every segment of `tag`'s bucket in `epoch_id`.
-    ///
-    /// Returns an empty `Vec` when the span holds zero entries (`epoch.tables.is_empty()`).
-    /// Hits and misses issue identical query counts, sessions, and wire sizes.
+    /// Prepares one `ZDQ1` query for every segment of `tag`'s bucket in `epoch_id` (tail chunk).
     pub fn prepare_bucket_lookups(
         &self,
         map: &DiscoveryMapDocument,
@@ -235,23 +350,32 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
         let epoch = map
             .epoch(epoch_id)
             .ok_or(ClientError::EpochNotFound { epoch_id })?;
+        self.prepare_bucket_lookups_for_epoch(epoch, tag)
+    }
+
+    /// Prepares one `ZDQ1` query for every segment of `tag`'s bucket for a verified
+    /// [`DiscoveryEpochDescriptor`] (from either the map head or a verified chunk).
+    pub fn prepare_bucket_lookups_for_epoch(
+        &self,
+        epoch: &DiscoveryEpochDescriptor,
+        tag: DiscoveryTag,
+    ) -> Result<Vec<PendingDiscoverySegmentLookup<B::ClientSecret>>, ClientError> {
         if epoch.tables.is_empty() {
             return Ok(Vec::new());
         }
         let bucket = discovery_bucket_index(
             &self.genesis_hash,
-            epoch_id,
+            epoch.epoch_id,
             epoch.scope_seed,
             epoch.n_buckets,
             tag,
         );
         self.prepare_queries_for_bucket(epoch, bucket, |seg| {
-            discovery_row_index(&self.genesis_hash, epoch_id, seg.seed, tag)
+            discovery_row_index(&self.genesis_hash, epoch.epoch_id, seg.seed, tag)
         })
     }
 
-    /// Prepares a padding/dummy bucket lookup for `epoch_id` selecting a uniform random bucket
-    /// and a uniform random row per segment, matching real lookups in count, sessions, and sizes.
+    /// Prepares a padding/dummy bucket lookup for `epoch_id` (tail chunk).
     pub fn prepare_dummy_bucket_lookups(
         &self,
         map: &DiscoveryMapDocument,
@@ -260,6 +384,14 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
         let epoch = map
             .epoch(epoch_id)
             .ok_or(ClientError::EpochNotFound { epoch_id })?;
+        self.prepare_dummy_bucket_lookups_for_epoch(epoch)
+    }
+
+    /// Prepares a padding/dummy bucket lookup for a verified [`DiscoveryEpochDescriptor`].
+    pub fn prepare_dummy_bucket_lookups_for_epoch(
+        &self,
+        epoch: &DiscoveryEpochDescriptor,
+    ) -> Result<Vec<PendingDiscoverySegmentLookup<B::ClientSecret>>, ClientError> {
         if epoch.tables.is_empty() {
             return Ok(Vec::new());
         }
@@ -273,6 +405,24 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
             let _ = getrandom::getrandom(&mut r);
             u32::from_le_bytes(r) % TABLE_ROWS_COUNT
         })
+    }
+
+    /// Verifies a span's canonical public spill file (`GET /discovery/v1/spill/:sha256`) and
+    /// returns every spilled entry matching `tag` in canonical sorted order.
+    pub fn verify_and_scan_spill_file(
+        &self,
+        epoch: &DiscoveryEpochDescriptor,
+        spill_bytes: &[u8],
+        tag: DiscoveryTag,
+    ) -> Result<Vec<DiscoveryEntry>, ClientError> {
+        let entries = decode_spill_file(
+            spill_bytes,
+            epoch.spill_entries_count,
+            &epoch.spill_sha256,
+            epoch.start_height,
+            epoch.end_height,
+        )?;
+        Ok(entries.into_iter().filter(|e| e.tag == tag).collect())
     }
 
     fn prepare_queries_for_bucket<F>(

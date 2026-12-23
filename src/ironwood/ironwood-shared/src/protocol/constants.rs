@@ -135,8 +135,16 @@ pub const DISCOVERY_SPAN_ENTRIES_HARD_MAX: u32 =
 pub const DISCOVERY_MAX_BUCKETS: u32 = 64;
 /// Maximum placement seeds searched per scope / overflow segment (`0..64`).
 pub const DISCOVERY_MAX_SEEDS: u32 = 64;
-/// Maximum overflow segments per bucket before publication fails closed.
+/// Maximum overflow segments per bucket before remaining entries spill into the public spill file.
 pub const DISCOVERY_MAX_SEGMENTS: u32 = 8;
+/// Per-tag primary PIR table admission cap per span (`K = 4`, Option A).
+pub const DISCOVERY_TAG_CAP_PER_SPAN: u32 = 4;
+/// Hard upper bound on one span's canonical public spill file (`2,377 * 1,768 = 4,202,536 B`).
+pub const DISCOVERY_SPILL_BYTES_MAX: u32 = DISCOVERY_SPAN_ENTRIES_HARD_MAX * DISCOVERY_ENTRY_BYTES;
+/// Number of span/table descriptors stored per immutable map chunk (Receiver-style Head + Chunks).
+pub const MAP_CHUNK_DESCRIPTORS_MAX: u32 = 256;
+/// Default bounded LRU cache size for prepared PIR tables per product domain.
+pub const DEFAULT_PREPARED_TABLE_CACHE_MAX: usize = 16;
 
 // ---------------------------------------------------------------------------
 // Canonical Hybrid ML-KEM-1024 KDF context & personalizations (`common-hybrid-mlkem`)
@@ -148,6 +156,8 @@ pub const HYBRID_CONTEXT: &[u8] = b"ironwood-hybrid-mlkem1024-v1";
 pub const PERSONAL_KEM_SEED: [u8; 16] = *b"ZakuraIwHybKemSd";
 /// BLAKE2b personalization for deriving per-diversifier 64-byte FIPS 203 `(d || z)` KEM seeds.
 pub const PERSONAL_DIVERSIFIED_KEM_SEED: [u8; 16] = *b"ZakuraIwDivKemSd";
+/// BLAKE2b personalization for deriving `change_tag_key` (private self-change discovery tag).
+pub const PERSONAL_CHANGE_TAG_KEY: [u8; 16] = *b"ZakuraIwChgTagKy";
 /// BLAKE2b personalization for deriving `ovk_hybrid`.
 pub const PERSONAL_OVK_HYBRID: [u8; 16] = *b"ZakuraIwHybOvk__";
 /// BLAKE2b personalization for `context_hash`.
@@ -223,8 +233,14 @@ pub const QUERY_CONCURRENCY_MAX: u32 = 16;
 pub const PROTOCOL_ID: &str = "ironwood-registry-pir-v1";
 /// Canonical Payment Discovery protocol identifier reported in `/discovery/v1/map`.
 pub const DISCOVERY_PROTOCOL_ID: &str = "ironwood-discovery-pir/v1";
-/// Canonical native P8 PIR profile identifier reported in map documents.
+/// Canonical native P8 PIR profile identifier reported in production map documents.
 pub const PROFILE_ID: &str = "reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1";
+/// Test-only mock PIR profile identifier (MUST be rejected by production clients and hosts).
+pub const MOCK_PROFILE_ID: &str = "mock-insecure-test-p8-v1";
+/// Fixed width of one sorted PKI rank-index record (`digest(32) || rank_index(u32 LE)`).
+pub const REGISTRY_RANK_INDEX_RECORD_BYTES: u32 = DIGEST_BYTES + RANK_INDEX_BYTES;
+/// Current active ZIP 317 marginal fee per logical action prior to ZIP 2009 activation.
+pub const ZIP317_LEGACY_MARGINAL_FEE_ZAT: u64 = 5_000;
 /// Domain separator for network-scoped ML-KEM-1024 key digests.
 pub const KEY_DIGEST_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/ek\0";
 /// Domain separator for the sequential registry `running_hash`.
@@ -233,6 +249,8 @@ pub const RUNNING_HASH_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/hash\0";
 pub const SESSION_ID_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/session\0";
 /// Domain separator for off-chain-bound first-contact payment discovery tags.
 pub const FIRST_CONTACT_TAG_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/first-contact\0";
+/// Domain separator for private wallet self-change discovery tags (`change_tag(k)`).
+pub const CHANGE_TAG_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/change\0";
 /// Domain separator for post-first-contact bilateral channel discovery tags.
 pub const CHANNEL_TAG_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/channel\0";
 /// Domain separator for scope-salted bucket-row placement (`4k8` tables).
@@ -300,6 +318,10 @@ const _: () = {
     assert!(DISCOVERY_ROW_PADDING_BYTES == 1_120);
     assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 2_048);
     assert!(DISCOVERY_SPAN_ENTRIES_HARD_MAX == 2_377);
+    assert!(DISCOVERY_TAG_CAP_PER_SPAN == 4);
+    assert!(DISCOVERY_SPILL_BYTES_MAX == 4_202_536);
+    assert!(MAP_CHUNK_DESCRIPTORS_MAX == 256);
+    assert!(REGISTRY_RANK_INDEX_RECORD_BYTES == 36);
     assert!(DISCOVERY_MAX_BUCKETS.is_power_of_two());
     assert!(TABLE_BYTES == TABLE_ROWS_COUNT * ROW_BYTES);
     assert!(TABLE_ROWS_COUNT.is_power_of_two());

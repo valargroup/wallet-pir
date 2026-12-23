@@ -353,7 +353,7 @@ pub enum ClientError {
         /// Queried receiver rank index.
         rank_index: u32,
         /// Total confirmed entries advertised by the verified map.
-        total_entries_count: u32,
+        total_entries_count: u64,
     },
 
     /// Target table index is absent from the verified registry map.
@@ -392,5 +392,12 @@ pub enum ClientError {
         start_height: u32,
         /// Inclusive end height of the queried discovery span.
         end_height: u32,
+    },
+
+    /// Fetched map chunk SHA-256 did not match `chunk_sha256s[chunk_id]` in the map head.
+    #[error("map chunk {chunk_id} SHA-256 does not match map head commitment")]
+    ChunkDigestMismatch {
+        /// Chunk index that failed verification.
+        chunk_id: u32,
     },
 }

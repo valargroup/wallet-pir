@@ -13,7 +13,7 @@ use super::mock::{MockClientSecret, MockPirBackend, MockTableData};
 #[cfg(feature = "native-reinspiring")]
 use super::native_p8::{NativeP8Backend, NativeP8TableData};
 use crate::error::PirError;
-use crate::protocol::{ROW_BYTES, TABLE_ROWS_COUNT};
+use crate::protocol::{MOCK_PROFILE_ID, PROFILE_ID, ROW_BYTES, TABLE_ROWS_COUNT};
 
 /// Runtime-selectable prepared table data matching [`IronwoodPirEngine`].
 #[derive(Debug)]
@@ -81,6 +81,16 @@ impl IronwoodPirEngine {
             Self::Mock(_) => false,
             #[cfg(feature = "native-reinspiring")]
             Self::NativeP8(_) => true,
+        }
+    }
+
+    /// Returns the map `profile` identifier corresponding to this engine backend
+    /// ([`PROFILE_ID`] for native P8, [`MOCK_PROFILE_ID`] for test-only mock).
+    pub fn profile_id(&self) -> &'static str {
+        if self.is_native_p8() {
+            PROFILE_ID
+        } else {
+            MOCK_PROFILE_ID
         }
     }
 }

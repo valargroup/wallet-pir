@@ -22,4 +22,4 @@ pub use publish::{
     DiscoveryPublishInput, DiscoverySpanInput, DiscoverySpanPublish, RegistryPublishInput,
     RegistryTableInput,
 };
-pub use reload::IronwoodPublicationStore;
+pub use reload::{DiscoveryPrepJob, IronwoodPublicationStore, RegistryPrepJob};

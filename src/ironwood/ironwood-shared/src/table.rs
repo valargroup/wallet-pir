@@ -10,14 +10,16 @@ mod registry_entry;
 mod registry_row;
 
 pub use bucket_table::{
-    build_discovery_scope_tables, discovery_bucket_index, discovery_bucket_of_hash,
-    discovery_n_buckets_for, discovery_placement_hash, discovery_row_index, discovery_row_of_hash,
-    discovery_segment_session_id, BuiltDiscoveryScopeTables, BuiltDiscoverySegment,
+    build_discovery_scope_tables, decode_spill_file, discovery_bucket_index,
+    discovery_bucket_of_hash, discovery_n_buckets_for, discovery_placement_hash,
+    discovery_row_index, discovery_row_of_hash, discovery_segment_session_id,
+    BuiltDiscoveryScopeTables, BuiltDiscoverySegment,
 };
 pub use discovery_entry::{
     encode_discovery_action, encode_discovery_action_into, encode_padded_base_kem_action,
-    encode_padded_base_kem_action_into, parse_discovery_action, DiscoveryActionOutcome,
-    DiscoveryCompactContext, DiscoveryEntry, DiscoveryPayloadRef,
+    encode_padded_base_kem_action_into, kem_ciphertext_avoids_reserved_prefix,
+    parse_discovery_action, DiscoveryActionOutcome, DiscoveryCompactContext, DiscoveryEntry,
+    DiscoveryPayloadRef,
 };
 pub use discovery_row::{
     decode_discovery_row, encode_discovery_row, verify_discovery_row_zero_padding,

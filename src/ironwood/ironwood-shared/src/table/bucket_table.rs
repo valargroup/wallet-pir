@@ -6,6 +6,7 @@
 //! canonical ordinal order, and `epoch_id` is mixed into placement so polling the same tag
 //! across spans maps to unrelated buckets.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use sha2::{Digest, Sha256};
@@ -15,10 +16,11 @@ use super::discovery_row::{encode_discovery_row, verify_discovery_table_zero_pad
 use super::discovery_tag::DiscoveryTag;
 use crate::error::ProtocolError;
 use crate::protocol::{
-    sha256_bytes, SessionId, DISCOVERY_MAX_BUCKETS, DISCOVERY_MAX_SEEDS, DISCOVERY_MAX_SEGMENTS,
-    DISCOVERY_PLACE_DOMAIN, DISCOVERY_PROTOCOL_ID, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
-    DISCOVERY_SESSION_ID_DOMAIN, DISCOVERY_SPAN_ENTRIES_TARGET, ROW_BYTES, TABLE_BYTES,
-    TABLE_ROWS_COUNT,
+    sha256_bytes, SessionId, DISCOVERY_ENTRY_BYTES, DISCOVERY_MAX_BUCKETS, DISCOVERY_MAX_SEEDS,
+    DISCOVERY_MAX_SEGMENTS, DISCOVERY_PLACE_DOMAIN, DISCOVERY_PROTOCOL_ID,
+    DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_SESSION_ID_DOMAIN, DISCOVERY_SPAN_ENTRIES_HARD_MAX,
+    DISCOVERY_SPAN_ENTRIES_TARGET, DISCOVERY_SPILL_BYTES_MAX, DISCOVERY_TAG_CAP_PER_SPAN,
+    ROW_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT,
 };
 
 /// One built `(bucket, segment)` `32 MiB` Discovery PIR table.
@@ -52,7 +54,8 @@ impl fmt::Debug for BuiltDiscoverySegment {
     }
 }
 
-/// All bucket-row segment tables built deterministically for one Discovery PIR span.
+/// All bucket-row segment tables plus canonical public spill file built deterministically
+/// for one Discovery PIR span (`pir_entries_count + spill_entries.len() == total`).
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct BuiltDiscoveryScopeTables {
     /// Power-of-two bucket count (`1..=64`).
@@ -61,15 +64,29 @@ pub struct BuiltDiscoveryScopeTables {
     pub scope_seed: u32,
     /// Built segment tables sorted strictly by `(bucket, segment)` (empty iff span has 0 entries).
     pub segments: Vec<BuiltDiscoverySegment>,
+    /// Number of entries physically stored in the primary bucket-row PIR segments.
+    pub pir_entries_count: u32,
+    /// Entries overflowing the per-tag cap (`K = 4`) or 8-segment cap, sorted by canonical
+    /// `(tag, height, tx_index, action_index)`.
+    pub spill_entries: Vec<DiscoveryEntry>,
+    /// Encoded canonical spill file (`spill_entries.len() * 1,768 B`, `<= 4,202,536 B`).
+    pub spill_bytes: Vec<u8>,
+    /// SHA-256 digest of `spill_bytes` (`SHA-256("")` when empty).
+    pub spill_sha256: [u8; 32],
 }
 
 impl BuiltDiscoveryScopeTables {
-    /// Total occupied entries across all segments.
+    /// Total occupied entries stored across primary PIR segments.
     pub fn total_entries(&self) -> u64 {
         self.segments
             .iter()
             .map(|seg| u64::from(seg.entries_count))
             .sum()
+    }
+
+    /// Total canonical indexed entries across primary PIR segments and the public spill file.
+    pub fn total_indexed_entries(&self) -> u64 {
+        u64::from(self.pir_entries_count) + self.spill_entries.len() as u64
     }
 
     /// Returns all segments belonging to `bucket` in ascending segment order.
@@ -175,29 +192,46 @@ pub fn discovery_segment_session_id(
     SessionId::from_bytes(hasher.finalize().into())
 }
 
-/// Deterministically builds `4k8` bucket-row segment tables for one span's
-/// entries (supplied in strictly non-decreasing `(height, tx_index, action_index)` ordinal order).
+/// Deterministically builds total, lossless `4k8` bucket-row segment tables plus a bounded
+/// public spill file (`<= 4,202,536 B`) for one span's entries (supplied in strictly
+/// non-decreasing `(height, tx_index, action_index)` ordinal order).
 ///
-/// Placement algorithm:
-/// 1. Empty span -> `(n_buckets = 1, scope_seed = 0, segments = [])`.
-/// 2. Choose `n_buckets = discovery_n_buckets_for(entries.len())`.
-/// 3. Search `seed in 0..64` for a collision-free placement (`<= 4` entries per `(bucket, row)`).
-///    If found, return one segment (`segment = 0, seed`) per bucket `0..n_buckets`.
-/// 4. Otherwise set `scope_seed = 0`, partition entries into buckets under seed `0`, and per
-///    bucket fill segment `0` in ordinal order spilling full-row entries to segment `1..k`.
-///    Each spill segment `k >= 1` searches `seed in 0..64` before spilling again; fails closed
-///    if any bucket needs more than `DISCOVERY_MAX_SEGMENTS` (`8`) segments.
+/// Placement algorithm (Option A):
+/// 1. Empty span -> `(n_buckets = 1, scope_seed = 0, segments = [], spill = [])`.
+/// 2. Enforce `entries.len() <= DISCOVERY_SPAN_ENTRIES_HARD_MAX (2,377)`.
+/// 3. Apply per-tag primary admission cap `K = 4`: first `4` entries per tag enter primary
+///    placement; the 5th+ entries for any tag go directly to the public spill file.
+/// 4. Choose exact `n_buckets = discovery_n_buckets_for(entries.len())`.
+/// 5. Search `seed in 0..64` (smallest wins) for a collision-free placement of primary entries
+///    (`<= 4` per `(bucket, row)`).
+/// 6. Otherwise fix `scope_seed = 0`, partition primary entries by bucket under seed `0`, and
+///    pack up to `DISCOVERY_MAX_SEGMENTS (8)` segments per bucket:
+///    - Segment `0` uses fixed seed `0`.
+///    - Spill segments `1..=7` pick the smallest seed in `0..64` that fits all remaining
+///      entries, or else the smallest seed that minimizes leftover spill count.
+///    - Any entries still left over after segment `7` move to the public spill file.
+/// 7. Sort all spilled entries by `(tag, height, tx_index, action_index)`, encode contiguous
+///    `1,768 B` records, and hash with SHA-256.
 pub fn build_discovery_scope_tables(
     genesis_hash: &[u8; 32],
     epoch_id: u32,
     entries: &[DiscoveryEntry],
 ) -> Result<BuiltDiscoveryScopeTables, ProtocolError> {
     validate_scope_entries(entries)?;
+    if entries.len() > DISCOVERY_SPAN_ENTRIES_HARD_MAX as usize {
+        return Err(ProtocolError::InvalidMapInvariant {
+            reason: "span indexed count exceeds DISCOVERY_SPAN_ENTRIES_HARD_MAX",
+        });
+    }
     if entries.is_empty() {
         return Ok(BuiltDiscoveryScopeTables {
             n_buckets: 1,
             scope_seed: 0,
             segments: Vec::new(),
+            pir_entries_count: 0,
+            spill_entries: Vec::new(),
+            spill_bytes: Vec::new(),
+            spill_sha256: sha256_bytes(&[]),
         });
     }
 
@@ -205,13 +239,29 @@ pub fn build_discovery_scope_tables(
     let rows_total = TABLE_ROWS_COUNT as usize;
     let slots_max = DISCOVERY_ROW_ENTRIES_COUNT_MAX as usize;
 
-    let mut placements_at_zero: Vec<(u32, u32)> = Vec::with_capacity(entries.len());
+    // Step 3: Per-tag cap K = 4 in canonical ordinal order.
+    let mut tag_counts: HashMap<DiscoveryTag, u32> = HashMap::new();
+    let mut primary_indices: Vec<usize> = Vec::with_capacity(entries.len());
+    let mut spill_indices: Vec<usize> = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let count = tag_counts.entry(entry.tag).or_insert(0);
+        if *count < DISCOVERY_TAG_CAP_PER_SPAN {
+            *count += 1;
+            primary_indices.push(idx);
+        } else {
+            spill_indices.push(idx);
+        }
+    }
+
+    // Step 5: Try single-segment collision-free placement over seeds 0..64.
+    let mut placements_at_zero: Vec<(u32, u32)> = Vec::with_capacity(primary_indices.len());
+    let mut single_seg_result: Option<(u32, Vec<BuiltDiscoverySegment>)> = None;
     for seed in 0..DISCOVERY_MAX_SEEDS {
         let mut counts = vec![0u8; n_buckets as usize * rows_total];
         let mut fits = true;
-        let mut placements = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let h = discovery_placement_hash(genesis_hash, epoch_id, seed, entry.tag);
+        let mut placements = Vec::with_capacity(primary_indices.len());
+        for &entry_idx in &primary_indices {
+            let h = discovery_placement_hash(genesis_hash, epoch_id, seed, entries[entry_idx].tag);
             let bucket = discovery_bucket_of_hash(&h, n_buckets);
             let row = discovery_row_of_hash(&h);
             let cell = bucket as usize * rows_total + row as usize;
@@ -224,7 +274,7 @@ pub fn build_discovery_scope_tables(
 
         if fits {
             let mut per_bucket: Vec<Vec<(u32, usize)>> = vec![Vec::new(); n_buckets as usize];
-            for (entry_idx, &(bucket, row)) in placements.iter().enumerate() {
+            for (&entry_idx, &(bucket, row)) in primary_indices.iter().zip(placements.iter()) {
                 per_bucket[bucket as usize].push((row, entry_idx));
             }
             let mut segments = Vec::with_capacity(n_buckets as usize);
@@ -237,11 +287,8 @@ pub fn build_discovery_scope_tables(
                     &members,
                 )?);
             }
-            return Ok(BuiltDiscoveryScopeTables {
-                n_buckets,
-                scope_seed: seed,
-                segments,
-            });
+            single_seg_result = Some((seed, segments));
+            break;
         }
 
         if seed == 0 {
@@ -249,81 +296,161 @@ pub fn build_discovery_scope_tables(
         }
     }
 
-    // Fallback: bucket assignment fixed under scope_seed = 0; each bucket spills deterministically.
-    let mut bucket_entries: Vec<Vec<usize>> = vec![Vec::new(); n_buckets as usize];
-    for (entry_idx, &(bucket, _)) in placements_at_zero.iter().enumerate() {
-        bucket_entries[bucket as usize].push(entry_idx);
-    }
+    let (scope_seed, all_segments) = if let Some((seed, segments)) = single_seg_result {
+        (seed, segments)
+    } else {
+        // Step 6: Bucket assignment fixed under scope_seed = 0; each bucket packs up to
+        // DISCOVERY_MAX_SEGMENTS (8) segments using smallest min-spill seed tie-breaking.
+        let mut bucket_entries: Vec<Vec<usize>> = vec![Vec::new(); n_buckets as usize];
+        for (&entry_idx, &(bucket, _)) in primary_indices.iter().zip(placements_at_zero.iter()) {
+            bucket_entries[bucket as usize].push(entry_idx);
+        }
 
-    let mut all_segments = Vec::new();
-    for (bucket, mut remaining) in bucket_entries.into_iter().enumerate() {
-        let bucket_u32 = bucket as u32;
-        let mut segment_idx: u32 = 0;
+        let mut segments = Vec::new();
+        for (bucket, mut remaining) in bucket_entries.into_iter().enumerate() {
+            let bucket_u32 = bucket as u32;
+            for segment_idx in 0..DISCOVERY_MAX_SEGMENTS {
+                if segment_idx == 0 && remaining.is_empty() {
+                    segments.push(encode_segment_table(entries, bucket_u32, 0, 0, &[])?);
+                    break;
+                }
+                if remaining.is_empty() {
+                    break;
+                }
 
-        loop {
-            if segment_idx >= DISCOVERY_MAX_SEGMENTS {
-                return Err(ProtocolError::DiscoveryMaxSegmentsExceeded {
-                    bucket: bucket_u32,
-                    max_segments: DISCOVERY_MAX_SEGMENTS,
-                });
-            }
+                let chosen_seed = if segment_idx == 0 {
+                    0
+                } else {
+                    find_min_spill_seed(genesis_hash, epoch_id, entries, &remaining)
+                };
 
-            if segment_idx == 0 && remaining.is_empty() {
-                all_segments.push(encode_segment_table(entries, bucket_u32, 0, 0, &[])?);
-                break;
-            }
-
-            // Segment 0 is fixed at seed 0 (matching scope_seed); spill segments search 0..64.
-            let chosen = if segment_idx == 0 {
-                None
-            } else {
-                find_fitting_seed(genesis_hash, epoch_id, entries, &remaining)
-            };
-
-            if let Some((seed, members)) = chosen {
-                all_segments.push(encode_segment_table(
+                let mut row_counts = vec![0u8; rows_total];
+                let mut placed = Vec::with_capacity(remaining.len());
+                let mut spilled = Vec::new();
+                for entry_idx in remaining {
+                    let row = discovery_row_index(
+                        genesis_hash,
+                        epoch_id,
+                        chosen_seed,
+                        entries[entry_idx].tag,
+                    );
+                    if usize::from(row_counts[row as usize]) < slots_max {
+                        row_counts[row as usize] += 1;
+                        placed.push((row, entry_idx));
+                    } else {
+                        spilled.push(entry_idx);
+                    }
+                }
+                segments.push(encode_segment_table(
                     entries,
                     bucket_u32,
                     segment_idx,
-                    seed,
-                    &members,
+                    chosen_seed,
+                    &placed,
                 )?);
-                break;
+                remaining = spilled;
             }
-
-            let mut row_counts = vec![0u8; rows_total];
-            let mut placed = Vec::with_capacity(remaining.len());
-            let mut spilled = Vec::new();
-            for entry_idx in remaining {
-                let row = discovery_row_index(genesis_hash, epoch_id, 0, entries[entry_idx].tag);
-                if usize::from(row_counts[row as usize]) < slots_max {
-                    row_counts[row as usize] += 1;
-                    placed.push((row, entry_idx));
-                } else {
-                    spilled.push(entry_idx);
-                }
+            if !remaining.is_empty() {
+                spill_indices.extend(remaining);
             }
-            all_segments.push(encode_segment_table(
-                entries,
-                bucket_u32,
-                segment_idx,
-                0,
-                &placed,
-            )?);
-
-            if spilled.is_empty() {
-                break;
-            }
-            remaining = spilled;
-            segment_idx += 1;
         }
+        (0, segments)
+    };
+
+    // Step 7: Encode canonical sorted public spill file.
+    spill_indices.sort_by_key(|&idx| entries[idx].sort_key());
+    let mut spill_entries = Vec::with_capacity(spill_indices.len());
+    let mut spill_bytes = Vec::with_capacity(spill_indices.len() * DISCOVERY_ENTRY_BYTES as usize);
+    for idx in spill_indices {
+        let entry = entries[idx].clone();
+        let mut slot = [0u8; DISCOVERY_ENTRY_BYTES as usize];
+        entry.encode_into(&mut slot);
+        spill_bytes.extend_from_slice(&slot);
+        spill_entries.push(entry);
     }
+    debug_assert!(spill_bytes.len() <= DISCOVERY_SPILL_BYTES_MAX as usize);
+    let spill_sha256 = sha256_bytes(&spill_bytes);
+    let pir_entries_count: u32 = all_segments.iter().map(|s| s.entries_count).sum();
+    debug_assert_eq!(
+        u64::from(pir_entries_count) + spill_entries.len() as u64,
+        entries.len() as u64
+    );
 
     Ok(BuiltDiscoveryScopeTables {
         n_buckets,
-        scope_seed: 0,
+        scope_seed,
         segments: all_segments,
+        pir_entries_count,
+        spill_entries,
+        spill_bytes,
+        spill_sha256,
     })
+}
+
+/// Decodes and verifies a canonical Discovery PIR public spill file against the
+/// enclosing span descriptor's `spill_entries_count`, `spill_sha256`, and height bounds.
+pub fn decode_spill_file(
+    bytes: &[u8],
+    expected_count: u32,
+    expected_sha256: &[u8; 32],
+    start_height: u32,
+    end_height: u32,
+) -> Result<Vec<DiscoveryEntry>, ProtocolError> {
+    if bytes.len() > DISCOVERY_SPILL_BYTES_MAX as usize {
+        return Err(ProtocolError::InvalidLength {
+            context: "Discovery spill file",
+            expected_bytes: DISCOVERY_SPILL_BYTES_MAX,
+            actual_bytes: bytes.len() as u64,
+        });
+    }
+    let expected_len = expected_count.checked_mul(DISCOVERY_ENTRY_BYTES).ok_or(
+        ProtocolError::InvalidMapInvariant {
+            reason: "discovery spill file length overflow",
+        },
+    )?;
+    if bytes.len() as u64 != u64::from(expected_len) {
+        return Err(ProtocolError::InvalidLength {
+            context: "Discovery spill file",
+            expected_bytes: expected_len,
+            actual_bytes: bytes.len() as u64,
+        });
+    }
+    if sha256_bytes(bytes) != *expected_sha256 {
+        return Err(ProtocolError::DigestMismatch {
+            context: "Discovery spill file sha256",
+        });
+    }
+
+    let mut entries = Vec::with_capacity(expected_count as usize);
+    let mut prev_sort_key: Option<(DiscoveryTag, u32, u32, u32)> = None;
+    for chunk in bytes.chunks_exact(DISCOVERY_ENTRY_BYTES as usize) {
+        let slot: &[u8; DISCOVERY_ENTRY_BYTES as usize] = chunk
+            .try_into()
+            .expect("chunk equals DISCOVERY_ENTRY_BYTES");
+        let entry = DiscoveryEntry::decode(slot);
+        if !entry.is_valid_non_empty() {
+            return Err(ProtocolError::DiscoveryNonCanonicalOrder {
+                reason: "spill file entry has all-zero tag",
+            });
+        }
+        if entry.height < start_height || entry.height > end_height {
+            return Err(ProtocolError::InvalidMapInvariant {
+                reason: "spill file entry height outside span bounds",
+            });
+        }
+        let sort_key = entry.sort_key();
+        if let Some(prev) = prev_sort_key {
+            if sort_key < prev {
+                return Err(ProtocolError::DiscoveryNonCanonicalOrder {
+                    reason:
+                        "spill file entries are not sorted by (tag, height, tx_index, action_index)",
+                });
+            }
+        }
+        prev_sort_key = Some(sort_key);
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 fn validate_scope_entries(entries: &[DiscoveryEntry]) -> Result<(), ProtocolError> {
@@ -347,32 +474,38 @@ fn validate_scope_entries(entries: &[DiscoveryEntry]) -> Result<(), ProtocolErro
     Ok(())
 }
 
-fn find_fitting_seed(
+/// Picks the smallest seed in `0..DISCOVERY_MAX_SEEDS` minimizing leftover spilled entries
+/// (returning immediately on the first zero-spill seed).
+fn find_min_spill_seed(
     genesis_hash: &[u8; 32],
     epoch_id: u32,
     entries: &[DiscoveryEntry],
     indices: &[usize],
-) -> Option<(u32, Vec<(u32, usize)>)> {
+) -> u32 {
     let rows_total = TABLE_ROWS_COUNT as usize;
     let slots_max = DISCOVERY_ROW_ENTRIES_COUNT_MAX as usize;
+    let mut best_seed = 0u32;
+    let mut best_spilled = usize::MAX;
     for seed in 0..DISCOVERY_MAX_SEEDS {
         let mut row_counts = vec![0u8; rows_total];
-        let mut members = Vec::with_capacity(indices.len());
-        let mut fits = true;
+        let mut spilled = 0usize;
         for &entry_idx in indices {
             let row = discovery_row_index(genesis_hash, epoch_id, seed, entries[entry_idx].tag);
-            row_counts[row as usize] = row_counts[row as usize].saturating_add(1);
-            if usize::from(row_counts[row as usize]) > slots_max {
-                fits = false;
-                break;
+            if usize::from(row_counts[row as usize]) < slots_max {
+                row_counts[row as usize] += 1;
+            } else {
+                spilled += 1;
             }
-            members.push((row, entry_idx));
         }
-        if fits {
-            return Some((seed, members));
+        if spilled == 0 {
+            return seed;
+        }
+        if spilled < best_spilled {
+            best_spilled = spilled;
+            best_seed = seed;
         }
     }
-    None
+    best_seed
 }
 
 fn encode_segment_table(

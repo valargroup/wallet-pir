@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 use super::common::TableState;
 use crate::error::ProtocolError;
 use crate::protocol::{
-    hex32, SessionId, DISCOVERY_MAX_BUCKETS, DISCOVERY_MAX_SEEDS, DISCOVERY_MAX_SEGMENTS,
-    DISCOVERY_SPAN_ENTRIES_HARD_MAX, FINALITY_DEPTH_BLOCKS,
+    hex32, sha256_bytes, SessionId, DISCOVERY_MAX_BUCKETS, DISCOVERY_MAX_SEEDS,
+    DISCOVERY_MAX_SEGMENTS, DISCOVERY_SPAN_ENTRIES_HARD_MAX, FINALITY_DEPTH_BLOCKS,
 };
-use crate::table::{discovery_segment_session_id, is_discovery_span_sealed};
+use crate::table::{
+    discovery_n_buckets_for, discovery_segment_session_id, is_discovery_span_sealed,
+};
 
 /// One `(bucket, segment)` `4k8` Discovery PIR table advertised inside a span descriptor.
 #[derive(Clone, Eq, PartialEq, Debug, Serialize, Deserialize)]
@@ -122,7 +124,11 @@ impl DiscoverySegmentDescriptor {
     }
 }
 
-/// Per-span descriptor advertised in `/discovery/v1/map`.
+/// Per-span descriptor advertised in `/discovery/v1/map` and `/discovery/v1/map/chunks/:chunk_id`.
+///
+/// Field declaration order defines the canonical JSON key order:
+/// `epoch_id`, `start_height`, `end_height`, `entries_count`, `pir_entries_count`,
+/// `spill_entries_count`, `spill_sha256`, `state`, `n_buckets`, `scope_seed`, `tables`.
 #[derive(Clone, Eq, PartialEq, Debug, Serialize, Deserialize)]
 pub struct DiscoveryEpochDescriptor {
     /// Zero-based contiguous span identifier.
@@ -131,11 +137,18 @@ pub struct DiscoveryEpochDescriptor {
     pub start_height: u32,
     /// Last canonical block height covered by this span (inclusive).
     pub end_height: u32,
-    /// Total number of discovery entries stored across all bucket segments in this span.
+    /// Total canonical discovery entries indexed in this span (`pir + spill`).
     pub entries_count: u32,
+    /// Entries physically stored inside the primary bucket-row PIR segment tables.
+    pub pir_entries_count: u32,
+    /// Entries stored in the canonical public spill file (`GET /discovery/v1/spill/:sha256`).
+    pub spill_entries_count: u32,
+    /// SHA-256 digest of the canonical public spill file (`SHA-256("")` when empty).
+    #[serde(with = "hex32")]
+    pub spill_sha256: [u8; 32],
     /// Span lifecycle state (`open`, `closed`, or `final`).
     pub state: TableState,
-    /// Power-of-two bucket count (`1..=64`).
+    /// Exact power-of-two bucket count (`discovery_n_buckets_for(entries_count)`).
     pub n_buckets: u32,
     /// Scope seed used for bucket selection and segment `0` of every bucket.
     pub scope_seed: u32,
@@ -184,7 +197,7 @@ impl DiscoveryEpochDescriptor {
         }
     }
 
-    /// Constructs a validated descriptor from built segment descriptors.
+    /// Constructs a validated descriptor from built segment descriptors and spill accounting.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         genesis_hash: &[u8; 32],
@@ -193,6 +206,9 @@ impl DiscoveryEpochDescriptor {
         end_height: u32,
         anchor_height: u32,
         entries_count: u32,
+        pir_entries_count: u32,
+        spill_entries_count: u32,
+        spill_sha256: [u8; 32],
         n_buckets: u32,
         scope_seed: u32,
         tables: Vec<DiscoverySegmentDescriptor>,
@@ -204,6 +220,9 @@ impl DiscoveryEpochDescriptor {
             start_height,
             end_height,
             entries_count,
+            pir_entries_count,
+            spill_entries_count,
+            spill_sha256,
             state,
             n_buckets,
             scope_seed,
@@ -265,13 +284,30 @@ impl DiscoveryEpochDescriptor {
         Ok(())
     }
 
-    fn validate_segments(&self, genesis_hash: &[u8; 32]) -> Result<(), ProtocolError> {
+    pub(crate) fn validate_segments(&self, genesis_hash: &[u8; 32]) -> Result<(), ProtocolError> {
+        let sum_opt = self.pir_entries_count.checked_add(self.spill_entries_count);
+        if sum_opt != Some(self.entries_count) {
+            return Err(ProtocolError::InvalidMapInvariant {
+                reason: "discovery pir_entries_count + spill_entries_count != entries_count",
+            });
+        }
+        if self.spill_entries_count == 0 && self.spill_sha256 != sha256_bytes(&[]) {
+            return Err(ProtocolError::InvalidMapInvariant {
+                reason: "empty discovery spill file must commit SHA-256 of empty bytes",
+            });
+        }
         if self.n_buckets == 0
             || self.n_buckets > DISCOVERY_MAX_BUCKETS
             || !self.n_buckets.is_power_of_two()
         {
             return Err(ProtocolError::InvalidDiscoverySegment {
                 reason: "n_buckets must be a power of two in 1..=64",
+            });
+        }
+        let expected_n_buckets = discovery_n_buckets_for(self.entries_count as usize);
+        if self.n_buckets != expected_n_buckets {
+            return Err(ProtocolError::InvalidDiscoverySegment {
+                reason: "n_buckets must equal exact discovery_n_buckets_for(entries_count)",
             });
         }
         if self.scope_seed >= DISCOVERY_MAX_SEEDS {
@@ -292,10 +328,13 @@ impl DiscoveryEpochDescriptor {
             }
             return Ok(());
         }
-        if self.tables.is_empty() {
+        if self.tables.is_empty() && self.pir_entries_count > 0 {
             return Err(ProtocolError::InvalidDiscoverySegment {
-                reason: "non-empty discovery span must contain segment tables",
+                reason: "non-empty PIR discovery span must contain segment tables",
             });
+        }
+        if self.tables.is_empty() {
+            return Ok(());
         }
 
         let mut expected_bucket = 0u32;
@@ -333,9 +372,9 @@ impl DiscoveryEpochDescriptor {
                 reason: "every bucket in 0..n_buckets must be present",
             });
         }
-        if entries_sum != u64::from(self.entries_count) {
+        if entries_sum != u64::from(self.pir_entries_count) {
             return Err(ProtocolError::InvalidMapInvariant {
-                reason: "discovery segment entries_count sum mismatch",
+                reason: "discovery segment entries_count sum mismatch against pir_entries_count",
             });
         }
         Ok(())

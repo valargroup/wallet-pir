@@ -115,7 +115,8 @@ impl<'de> Deserialize<'de> for DiscoveryTag {
 
 /// Returns `true` iff an adaptive Discovery PIR span covering inclusive block range
 /// `[start_height, end_height]` with `entries_count` valid discovery actions has reached its
-/// deterministic count-or-day sealing trigger (`>= 2,048` actions OR `>= 3,456` blocks).
+/// deterministic count-or-day sealing trigger (`>= 2,048` actions, OR `entries_count > 0` and
+/// `>= 3,456` blocks). Empty quiet spans remain open instead of spawning empty daily spans.
 pub fn is_discovery_span_sealed(
     start_height: u32,
     end_height: u32,
@@ -132,11 +133,6 @@ pub fn is_discovery_span_sealed(
         });
     }
     let blocks_count = u64::from(end_height) - u64::from(start_height) + 1;
-    if blocks_count > u64::from(DISCOVERY_SPAN_BLOCKS_MAX) {
-        return Err(ProtocolError::InvalidMapInvariant {
-            reason: "span block count exceeds DISCOVERY_SPAN_BLOCKS_MAX",
-        });
-    }
     Ok(entries_count >= DISCOVERY_SPAN_ENTRIES_TARGET
-        || blocks_count >= u64::from(DISCOVERY_SPAN_BLOCKS_MAX))
+        || (entries_count > 0 && blocks_count >= u64::from(DISCOVERY_SPAN_BLOCKS_MAX)))
 }

@@ -7,9 +7,22 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use bech32::Bech32m;
 
 use crate::error::UriError;
-use crate::protocol::EncapsulationKey;
+use crate::protocol::{
+    EncapsulationKey, SHORT_RECEIVER_HRP_MAINNET, SHORT_RECEIVER_HRP_REGTEST,
+    SHORT_RECEIVER_HRP_TESTNET,
+};
+
+const ALLOWED_ADDRESS_HRPS: [&str; 6] = [
+    "u",
+    "utest",
+    "uregtest",
+    SHORT_RECEIVER_HRP_MAINNET,
+    SHORT_RECEIVER_HRP_TESTNET,
+    SHORT_RECEIVER_HRP_REGTEST,
+];
 
 /// ZIP 321 required query parameter name for full-key PQ payment requests.
 pub const REQ_PQEK_PARAM_NAME: &str = "req-pqek";
@@ -226,6 +239,9 @@ fn parse_query_params(query: &str) -> Result<ParsedQueryParams, UriError> {
         }
         let (name, value) = pair.split_once('=').ok_or(UriError::MalformedQueryParam)?;
         validate_param_name(name)?;
+        if name == "address" || name.contains('.') {
+            return Err(UriError::MalformedQueryParam);
+        }
         if seen_names.contains(&name) {
             return Err(UriError::DuplicateQueryParam {
                 name: name.to_owned(),
@@ -262,8 +278,18 @@ fn validate_uri_characters(uri: &str) -> Result<(), UriError> {
 fn validate_address(address: &str) -> Result<(), UriError> {
     if address.is_empty()
         || address.len() > ZIP321_ADDRESS_BYTES_MAX as usize
-        || !address.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        || !address
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
     {
+        return Err(UriError::InvalidAddress);
+    }
+    let checked = bech32::primitives::decode::CheckedHrpstring::new::<Bech32m>(address)
+        .map_err(|_| UriError::InvalidAddress)?;
+    if !ALLOWED_ADDRESS_HRPS.contains(&checked.hrp().as_str()) {
+        return Err(UriError::InvalidAddress);
+    }
+    if checked.byte_iter().next().is_none() {
         return Err(UriError::InvalidAddress);
     }
     Ok(())

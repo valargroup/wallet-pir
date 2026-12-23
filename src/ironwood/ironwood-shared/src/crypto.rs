@@ -2,6 +2,8 @@
 //! derivation, direct ML-KEM trial decryption, outgoing `outCiphertext` (`ock'`) recovery,
 //! and [`EnhancePirHandoff`] for zero-`GetTransaction` Enhance PIR retrieval.
 
+use std::fmt;
+
 use blake2b_simd::Params as Blake2bParams;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
@@ -9,11 +11,11 @@ use sha2::{Digest, Sha256};
 
 use crate::error::ProtocolError;
 use crate::protocol::{
-    opaque_payload_entry_hash, KeyDigest, CHANNEL_TAG_DOMAIN, COMPACT_CIPHERTEXT_PREFIX_BYTES,
-    DISCOVERY_ACTION_BYTES, DIVERSIFIER_BYTES, FIRST_CONTACT_TAG_DOMAIN, HYBRID_CONTEXT,
-    KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES, PERSONAL_CONTEXT_HASH,
-    PERSONAL_DIVERSIFIED_KEM_SEED, PERSONAL_KEM_SEED, PERSONAL_NOTE_KEY, PERSONAL_OCK,
-    PERSONAL_OVK_HYBRID, PK_D_BYTES,
+    opaque_payload_entry_hash, KeyDigest, CHANGE_TAG_DOMAIN, CHANNEL_TAG_DOMAIN,
+    COMPACT_CIPHERTEXT_PREFIX_BYTES, DISCOVERY_ACTION_BYTES, DIVERSIFIER_BYTES,
+    FIRST_CONTACT_TAG_DOMAIN, HYBRID_CONTEXT, KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES,
+    PERSONAL_CHANGE_TAG_KEY, PERSONAL_CONTEXT_HASH, PERSONAL_DIVERSIFIED_KEM_SEED,
+    PERSONAL_KEM_SEED, PERSONAL_NOTE_KEY, PERSONAL_OCK, PERSONAL_OVK_HYBRID, PK_D_BYTES,
 };
 use crate::table::DiscoveryTag;
 
@@ -76,7 +78,7 @@ pub struct HybridNoteActionContext<'a> {
 
 /// Authenticated result returned when direct ML-KEM trial decryption succeeds on a fixed
 /// `1,600`-byte opaque action payload.
-#[derive(Clone, Eq, PartialEq, Debug)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct DirectTrialDecryption {
     /// 32-byte ML-KEM-1024 shared secret from decapsulating `opaque_payload[0..1568]`.
     pub kem_shared_secret: [u8; KEM_SHARED_SECRET_BYTES as usize],
@@ -84,6 +86,17 @@ pub struct DirectTrialDecryption {
     pub note_key: [u8; 32],
     /// Authenticated plaintext decrypted from `encCiphertext`.
     pub note_plaintext: Vec<u8>,
+}
+
+impl fmt::Debug for DirectTrialDecryption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DirectTrialDecryption")
+            .field("kem_shared_secret", &"[REDACTED]")
+            .field("note_key", &"[REDACTED]")
+            .field("note_plaintext", &"[REDACTED]")
+            .field("note_plaintext_len", &self.note_plaintext.len())
+            .finish()
+    }
 }
 
 fn blake2b_hash<const N: usize>(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; N] {
@@ -131,6 +144,29 @@ pub fn derive_diversified_kem_seed(
 /// Derives `ovk_hybrid = BLAKE2b-256("ZakuraIwHybOvk__", sk_hybrid)`.
 pub fn derive_ovk_hybrid(sk_hybrid: &[u8; 32]) -> [u8; 32] {
     blake2b_hash(&PERSONAL_OVK_HYBRID, &[sk_hybrid])
+}
+
+/// Derives `change_tag_key = BLAKE2b-256("ZakuraIwChgTagKy", sk_hybrid)` for private
+/// self-change Discovery PIR tags (Option 5A).
+pub fn derive_change_tag_key(sk_hybrid: &[u8; 32]) -> [u8; 32] {
+    blake2b_hash(&PERSONAL_CHANGE_TAG_KEY, &[sk_hybrid])
+}
+
+/// Derives the 32-byte (`256`-bit) private self-change discovery tag for counter `k`:
+/// `SHA-256("zcash/ironwood/discovery/v1/change\0" || genesis_hash || change_tag_key || k_le)`.
+pub fn self_change_tag(
+    genesis_hash: &[u8; 32],
+    change_tag_key: &[u8; 32],
+    counter: u64,
+) -> DiscoveryTag {
+    let mut hasher = Sha256::new();
+    hasher.update(CHANGE_TAG_DOMAIN);
+    hasher.update(genesis_hash);
+    hasher.update(change_tag_key);
+    hasher.update(counter.to_le_bytes());
+    let hash: [u8; 32] = hasher.finalize().into();
+
+    DiscoveryTag::from_bytes(hash)
 }
 
 /// Derives the 32-byte (`256`-bit) SHA-256 first-contact payment discovery tag binding off-chain
