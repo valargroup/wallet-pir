@@ -21,7 +21,7 @@ use pir_pipeline::service::Shutdown;
 
 use crate::{public::Slot, readiness::Readiness, Result};
 
-/// Minimum concurrent in-flight PIR queries admitted per client key.
+/// Maximum concurrent in-flight PIR queries admitted per client key.
 const DEFAULT_PER_CLIENT_CONCURRENCY: usize = 4;
 
 /// Thread-safe Ironwood query-server host serving `/registry/v1/*` and `/discovery/v1/*`
@@ -38,8 +38,8 @@ pub struct IronwoodHost {
 }
 
 impl IronwoodHost {
-    /// Constructs a serving host over `store` with domain-checked PIR engines and a
-    /// pre-allocated scan scratch pool bounded by `query_concurrency_max` (`1..=16`).
+    /// Constructs a serving host over `store` with domain-checked and profile-checked PIR
+    /// engines and a pre-allocated scan scratch pool bounded by `query_concurrency_max` (`1..=16`).
     pub fn new(
         store: IronwoodPublicationStore,
         registry_engine: IronwoodPirEngine,
@@ -52,8 +52,29 @@ impl IronwoodHost {
         if discovery_engine.domain() != PirDomain::Discovery {
             return Err("discovery_engine must use PirDomain::Discovery".into());
         }
+        if let Some(active_reg) = store.active_registry() {
+            if active_reg.map.profile != registry_engine.profile_id() {
+                return Err(format!(
+                    "active registry map profile '{}' does not match engine profile '{}'",
+                    active_reg.map.profile,
+                    registry_engine.profile_id()
+                )
+                .into());
+            }
+        }
+        if let Some(active_disc) = store.active_discovery() {
+            if active_disc.map.profile != discovery_engine.profile_id() {
+                return Err(format!(
+                    "active discovery map profile '{}' does not match engine profile '{}'",
+                    active_disc.map.profile,
+                    discovery_engine.profile_id()
+                )
+                .into());
+            }
+        }
         let scratch_pool = Arc::new(QueryScratchPool::new(query_concurrency_max)?);
-        let per_client_cap = (query_concurrency_max as usize).max(DEFAULT_PER_CLIENT_CONCURRENCY);
+        let per_client_cap =
+            ((query_concurrency_max as usize) / 2).clamp(1, DEFAULT_PER_CLIENT_CONCURRENCY);
         Ok(Self {
             store: Arc::new(Mutex::new(store)),
             registry_engine,
@@ -65,13 +86,17 @@ impl IronwoodHost {
         })
     }
 
-    /// Validates `config`, opens its [`IronwoodPublicationStore`] under `config.state_dir`,
-    /// builds the configured PIR engines, and returns the live host.
+    /// Validates `config`, opens its [`IronwoodPublicationStore`] under `config.state_dir`
+    /// with `config.table_cache_max_entries`, builds the configured PIR engines, verifies
+    /// active map profiles match, and returns the live host.
     pub fn open(config: &Config) -> Result<Self> {
         config.validate()?;
         let genesis_hash = config.genesis_hash()?;
         let (registry_engine, discovery_engine) = config.build_engines(genesis_hash)?;
-        let store = IronwoodPublicationStore::open(&config.state_dir)?;
+        let store = IronwoodPublicationStore::open_with_cache_limit(
+            &config.state_dir,
+            config.table_cache_max_entries,
+        )?;
         Self::new(
             store,
             registry_engine,
@@ -81,14 +106,14 @@ impl IronwoodHost {
     }
 
     /// Sets or clears the in-process catch-up gate (`HTTP 503`) layered on top of the
-    /// persisted store's `catching_up` flag.
+    /// persisted store's per-product catch-up flags.
     pub fn set_catching_up(&self, catching_up: bool) {
         self.catching_up_override
             .store(catching_up, Ordering::SeqCst);
     }
 
     /// Returns `true` when either the in-process gate or persisted publication store
-    /// reports that chain replay or reorganization recovery is in progress.
+    /// reports that chain replay or reorganization recovery is in progress for either product.
     pub fn is_catching_up(&self) -> bool {
         if self.catching_up_override.load(Ordering::SeqCst) {
             return true;
@@ -97,6 +122,30 @@ impl IronwoodHost {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_catching_up()
+    }
+
+    /// Returns `true` when PKI Registry (`/registry/v1/*`) is gated by the in-process
+    /// override or its own persisted catch-up flag.
+    pub fn is_registry_catching_up(&self) -> bool {
+        if self.catching_up_override.load(Ordering::SeqCst) {
+            return true;
+        }
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_registry_catching_up()
+    }
+
+    /// Returns `true` when Payment Discovery (`/discovery/v1/*`) is gated by the in-process
+    /// override or its own persisted catch-up flag.
+    pub fn is_discovery_catching_up(&self) -> bool {
+        if self.catching_up_override.load(Ordering::SeqCst) {
+            return true;
+        }
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_discovery_catching_up()
     }
 
     /// Returns `true` iff the host is not catching up and holds active publications for
