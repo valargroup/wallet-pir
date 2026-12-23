@@ -162,9 +162,9 @@ pub fn decode_discovery_row(
         }
         let sort_key = entry.sort_key();
         if let Some(prev) = prev_sort_key {
-            if sort_key < prev {
+            if sort_key <= prev {
                 return Err(ProtocolError::DiscoveryNonCanonicalOrder {
-                    reason: "discovery row entries are not sorted by (tag, height, tx_index, action_index)",
+                    reason: "discovery row entries are not strictly sorted by (tag, height, tx_index, action_index)",
                 });
             }
         }
