@@ -1,5 +1,9 @@
 //! Canonical 79-byte short post-quantum receiver (`ShortReceiver`) with both raw binary
-//! encoding and UTF-8 Bech32m textual / QR alphanumeric mode encoding (P3).
+//! encoding and a temporary prototype/regtest standalone Bech32m encoding (`upq` / `utestpq`
+//! / `uregtestpq`).
+//!
+//! The normative wallet address encoding target specified by the Ironwood PKI PIR ZIP is a
+//! ZIP 316 Unified Address typecode containing the 79-byte short receiver payload.
 
 use bech32::{Bech32m, Hrp};
 

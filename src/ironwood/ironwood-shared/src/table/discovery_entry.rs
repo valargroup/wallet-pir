@@ -93,6 +93,15 @@ pub enum DiscoveryActionOutcome<'a> {
     Valid(DiscoveryPayloadRef<'a>),
 }
 
+/// Returns `true` iff `kem_ciphertext` does not collide with the reserved 4-byte `"ZKR1"`
+/// registration prefix (senders MUST re-encapsulate if this returns `false`, `p = 2^-32`).
+#[inline]
+pub fn kem_ciphertext_avoids_reserved_prefix(
+    kem_ciphertext: &[u8; KEM_CIPHERTEXT_BYTES as usize],
+) -> bool {
+    !kem_ciphertext.starts_with(&REGISTRATION_MAGIC)
+}
+
 /// Parses one Ironwood action's opaque payload bytes as a fixed `1,600 B` non-`"ZKR1"`
 /// discovery payload (`kem_ct(1,568) || tag(32)`) without heap allocation.
 pub fn parse_discovery_action(opaque_bytes: &[u8]) -> DiscoveryActionOutcome<'_> {

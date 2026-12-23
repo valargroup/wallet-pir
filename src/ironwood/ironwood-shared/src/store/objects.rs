@@ -36,12 +36,6 @@ impl ObjectStoreHandle {
         })
     }
 
-    /// Reopens the underlying [`PublishedObjectStore`] retention index from disk.
-    pub(super) fn reopen_objects(&mut self) -> Result<(), StoreError> {
-        self.objects = PublishedObjectStore::open(self.root.join(OBJECTS_SUBDIR))?;
-        Ok(())
-    }
-
     #[inline]
     pub(super) fn root(&self) -> &Path {
         &self.root
@@ -69,24 +63,17 @@ impl ObjectStoreHandle {
 
     /// Reads a retained object and verifies its exact byte length against `reference.bytes`.
     pub(super) fn read_retained(&self, reference: &ObjectReference) -> Result<Vec<u8>, StoreError> {
-        let mut file = self.objects.open_retained(&reference.sha256).map_err(|_| {
-            StoreError::ObjectNotFound {
-                sha256: reference.sha256.clone(),
-            }
-        })?;
-        let mut bytes = Vec::with_capacity(reference.bytes as usize);
-        file.read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != reference.bytes {
-            return Err(StoreError::Integrity {
-                reason: format!(
-                    "object {} byte length mismatch: expected {}, got {}",
-                    reference.sha256,
-                    reference.bytes,
-                    bytes.len()
-                ),
-            });
-        }
-        Ok(bytes)
+        read_from_objects(&self.objects, reference)
+    }
+
+    /// Reads a retained object directly from `root` without holding a lock on
+    /// [`crate::store::IronwoodPublicationStore`].
+    pub(super) fn read_retained_from_root(
+        root: &Path,
+        reference: &ObjectReference,
+    ) -> Result<Vec<u8>, StoreError> {
+        let objects = PublishedObjectStore::open(root.join(OBJECTS_SUBDIR))?;
+        read_from_objects(&objects, reference)
     }
 
     /// Crash-safe two-phase commit advancing `state.json` and garbage-collecting evicted objects:
@@ -107,4 +94,29 @@ impl ObjectStoreHandle {
         self.objects.retain_publication(next_refs, 0, 1)?;
         Ok(())
     }
+}
+
+fn read_from_objects(
+    objects: &PublishedObjectStore,
+    reference: &ObjectReference,
+) -> Result<Vec<u8>, StoreError> {
+    let mut file =
+        objects
+            .open_retained(&reference.sha256)
+            .map_err(|_| StoreError::ObjectNotFound {
+                sha256: reference.sha256.clone(),
+            })?;
+    let mut bytes = Vec::with_capacity(reference.bytes as usize);
+    file.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != reference.bytes {
+        return Err(StoreError::Integrity {
+            reason: format!(
+                "object {} byte length mismatch: expected {}, got {}",
+                reference.sha256,
+                reference.bytes,
+                bytes.len()
+            ),
+        });
+    }
+    Ok(bytes)
 }
