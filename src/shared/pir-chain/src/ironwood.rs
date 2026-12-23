@@ -71,6 +71,14 @@ pub const MAX_BLOCK_ACTIONS: usize = 330;
 /// Worst-case NU9 opaque action payload bytes in one block (`330 * 1,600 = 528,000`).
 pub const MAX_BLOCK_OPAQUE_PAYLOAD_BYTES: usize = MAX_BLOCK_ACTIONS * OPAQUE_PAYLOAD_LEN;
 
+/// Forward-compatible per-block DoS safety ceiling for decoded Variant 2 actions so a
+/// future consensus increase above ZIP 218's `330`-action policy does not halt indexing.
+pub const MAX_BLOCK_ACTIONS_DECODE: usize = 4_096;
+
+/// Forward-compatible per-block DoS safety ceiling for decoded Variant 2 payload bytes.
+pub const MAX_BLOCK_OPAQUE_PAYLOAD_BYTES_DECODE: usize =
+    MAX_BLOCK_ACTIONS_DECODE * OPAQUE_PAYLOAD_LEN;
+
 /// Safety bound on verbose transactions scanned per block JSON payload.
 pub const MAX_BLOCK_TRANSACTIONS: usize = 16_384;
 

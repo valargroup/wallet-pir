@@ -436,10 +436,41 @@ fn rejects_non_1600_lengths_bad_tree_size_and_bad_digest() {
     tampered["ironwood"]["ironwood_opaque_payloads_digest"] = json!("00".repeat(32));
     assert!(decode_verbose_block(&sample_block(256, 1, vec![json!({}), tampered])).is_err());
 
-    // Unsupported bundleVariant in valuePoolDeltas.
-    let mut bad_variant = variant_two_tx(&[valid_payload], 1, false);
+    // Unsupported bundleVariant in valuePoolDeltas is rejected by direct Variant 2 decoder,
+    // while decode_verbose_block skips unknown future variants cleanly and advances action_pos.
+    let mut bad_variant = variant_two_tx(std::slice::from_ref(&valid_payload), 1, false);
     bad_variant["valuePoolDeltas"][0]["bundleVariant"] = json!(1);
-    assert!(decode_verbose_block(&sample_block(256, 1, vec![json!({}), bad_variant])).is_err());
+    assert!(decode_variant_two_bundle(&bad_variant, &bad_variant["ironwood"]).is_err());
+    let skipped =
+        decode_verbose_block(&sample_block(256, 1, vec![json!({}), bad_variant])).unwrap();
+    assert!(skipped.registrations.is_empty());
+    assert!(skipped.discoveries.is_empty());
+
+    // Future bundleVariant 3 (2 actions) followed by Variant 2 (1 action) advances action_pos by 2.
+    let future_v3 = json!({
+        "valuePoolDeltas": [{"bundleType": 4, "bundleVariant": 3, "valueDelta": 0}],
+        "ironwood": {"actions": [
+            variant_two_action_json(0x10, None),
+            variant_two_action_json(0x11, None),
+        ]},
+    });
+    let mixed = decode_verbose_block(&sample_block(
+        257,
+        103,
+        vec![
+            json!({}),
+            future_v3,
+            variant_two_tx(
+                &[discovery_payload(0x77, [0x42u8; DISCOVERY_TAG_BYTES])],
+                0x20,
+                true,
+            ),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(mixed.discoveries.len(), 1);
+    assert_eq!(mixed.discoveries[0].tx_index, 2);
+    assert_eq!(mixed.discoveries[0].action_pos, 102);
 
     // Non-verbose tx array.
     assert!(
@@ -463,15 +494,29 @@ fn enforces_fixed_opaque_payload_len_1600_and_block_action_cap() {
     assert_eq!(raw.actions[0].opaque_payload.len(), OPAQUE_PAYLOAD_LEN);
     assert_eq!(raw.actions[0].action_pos, 0);
 
-    let mut transactions = vec![json!({})];
+    // 331 actions (> ZIP 218 policy 330) still decode for forward compatibility;
+    // > MAX_BLOCK_ACTIONS_DECODE (4,096) fails the DoS ceiling.
+    let mut above_zip218 = vec![json!({})];
     for i in 0..=MAX_BLOCK_ACTIONS {
-        transactions.push(variant_two_tx(std::slice::from_ref(&entry), i as u8, false));
+        above_zip218.push(variant_two_tx(std::slice::from_ref(&entry), i as u8, false));
+    }
+    let decoded_331 = decode_verbose_block(&sample_block(
+        13,
+        (MAX_BLOCK_ACTIONS + 1) as u64,
+        above_zip218,
+    ))
+    .unwrap();
+    assert_eq!(decoded_331.discoveries.len(), MAX_BLOCK_ACTIONS + 1);
+
+    let mut over_dos_cap = vec![json!({})];
+    for i in 0..=MAX_BLOCK_ACTIONS_DECODE {
+        over_dos_cap.push(variant_two_tx(std::slice::from_ref(&entry), i as u8, false));
     }
     assert!(
         decode_verbose_block(&sample_block(
-            13,
-            (MAX_BLOCK_ACTIONS + 1) as u64,
-            transactions
+            14,
+            (MAX_BLOCK_ACTIONS_DECODE + 1) as u64,
+            over_dos_cap
         ))
         .is_err()
     );
