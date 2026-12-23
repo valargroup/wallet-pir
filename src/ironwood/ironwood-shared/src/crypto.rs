@@ -11,8 +11,9 @@ use crate::error::ProtocolError;
 use crate::protocol::{
     opaque_payload_entry_hash, KeyDigest, CHANNEL_TAG_DOMAIN, COMPACT_CIPHERTEXT_PREFIX_BYTES,
     DISCOVERY_ACTION_BYTES, DIVERSIFIER_BYTES, FIRST_CONTACT_TAG_DOMAIN, HYBRID_CONTEXT,
-    KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES, PERSONAL_CONTEXT_HASH, PERSONAL_KEM_SEED,
-    PERSONAL_NOTE_KEY, PERSONAL_OCK, PERSONAL_OVK_HYBRID, PK_D_BYTES,
+    KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES, PERSONAL_CONTEXT_HASH,
+    PERSONAL_DIVERSIFIED_KEM_SEED, PERSONAL_KEM_SEED, PERSONAL_NOTE_KEY, PERSONAL_OCK,
+    PERSONAL_OVK_HYBRID, PK_D_BYTES,
 };
 use crate::table::DiscoveryTag;
 
@@ -108,15 +109,21 @@ pub fn default_context_hash() -> [u8; 32] {
     derive_context_hash(HYBRID_CONTEXT)
 }
 
-/// Deterministically derives the 64-byte FIPS 203 `(d || z)` ML-KEM-1024 seed from `sk_hybrid`:
-/// `BLAKE2b-512("ZakuraIwHybKemSd", sk_hybrid || scope || diversifier_index_le)`.
+/// Deterministically derives the canonical account-level 64-byte FIPS 203 `(d || z)`
+/// ML-KEM-1024 seed from `sk_hybrid`: `BLAKE2b-512("ZakuraIwHybKemSd", sk_hybrid)`.
+pub fn derive_account_kem_seed(sk_hybrid: &[u8; 32]) -> [u8; 64] {
+    blake2b_hash(&PERSONAL_KEM_SEED, &[sk_hybrid])
+}
+
+/// Deterministically derives a per-diversifier 64-byte FIPS 203 `(d || z)` ML-KEM-1024 seed
+/// from `sk_hybrid`: `BLAKE2b-512("ZakuraIwDivKemSd", sk_hybrid || scope || diversifier_index_le)`.
 pub fn derive_diversified_kem_seed(
     sk_hybrid: &[u8; 32],
     scope: KemDerivationScope,
     diversifier_index: u32,
 ) -> [u8; 64] {
     blake2b_hash(
-        &PERSONAL_KEM_SEED,
+        &PERSONAL_DIVERSIFIED_KEM_SEED,
         &[sk_hybrid, &[scope as u8], &diversifier_index.to_le_bytes()],
     )
 }
