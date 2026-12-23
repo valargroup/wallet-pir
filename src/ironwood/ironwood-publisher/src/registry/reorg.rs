@@ -50,14 +50,13 @@ impl RegistryPublisher {
         self.current_height = Some(common_ancestor_height);
         self.reset_tables_after_reorg(common_ancestor_height, target_count);
 
-        let evicted_entries_count = old_count - target_count;
+        let evicted_entries_count = (old_count - target_count) as u32;
         if common_ancestor_height < previous_height {
             self.metrics.reorgs_count += 1;
             self.metrics.entries_evicted_by_reorg_count += u64::from(evicted_entries_count);
-            let target = self
-                .catch_up_target_height
-                .map_or(previous_height, |prev| prev.max(previous_height));
-            self.catch_up_target_height = Some(target);
+            // Clear stale target so shorter canonical forks never deadlock catch-up (PIR-M3).
+            self.catch_up_target_height = None;
+            self.catching_up = true;
             tracing::warn!(
                 previous_height,
                 common_ancestor_height,
@@ -98,25 +97,25 @@ impl RegistryPublisher {
         Ok(())
     }
 
-    fn reset_tables_after_reorg(&mut self, common_ancestor_height: u32, target_count: u32) {
-        let prev_published_counts: Vec<u32> = (0..self.config.data_tables_capacity_max)
+    fn reset_tables_after_reorg(&mut self, common_ancestor_height: u32, target_count: u64) {
+        let len = self.table_lifecycle.len();
+        let prev_published_counts: Vec<u32> = (0..len)
             .map(|ti| {
                 self.publications
                     .active()
-                    .and_then(|snap| snap.table(ti))
+                    .and_then(|snap| snap.table(ti as u32))
                     .map_or(0, |meta| meta.entries_count)
             })
             .collect();
 
-        for table_index in 0..self.config.data_tables_capacity_max {
-            let lifecycle = &mut self.table_lifecycle[table_index as usize];
-            let new_entries = table_entries_count_for_total(target_count, table_index);
+        for (table_index, lifecycle) in self.table_lifecycle.iter_mut().enumerate() {
+            let new_entries = table_entries_count_for_total(target_count, table_index as u32);
             if let Some(close_height) = lifecycle.close_height {
                 if close_height > common_ancestor_height {
                     lifecycle.close_height = None;
                 }
             }
-            if new_entries < prev_published_counts[table_index as usize] {
+            if new_entries < prev_published_counts[table_index] {
                 lifecycle.invalidated_by_reorg = true;
             }
         }

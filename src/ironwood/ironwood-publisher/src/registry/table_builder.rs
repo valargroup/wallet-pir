@@ -91,13 +91,12 @@ pub(super) fn validate_block_actions_bounds(
 }
 
 /// Computes the populated entry count (`0..=20,480`) for `table_index` given `total_entries_count`.
-pub(super) fn table_entries_count_for_total(total_entries_count: u32, table_index: u32) -> u32 {
+pub(super) fn table_entries_count_for_total(total_entries_count: u64, table_index: u32) -> u32 {
     let table_start = u64::from(table_index) * u64::from(DATA_TABLE_ENTRIES_COUNT_MAX);
-    let total_u64 = u64::from(total_entries_count);
-    if total_u64 <= table_start {
+    if total_entries_count <= table_start {
         0
     } else {
-        (total_u64 - table_start).min(u64::from(DATA_TABLE_ENTRIES_COUNT_MAX)) as u32
+        (total_entries_count - table_start).min(u64::from(DATA_TABLE_ENTRIES_COUNT_MAX)) as u32
     }
 }
 
@@ -119,11 +118,11 @@ pub(super) fn build_registry_table_buffer(
         _ => (vec![0u8; TABLE_BYTES as usize], 0),
     };
 
-    let table_base_rank = table_index * DATA_TABLE_ENTRIES_COUNT_MAX;
+    let table_base_rank = u64::from(table_index) * u64::from(DATA_TABLE_ENTRIES_COUNT_MAX);
     let row_bytes_usize = ROW_BYTES as usize;
 
     for local_rank in write_start..entries_count {
-        let global_rank = table_base_rank + local_rank;
+        let global_rank = (table_base_rank + u64::from(local_rank)) as usize;
         let row_index = local_rank / DATA_ROW_ENTRIES_COUNT_MAX;
         let slot_index = local_rank % DATA_ROW_ENTRIES_COUNT_MAX;
         let row_start = (row_index as usize) * row_bytes_usize;
@@ -132,7 +131,7 @@ pub(super) fn build_registry_table_buffer(
             .try_into()
             .expect("row slice equals ROW_BYTES");
 
-        let entry = &entries[global_rank as usize];
+        let entry = &entries[global_rank];
         write_data_entry_slot(
             row_buf,
             table_index,

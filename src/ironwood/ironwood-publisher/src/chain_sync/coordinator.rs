@@ -1,6 +1,7 @@
-//! Phased chain synchronization coordinator reconciling forks, replaying
-//! canonical NU9 blocks, committing durable PIR publications, and gating
-//! `catching_up` (`HTTP 503`) across Registry and Discovery.
+//! Phased chain synchronization coordinator reconciling forks independently per product,
+//! handling activation-block forks and shorter canonical chains, committing durable PIR
+//! publications, and maintaining split `registry_catching_up` / `discovery_catching_up`
+//! (`HTTP 503`) gates (`PIR-C4`, `PIR-H12`, `PIR-M3`).
 
 use std::collections::HashMap;
 
@@ -30,7 +31,11 @@ pub struct ChainSyncOutcome {
     pub registry_published: bool,
     /// `true` iff a new Payment Discovery publication was committed during this pass.
     pub discovery_published: bool,
-    /// Current `catching_up` (`HTTP 503`) gate state after the pass completes.
+    /// Current PKI Registry `catching_up` (`HTTP 503`) gate state after the pass completes.
+    pub registry_catching_up: bool,
+    /// Current Payment Discovery `catching_up` (`HTTP 503`) gate state after the pass completes.
+    pub discovery_catching_up: bool,
+    /// `true` iff either product gate is currently catching up.
     pub is_catching_up: bool,
 }
 
@@ -83,14 +88,14 @@ impl IronwoodChainCoordinator {
         &mut self.store
     }
 
-    /// Synchronizes both engines from `source` up to `anchor_height = tip_height - 2`
+    /// Synchronizes both engines independently from `source` up to `anchor_height = tip_height - 2`
     /// (3 inclusive confirmations):
-    /// - [`RegistryPublisher`] advances to `latest_publish_anchor(tip_height, activation)`
-    ///   (unconditional 4-block tick alignment `<= tip - 2`).
+    /// - [`RegistryPublisher`] advances to `latest_publish_anchor(tip_height, activation)`.
     /// - [`DiscoveryPublisher`] advances to `target_anchor = tip_height - 2`.
     ///
-    /// Keeps `store.is_catching_up() == true` (`HTTP 503`) during cold replay and reorgs
-    /// until both engines reach their canonical targets and persist all PIR artifacts.
+    /// Normal forward advancement keeps serving the last valid fresh publication on each product.
+    /// Cold start, fork rollback, or a per-product replay/publish error closes only that
+    /// product's gate without taking the sibling product offline (`PIR-C4`).
     pub async fn sync_to_tip<S: IronwoodChainSource>(
         &mut self,
         source: &S,
@@ -101,14 +106,34 @@ impl IronwoodChainCoordinator {
             return Ok(ChainSyncOutcome {
                 tip_height,
                 target_anchor_height: None,
+                registry_catching_up: self.store.is_registry_catching_up(),
+                discovery_catching_up: self.store.is_discovery_catching_up(),
                 is_catching_up: self.store.is_catching_up(),
                 ..Default::default()
             });
         };
         if target_anchor < activation {
+            if self
+                .registry
+                .current_height()
+                .is_some_and(|h| h >= activation)
+            {
+                self.registry.reset_to_pre_activation();
+                self.store.set_registry_catching_up(true)?;
+            }
+            if self
+                .discovery
+                .last_height()
+                .is_some_and(|h| h >= activation)
+            {
+                self.discovery.reset_to_pre_activation();
+                self.store.set_discovery_catching_up(true)?;
+            }
             return Ok(ChainSyncOutcome {
                 tip_height,
                 target_anchor_height: Some(target_anchor),
+                registry_catching_up: self.store.is_registry_catching_up(),
+                discovery_catching_up: self.store.is_discovery_catching_up(),
                 is_catching_up: self.store.is_catching_up(),
                 ..Default::default()
             });
@@ -121,103 +146,110 @@ impl IronwoodChainCoordinator {
             target_anchor_height: Some(target_anchor),
             ..Default::default()
         };
+        let mut fetched_blocks: HashMap<u32, IronwoodBlockPayloads> = HashMap::new();
+        let mut first_err: Option<PublisherError> = None;
 
-        // Phase 1: Reconcile committed heights against canonical hashes and roll back any fork.
-        outcome.reorg_common_ancestor = self
-            .reconcile_forks(source, target_registry_tick, target_anchor)
-            .await?;
+        // Product 1: PKI Registry (isolated error & gate handling).
+        match self
+            .sync_registry_product(
+                source,
+                activation,
+                target_registry_tick,
+                &mut fetched_blocks,
+            )
+            .await
+        {
+            Ok((anc, published)) => {
+                outcome.reorg_common_ancestor = anc;
+                outcome.registry_published = published;
+            }
+            Err(err) => {
+                let _ = self.store.set_registry_catching_up(true);
+                first_err = Some(err);
+            }
+        }
 
-        // Phase 2: Close the serving gate if either engine trails its target anchor.
-        self.engage_catch_up_if_behind(target_registry_tick, target_anchor)?;
+        // Product 2: Payment Discovery (isolated error & gate handling).
+        match self
+            .sync_discovery_product(source, activation, target_anchor, &mut fetched_blocks)
+            .await
+        {
+            Ok((anc, published)) => {
+                if let Some(a) = anc {
+                    outcome.reorg_common_ancestor = Some(match outcome.reorg_common_ancestor {
+                        Some(prev) => prev.min(a),
+                        None => a,
+                    });
+                }
+                outcome.discovery_published = published;
+            }
+            Err(err) => {
+                let _ = self.store.set_discovery_catching_up(true);
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
 
-        // Phase 3: Fetch required blocks once and replay each engine contiguously.
-        outcome.blocks_ingested = self
-            .replay_to_targets(source, activation, target_registry_tick, target_anchor)
-            .await?;
+        outcome.blocks_ingested = fetched_blocks.len() as u32;
+        outcome.registry_catching_up = self.store.is_registry_catching_up();
+        outcome.discovery_catching_up = self.store.is_discovery_catching_up();
+        outcome.is_catching_up = outcome.registry_catching_up || outcome.discovery_catching_up;
 
-        // Phase 4: Publish updated snapshots and open the serving gate only after both commit.
-        let (reg_pub, disc_pub) = self.publish_if_changed(target_registry_tick, target_anchor)?;
-        outcome.registry_published = reg_pub;
-        outcome.discovery_published = disc_pub;
-        outcome.is_catching_up = self.store.is_catching_up();
+        if let Some(err) = first_err {
+            return Err(err);
+        }
         Ok(outcome)
     }
 
-    async fn reconcile_forks<S: IronwoodChainSource>(
+    async fn sync_registry_product<S: IronwoodChainSource>(
         &mut self,
         source: &S,
+        activation: u32,
         target_registry_tick: u32,
-        target_anchor: u32,
-    ) -> Result<Option<u32>, PublisherError> {
-        let mut common_ancestor_seen: Option<u32> = None;
+        fetched_blocks: &mut HashMap<u32, IronwoodBlockPayloads>,
+    ) -> Result<(Option<u32>, bool), PublisherError> {
+        let mut anc_seen = None;
+        let mut forked = false;
         if let Some(reg_height) = self.registry.current_height() {
             let check = reg_height.min(target_registry_tick);
             let local_hash = self.registry.block_state(check).map(|s| s.block_hash);
             let canonical_hash = source.block_hash_at(check).await?;
             if reg_height > target_registry_tick || local_hash != Some(canonical_hash) {
-                let anc = self.find_registry_common_ancestor(source, check).await?;
-                self.store.set_catching_up(true)?;
-                self.registry.reorg_to(anc)?;
-                common_ancestor_seen = Some(anc);
+                forked = true;
+                self.store.set_registry_catching_up(true)?;
+                match self.find_registry_common_ancestor(source, check).await? {
+                    Some(anc) => {
+                        self.registry.reorg_to(anc)?;
+                        anc_seen = Some(anc);
+                    }
+                    None => {
+                        // Activation block itself forked: reset to pre-activation and replay (PIR-H12).
+                        self.registry.reset_to_pre_activation();
+                        anc_seen = Some(activation.saturating_sub(1));
+                    }
+                }
             }
         }
-        if let Some(disc_height) = self.discovery.last_height() {
-            let check = disc_height.min(target_anchor);
-            let local_hash = self.discovery.block_hash_at(check);
-            let canonical_hash = source.block_hash_at(check).await?;
-            if disc_height > target_anchor || local_hash != Some(canonical_hash) {
-                let anc = self.find_discovery_common_ancestor(source, check).await?;
-                self.store.set_catching_up(true)?;
-                self.discovery.reorg_to(anc)?;
-                common_ancestor_seen = Some(match common_ancestor_seen {
-                    Some(prev) => prev.min(anc),
-                    None => anc,
-                });
-            }
-        }
-        Ok(common_ancestor_seen)
-    }
 
-    fn engage_catch_up_if_behind(
-        &mut self,
-        target_registry_tick: u32,
-        target_anchor: u32,
-    ) -> Result<(), PublisherError> {
         let reg_behind = self
             .registry
             .current_height()
             .is_none_or(|h| h < target_registry_tick);
-        let disc_behind = self
-            .discovery
-            .last_height()
-            .is_none_or(|h| h < target_anchor);
-        if reg_behind || disc_behind {
-            self.store.set_catching_up(true)?;
-            if reg_behind {
-                self.registry.begin_catch_up(target_registry_tick);
+        if reg_behind {
+            // Only close the serving gate on cold start or fork; keep serving during normal advance.
+            if forked || self.store.active_registry().is_none() {
+                self.store.set_registry_catching_up(true)?;
             }
-            if disc_behind {
-                self.discovery.begin_catch_up(target_anchor);
-            }
+            self.registry.begin_catch_up(target_registry_tick);
         }
-        Ok(())
-    }
-
-    async fn replay_to_targets<S: IronwoodChainSource>(
-        &mut self,
-        source: &S,
-        activation: u32,
-        target_registry_tick: u32,
-        target_anchor: u32,
-    ) -> Result<u32, PublisherError> {
-        let mut fetched_blocks: HashMap<u32, IronwoodBlockPayloads> = HashMap::new();
 
         let mut next_reg = self.registry.current_height().map_or(activation, |h| h + 1);
         while next_reg <= target_registry_tick {
-            let block = fetch_block_cached(source, &mut fetched_blocks, next_reg).await?;
+            let block = fetch_block_cached(source, fetched_blocks, next_reg).await?;
             if let Some(prev_hash) = self.registry.current_block_hash() {
                 if block.prev_block_hash != prev_hash {
-                    self.store.set_catching_up(true)?;
+                    self.store.set_registry_catching_up(true)?;
                     return Err(PublisherError::ChainSync(format!(
                         "block {next_reg} prev_block_hash diverged mid-replay"
                     )));
@@ -227,13 +259,80 @@ impl IronwoodChainCoordinator {
             next_reg += 1;
         }
 
+        let mut registry_published = false;
+        if self.registry.current_height() == Some(target_registry_tick) {
+            self.registry.finish_catch_up();
+            if self.registry.can_publish_tick() {
+                let reg_hash = self.registry.current_block_hash();
+                let reg_running = self.registry.running_hash();
+                let needs_reg_pub = self.store.active_registry().is_none_or(|active| {
+                    active.map.anchor_height != target_registry_tick
+                        || reg_hash.is_some_and(|h| active.map.anchor_hash != h)
+                        || active.map.running_hash != reg_running
+                });
+                if needs_reg_pub {
+                    self.registry.publish_tick()?;
+                    self.store
+                        .publish_registry_snapshot(&self.registry_engine, &self.registry)?;
+                    registry_published = true;
+                }
+            }
+        }
+
+        if !self.registry.is_catching_up() && self.store.active_registry().is_some() {
+            self.store.set_registry_catching_up(false)?;
+        }
+        Ok((anc_seen, registry_published))
+    }
+
+    async fn sync_discovery_product<S: IronwoodChainSource>(
+        &mut self,
+        source: &S,
+        activation: u32,
+        target_anchor: u32,
+        fetched_blocks: &mut HashMap<u32, IronwoodBlockPayloads>,
+    ) -> Result<(Option<u32>, bool), PublisherError> {
+        let mut anc_seen = None;
+        let mut forked = false;
+        if let Some(disc_height) = self.discovery.last_height() {
+            let check = disc_height.min(target_anchor);
+            let local_hash = self.discovery.block_hash_at(check);
+            let canonical_hash = source.block_hash_at(check).await?;
+            if disc_height > target_anchor || local_hash != Some(canonical_hash) {
+                forked = true;
+                self.store.set_discovery_catching_up(true)?;
+                match self.find_discovery_common_ancestor(source, check).await? {
+                    Some(anc) => {
+                        self.discovery.reorg_to(anc)?;
+                        anc_seen = Some(anc);
+                    }
+                    None => {
+                        // Activation block itself forked: reset to pre-activation and replay (PIR-H12).
+                        self.discovery.reset_to_pre_activation();
+                        anc_seen = Some(activation.saturating_sub(1));
+                    }
+                }
+            }
+        }
+
+        let disc_behind = self
+            .discovery
+            .last_height()
+            .is_none_or(|h| h < target_anchor);
+        if disc_behind {
+            if forked || self.store.active_discovery().is_none() {
+                self.store.set_discovery_catching_up(true)?;
+            }
+            self.discovery.begin_catch_up(target_anchor);
+        }
+
         let mut next_disc = self.discovery.last_height().map_or(activation, |h| h + 1);
         while next_disc <= target_anchor {
-            let block = fetch_block_cached(source, &mut fetched_blocks, next_disc).await?;
+            let block = fetch_block_cached(source, fetched_blocks, next_disc).await?;
             if self.discovery.last_height().is_some()
                 && block.prev_block_hash != self.discovery.last_block_hash()
             {
-                self.store.set_catching_up(true)?;
+                self.store.set_discovery_catching_up(true)?;
                 return Err(PublisherError::ChainSync(format!(
                     "discovery block {next_disc} prev_block_hash diverged mid-replay"
                 )));
@@ -242,35 +341,7 @@ impl IronwoodChainCoordinator {
             next_disc += 1;
         }
 
-        Ok(fetched_blocks.len() as u32)
-    }
-
-    fn publish_if_changed(
-        &mut self,
-        target_registry_tick: u32,
-        target_anchor: u32,
-    ) -> Result<(bool, bool), PublisherError> {
-        let mut registry_published = false;
         let mut discovery_published = false;
-
-        if self.registry.current_height() == Some(target_registry_tick)
-            && self.registry.can_publish_tick()
-        {
-            let reg_hash = self.registry.current_block_hash();
-            let reg_running = self.registry.running_hash();
-            let needs_reg_pub = self.store.active_registry().is_none_or(|active| {
-                active.map.anchor_height != target_registry_tick
-                    || reg_hash.is_some_and(|h| active.map.anchor_hash != h)
-                    || active.map.running_hash != reg_running
-            });
-            if needs_reg_pub {
-                self.registry.publish_tick()?;
-                self.store
-                    .publish_registry_snapshot(&self.registry_engine, &self.registry)?;
-                registry_published = true;
-            }
-        }
-
         if self.discovery.last_height() == Some(target_anchor) {
             self.discovery.finish_catch_up();
             let disc_hash = self.discovery.last_block_hash();
@@ -287,34 +358,33 @@ impl IronwoodChainCoordinator {
             }
         }
 
-        if !self.registry.is_catching_up()
-            && !self.discovery.is_catching_up()
-            && self.store.active_registry().is_some()
-            && self.store.active_discovery().is_some()
-        {
-            self.store.set_catching_up(false)?;
+        if !self.discovery.is_catching_up() && self.store.active_discovery().is_some() {
+            self.store.set_discovery_catching_up(false)?;
         }
-
-        Ok((registry_published, discovery_published))
+        Ok((anc_seen, discovery_published))
     }
 
     async fn find_registry_common_ancestor<S: IronwoodChainSource>(
         &self,
         source: &S,
         start_height: u32,
-    ) -> Result<u32, PublisherError> {
+    ) -> Result<Option<u32>, PublisherError> {
+        let activation = self.registry.config().activation_height;
         let min_height = start_height
             .saturating_sub(FINALITY_DEPTH_BLOCKS)
-            .max(self.registry.config().activation_height);
+            .max(activation);
         let mut h = start_height;
         loop {
             if let Some(local) = self.registry.block_state(h) {
                 let canonical = source.block_hash_at(h).await?;
                 if local.block_hash == canonical {
-                    return Ok(h);
+                    return Ok(Some(h));
                 }
             }
             if h == min_height {
+                if min_height == activation {
+                    return Ok(None);
+                }
                 return Err(PublisherError::ChainSync(format!(
                     "unable to locate registry common ancestor within finality depth (min_height={min_height})"
                 )));
@@ -327,19 +397,23 @@ impl IronwoodChainCoordinator {
         &self,
         source: &S,
         start_height: u32,
-    ) -> Result<u32, PublisherError> {
+    ) -> Result<Option<u32>, PublisherError> {
+        let activation = self.discovery.config().activation_height;
         let min_height = start_height
             .saturating_sub(FINALITY_DEPTH_BLOCKS)
-            .max(self.discovery.config().activation_height);
+            .max(activation);
         let mut h = start_height;
         loop {
             if let Some(local_hash) = self.discovery.block_hash_at(h) {
                 let canonical = source.block_hash_at(h).await?;
                 if local_hash == canonical {
-                    return Ok(h);
+                    return Ok(Some(h));
                 }
             }
             if h == min_height {
+                if min_height == activation {
+                    return Ok(None);
+                }
                 return Err(PublisherError::ChainSync(format!(
                     "unable to locate discovery common ancestor within finality depth (min_height={min_height})"
                 )));

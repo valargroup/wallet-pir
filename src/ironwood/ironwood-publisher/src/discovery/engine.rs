@@ -48,6 +48,18 @@ impl DiscoveryPublisher {
         })
     }
 
+    /// Resets engine state back to pre-activation so a forked activation block can be replayed.
+    pub fn reset_to_pre_activation(&mut self) {
+        self.entries.clear();
+        self.ring = DiscoveryFinalityRing::new();
+        self.spans.clear();
+        self.last_height = None;
+        self.last_block_hash = [0u8; 32];
+        self.running_hash = discovery_running_hash_initial();
+        self.catching_up = true;
+        self.catch_up_target_height = None;
+    }
+
     /// Returns the immutable startup configuration.
     #[inline]
     pub fn config(&self) -> DiscoveryConfig {
@@ -73,8 +85,8 @@ impl DiscoveryPublisher {
 
     /// Returns the cumulative number of indexed discovery entries across all active spans.
     #[inline]
-    pub fn total_entries_count(&self) -> u32 {
-        self.entries.len() as u32
+    pub fn total_entries_count(&self) -> u64 {
+        self.entries.len() as u64
     }
 
     /// Returns the cumulative count of malformed (zero-tag) discovery actions skipped.
@@ -110,16 +122,14 @@ impl DiscoveryPublisher {
         self.catch_up_target_height
     }
 
-    /// Engages or monotonically raises catch-up mode until `target_anchor_height` is reached.
+    /// Sets the catch-up target anchor height to the live canonical target (allowing
+    /// recovery to a shorter canonical fork without latching to a stale higher pre-reorg height).
     pub fn begin_catch_up(&mut self, target_anchor_height: u32) {
-        let effective = self
-            .catch_up_target_height
-            .map_or(target_anchor_height, |prev| prev.max(target_anchor_height));
-        if self.last_height.is_some_and(|h| h >= effective) {
+        if self.last_height.is_some_and(|h| h >= target_anchor_height) {
             self.catch_up_target_height = None;
             self.catching_up = false;
         } else {
-            self.catch_up_target_height = Some(effective);
+            self.catch_up_target_height = Some(target_anchor_height);
             self.catching_up = true;
         }
     }

@@ -147,6 +147,7 @@ fn registry_reorg_rollback_and_genesis_replay_parity() {
         live.publish_tick(),
         Err(RegistryError::CatchingUp { .. })
     ));
+    live.begin_catch_up(108);
 
     // Replay Fork B: blocks 105..=108.
     live.ingest_nu9_block(
@@ -342,24 +343,27 @@ fn registry_rejects_reorg_beyond_finality_depth() {
 
 #[test]
 fn discovery_adaptive_day_seal_and_count_seal() {
-    // 1. Day-seal trigger: 3,456 consecutive blocks seal span 0 even with 0 entries.
+    // 1. Quiet empty chain stays open instead of creating empty daily spans (Item 2 / PIR-C2).
     let cfg = DiscoveryConfig::new(TEST_GENESIS, 100, 4).unwrap();
     let mut day_pub = DiscoveryPublisher::new(cfg).unwrap();
-    for offset in 0..DISCOVERY_SPAN_BLOCKS_MAX {
+    for offset in 0..(DISCOVERY_SPAN_BLOCKS_MAX + 50) {
         let h = 100 + offset;
         let out = day_pub.ingest_block(h, block_hash(0, h), &[]).unwrap();
-        if offset + 1 < DISCOVERY_SPAN_BLOCKS_MAX {
-            assert!(!out.span_sealed_on_block);
-        } else {
-            assert!(out.span_sealed_on_block);
-        }
+        assert!(!out.span_sealed_on_block);
     }
     assert_eq!(day_pub.active_epochs_count(), 1);
-    assert_eq!(
-        day_pub.epoch_bounds(0).unwrap(),
-        (100, 100 + DISCOVERY_SPAN_BLOCKS_MAX - 1, true)
-    );
-    let next_h = 100 + DISCOVERY_SPAN_BLOCKS_MAX;
+    let seal_h = 100 + DISCOVERY_SPAN_BLOCKS_MAX + 50;
+    let first_payload = make_discovery_payload([0x99u8; 32], 1);
+    let sealed_out = day_pub
+        .ingest_block(
+            seal_h,
+            block_hash(0, seal_h),
+            &[disc_action(1, 0, 1, first_payload.as_slice())],
+        )
+        .unwrap();
+    assert!(sealed_out.span_sealed_on_block);
+    assert_eq!(day_pub.epoch_bounds(0).unwrap(), (100, seal_h, true));
+    let next_h = seal_h + 1;
     let out = day_pub
         .ingest_block(next_h, block_hash(0, next_h), &[])
         .unwrap();
@@ -433,19 +437,19 @@ fn discovery_bucket_segments_overflow_reorg_and_genesis_parity() {
 
     let built_a = live.build_span_tables(0).unwrap();
     assert_eq!(built_a.n_buckets, 1);
-    assert_eq!(built_a.scope_seed, 0);
-    assert_eq!(built_a.segments.len(), 3);
-    assert_eq!(built_a.segments[0].entries_count, 4);
-    assert_eq!(built_a.segments[1].entries_count, 4);
-    assert_eq!(built_a.segments[2].entries_count, 1);
+    assert_eq!(built_a.segments.len(), 1);
+    assert_eq!(built_a.pir_entries_count, 4);
+    assert_eq!(built_a.spill_entries_count, 5);
+    assert_eq!(built_a.entries_count, 9);
 
     // Reorg back to 50 -> rolls back to 6 entries and closes catch-up gate.
     let reorg = live.reorg_to(50).unwrap();
     assert_eq!(reorg.truncated_entries_count, 3);
     assert!(reorg.is_catching_up);
     assert_eq!(live.epoch_entries_count(0).unwrap(), 6);
+    live.begin_catch_up(51);
 
-    // Replay Fork B at 51 with 1 entry -> total 7 (4 in seg 0, 3 in seg 1), matches fresh replay.
+    // Replay Fork B at 51 with 1 entry -> total 7 (4 in PIR seg 0, 3 in spill), matches fresh replay.
     let b51b_payload = make_discovery_payload(hot_tag, 999);
     let b51b_actions = [disc_action(1, 0, 30, b51b_payload.as_slice())];
     live.ingest_block(51, block_hash(2, 51), &b51b_actions)
@@ -463,10 +467,10 @@ fn discovery_bucket_segments_overflow_reorg_and_genesis_parity() {
     let live_built = live.build_span_tables(0).unwrap();
     let fresh_built = fresh.build_span_tables(0).unwrap();
     assert_eq!(live.running_hash(), fresh.running_hash());
-    assert_eq!(live_built.segments.len(), 2);
+    assert_eq!(live_built.segments.len(), 1);
     assert_eq!(live_built, fresh_built);
-    assert_eq!(live_built.segments[0].entries_count, 4);
-    assert_eq!(live_built.segments[1].entries_count, 3);
+    assert_eq!(live_built.pir_entries_count, 4);
+    assert_eq!(live_built.spill_entries_count, 3);
 
     assert!(matches!(
         live.reorg_to(52),
@@ -892,8 +896,8 @@ mod chain_tests {
             network: "regtest".to_owned(),
             genesis_hash_hex: hex::encode(TEST_GENESIS),
             activation_height: 100,
-            data_tables_capacity_max: 4,
-            discovery_epochs_capacity_max: 4,
+            data_tables_capacity_max: None,
+            discovery_epochs_capacity_max: None,
             native_p8: false,
         };
         valid.validate().unwrap();
@@ -905,5 +909,137 @@ mod chain_tests {
         let mut bad_hex = valid;
         bad_hex.genesis_hash_hex = "ZZ".repeat(32);
         assert!(bad_hex.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn priority2_spill_33_tags_dynamic_growth_split_gates_shorter_fork_and_activation_reorg()
+    {
+        // 1. Dynamic growth past 16 spans & Registry 2^32 capacity validation (PIR-C2 / PIR-C3).
+        let unbounded_reg = RegistryConfig::unbounded("regtest", TEST_GENESIS, 100);
+        assert_eq!(
+            unbounded_reg.validate().unwrap(),
+            ironwood_shared::REGISTRY_MAX_TOTAL_ENTRIES
+        );
+        let mut unbounded_disc =
+            DiscoveryPublisher::new(DiscoveryConfig::unbounded(TEST_GENESIS, 100)).unwrap();
+        let mut h = 100u32;
+        for span_idx in 0..20u32 {
+            let p = make_discovery_payload([span_idx.wrapping_add(1) as u8; 32], span_idx);
+            unbounded_disc
+                .ingest_block(
+                    h,
+                    block_hash(0, h),
+                    &[disc_action(1, 0, u64::from(h), p.as_slice())],
+                )
+                .unwrap();
+            h += 1;
+            for _ in 1..DISCOVERY_SPAN_BLOCKS_MAX {
+                unbounded_disc
+                    .ingest_block(h, block_hash(0, h), &[])
+                    .unwrap();
+                h += 1;
+            }
+        }
+        assert!(unbounded_disc.active_epochs_count() >= 20);
+
+        // 2. 33 identical tags through coordinator publish cleanly with public spill file (PIR-C1).
+        let dir = tempfile::tempdir().unwrap();
+        let store = IronwoodPublicationStore::open(dir.path()).unwrap();
+        let reg = RegistryPublisher::new(
+            RegistryConfig::unbounded("regtest", TEST_GENESIS, 100).with_dedup_seed((1, 2)),
+        )
+        .unwrap();
+        let disc = DiscoveryPublisher::new(DiscoveryConfig::unbounded(TEST_GENESIS, 100)).unwrap();
+        let mut coord = IronwoodChainCoordinator::new(
+            reg,
+            disc,
+            IronwoodPirEngine::mock(PirDomain::Registry, TEST_GENESIS),
+            IronwoodPirEngine::mock(PirDomain::Discovery, TEST_GENESIS),
+            store,
+        );
+
+        let source = MockChainSource::new();
+        let hot_tag = [0x99u8; 32];
+        let mut prev = block_hash(0, 99);
+        for height in 100..=110 {
+            let mut blk = mk_block(1, height, prev, None, None);
+            if height == 105 {
+                blk.discoveries = (0..33u32)
+                    .map(|i| DiscoveryPayload {
+                        height,
+                        tx_index: 2,
+                        action_index: i,
+                        action_pos: 1000 + u64::from(i),
+                        nullifier: [0x01; 32],
+                        cmx: [0x02; 32],
+                        ephemeral_key: [0x03; 32],
+                        enc_ciphertext_prefix: [0x04; 52],
+                        kem_ciphertext: [0x11; KEM_CIPHERTEXT_BYTES as usize],
+                        tag: hot_tag,
+                    })
+                    .collect();
+                blk.ironwood_tree_size = 1033;
+            }
+            prev = blk.block_hash;
+            source.put(blk);
+        }
+
+        let out = coord.sync_to_tip(&source, 110).await.unwrap();
+        assert!(!out.registry_catching_up);
+        assert!(!out.discovery_catching_up);
+        let active_disc = coord.store().active_discovery().unwrap();
+        let ep0 = &active_disc.epochs[0].descriptor;
+        assert_eq!(ep0.entries_count, 33);
+        assert_eq!(ep0.pir_entries_count, 4);
+        assert_eq!(ep0.spill_entries_count, 29);
+        assert!(active_disc.epochs[0].spill_object.is_some());
+
+        // 3. Shorter canonical fork rollback clears catch-up and publishes at tip 106 (PIR-M3).
+        let mut prev_short = block_hash(1, 102);
+        for height in 103..=106 {
+            let blk = mk_block(3, height, prev_short, None, Some([0x77u8; 32]));
+            prev_short = blk.block_hash;
+            source.put(blk);
+        }
+        let out_short = coord.sync_to_tip(&source, 106).await.unwrap();
+        assert_eq!(out_short.target_anchor_height, Some(104));
+        assert!(!out_short.registry_catching_up);
+        assert!(!out_short.discovery_catching_up);
+        assert_eq!(
+            coord.store().active_discovery().unwrap().map.anchor_height,
+            104
+        );
+
+        // 4. Activation-block fork resets to pre-activation and replays cleanly (PIR-H12).
+        let mut prev_act = block_hash(0, 99);
+        for height in 100..=106 {
+            let blk = mk_block(4, height, prev_act, Some(&make_valid_ek(height)), None);
+            prev_act = blk.block_hash;
+            source.put(blk);
+        }
+        let out_act = coord.sync_to_tip(&source, 106).await.unwrap();
+        assert!(!out_act.registry_catching_up);
+        assert!(!out_act.discovery_catching_up);
+        assert_eq!(
+            coord.store().active_registry().unwrap().map.anchor_height,
+            104
+        );
+        assert_eq!(
+            coord
+                .store()
+                .active_registry()
+                .unwrap()
+                .map
+                .total_entries_count,
+            5
+        );
+
+        // 5. Split catch-up gates: Discovery fault leaves Registry gate open (PIR-C4).
+        let bad_disc = mk_block(4, 105, block_hash(9, 104), None, Some([0xCC; 32]));
+        source.put(bad_disc);
+        let err = coord.sync_to_tip(&source, 107).await;
+        assert!(err.is_err());
+        assert!(!coord.store().is_registry_catching_up());
+        assert!(coord.store().is_discovery_catching_up());
     }
 }

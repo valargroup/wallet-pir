@@ -66,9 +66,9 @@ pub enum RegistryError {
     #[error("registry entry capacity exceeded: required {required_entries_count}, capacity {capacity_entries_max}")]
     CapacityExceeded {
         /// Projected total unique entries if the block were committed.
-        required_entries_count: u32,
-        /// Configured static entry ceiling (`data_tables_capacity_max * 20,480`).
-        capacity_entries_max: u32,
+        required_entries_count: u64,
+        /// Configured entry ceiling (`data_tables_capacity_max * 20,480`, or `2^32`).
+        capacity_entries_max: u64,
     },
 
     /// Rollback was requested before any block had been ingested.

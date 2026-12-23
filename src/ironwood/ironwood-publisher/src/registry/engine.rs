@@ -28,7 +28,7 @@ use crate::error::RegistryError;
 /// unconditionally at every 4-block publication tick.
 pub struct RegistryPublisher {
     pub(super) config: RegistryConfig,
-    pub(super) entries_capacity_max: u32,
+    pub(super) entries_capacity_max: u64,
     pub(super) entries: Vec<StoredEntry>,
     pub(super) dedup: KeyDedupIndex,
     pub(super) finality_ring: FinalityRing,
@@ -36,6 +36,7 @@ pub struct RegistryPublisher {
     pub(super) publications: RetainedRegistryRing,
     pub(super) running_hash: [u8; 32],
     pub(super) current_height: Option<u32>,
+    pub(super) catching_up: bool,
     pub(super) catch_up_target_height: Option<u32>,
     pub(super) metrics: RegistryMetrics,
 }
@@ -47,8 +48,6 @@ impl RegistryPublisher {
     pub fn new(config: RegistryConfig) -> Result<Self, RegistryError> {
         let entries_capacity_max = config.validate()?;
         let dedup = KeyDedupIndex::new(config.dedup_seed);
-        let table_lifecycle =
-            vec![TableLifecycle::default(); config.data_tables_capacity_max as usize];
 
         Ok(Self {
             config,
@@ -56,13 +55,27 @@ impl RegistryPublisher {
             entries: Vec::new(),
             dedup,
             finality_ring: FinalityRing::new(),
-            table_lifecycle,
+            table_lifecycle: Vec::new(),
             publications: RetainedRegistryRing::new(),
             running_hash: running_hash_initial(),
             current_height: None,
+            catching_up: false,
             catch_up_target_height: None,
             metrics: RegistryMetrics::default(),
         })
+    }
+
+    /// Resets engine state back to pre-activation so a forked activation block can be replayed.
+    pub fn reset_to_pre_activation(&mut self) {
+        self.entries.clear();
+        self.dedup = KeyDedupIndex::new(self.config.dedup_seed);
+        self.finality_ring = FinalityRing::new();
+        self.table_lifecycle.clear();
+        self.publications = RetainedRegistryRing::new();
+        self.running_hash = running_hash_initial();
+        self.current_height = None;
+        self.catching_up = true;
+        self.catch_up_target_height = None;
     }
 
     /// Returns the immutable startup configuration.
@@ -92,13 +105,13 @@ impl RegistryPublisher {
 
     /// Returns the number of unique canonical keys currently registered.
     #[inline]
-    pub fn total_entries_count(&self) -> u32 {
-        self.entries.len() as u32
+    pub fn total_entries_count(&self) -> u64 {
+        self.entries.len() as u64
     }
 
     /// Returns the configured maximum number of unique registered entries.
     #[inline]
-    pub fn entries_capacity_max(&self) -> u32 {
+    pub fn entries_capacity_max(&self) -> u64 {
         self.entries_capacity_max
     }
 
@@ -112,10 +125,10 @@ impl RegistryPublisher {
     /// (query servers MUST return `HTTP 503` while catching up).
     #[inline]
     pub fn is_catching_up(&self) -> bool {
-        let Some(target) = self.catch_up_target_height else {
-            return false;
-        };
-        self.current_height.is_none_or(|height| height < target)
+        self.catching_up
+            || self
+                .catch_up_target_height
+                .is_some_and(|target| self.current_height.is_none_or(|height| height < target))
     }
 
     /// Returns the active catch-up target anchor height, if catching up.
@@ -124,27 +137,29 @@ impl RegistryPublisher {
         self.catch_up_target_height
     }
 
-    /// Sets or monotonically raises the catch-up target anchor height.
-    ///
-    /// Never lowers an active catch-up target or drops below the last published
-    /// `anchor_height`. While `current_height < effective_target`, [`Self::is_catching_up`]
-    /// returns `true` and [`Self::publish_tick`] refuses to emit partial state.
+    /// Sets the catch-up target anchor height to the current canonical target (allowing
+    /// recovery to a shorter canonical fork without latching to a stale higher pre-reorg height).
     pub fn begin_catch_up(&mut self, target_anchor_height: u32) {
-        let mut effective_target = target_anchor_height;
-        if let Some(existing) = self.catch_up_target_height {
-            effective_target = effective_target.max(existing);
-        }
-        if let Some(active) = self.publications.active() {
-            effective_target = effective_target.max(active.anchor_height);
-        }
-
         if self
             .current_height
-            .is_some_and(|height| height >= effective_target)
+            .is_some_and(|height| height >= target_anchor_height)
         {
             self.catch_up_target_height = None;
+            self.catching_up = false;
         } else {
-            self.catch_up_target_height = Some(effective_target);
+            self.catch_up_target_height = Some(target_anchor_height);
+            self.catching_up = true;
+        }
+    }
+
+    /// Clears the catch-up gate if no unmet `catch_up_target_height` remains.
+    pub fn finish_catch_up(&mut self) {
+        if self
+            .catch_up_target_height
+            .is_none_or(|target| self.current_height.is_some_and(|h| h >= target))
+        {
+            self.catch_up_target_height = None;
+            self.catching_up = false;
         }
     }
 
@@ -193,12 +208,15 @@ impl RegistryPublisher {
     pub fn table_state(&self, table_index: u32) -> Option<TableState> {
         let anchor_height = self.current_height?;
         let total = self.total_entries_count();
-        let tables_count = total.div_ceil(DATA_TABLE_ENTRIES_COUNT_MAX);
-        if table_index >= tables_count {
+        let tables_count = total.div_ceil(u64::from(DATA_TABLE_ENTRIES_COUNT_MAX));
+        if u64::from(table_index) >= tables_count {
             return None;
         }
         let entries_count = table_entries_count_for_total(total, table_index);
-        let close_height = self.table_lifecycle[table_index as usize].close_height;
+        let close_height = self
+            .table_lifecycle
+            .get(table_index as usize)
+            .and_then(|l| l.close_height);
         TableState::from_geometry(entries_count, close_height, anchor_height).ok()
     }
 
@@ -239,10 +257,10 @@ impl RegistryPublisher {
     /// `activation_height + 4k`. Reuses unmodified 32 MiB table buffers across ticks and
     /// verifies strict `0x00` padding before hashing rebuilt tables.
     pub fn publish_tick(&mut self) -> Result<&PublishedRegistrySnapshot, RegistryError> {
-        if let Some(target_height) = self.catch_up_target_height {
+        if self.is_catching_up() {
             return Err(RegistryError::CatchingUp {
                 current_height: self.current_height,
-                target_height,
+                target_height: self.catch_up_target_height.unwrap_or(0),
             });
         }
         let Some(anchor_height) = self.current_height else {
@@ -264,7 +282,12 @@ impl RegistryPublisher {
         )?;
 
         let total_entries_count = self.total_entries_count();
-        let tables_count = total_entries_count.div_ceil(DATA_TABLE_ENTRIES_COUNT_MAX);
+        let tables_count =
+            total_entries_count.div_ceil(u64::from(DATA_TABLE_ENTRIES_COUNT_MAX)) as u32;
+        if (tables_count as usize) > self.table_lifecycle.len() {
+            self.table_lifecycle
+                .resize(tables_count as usize, TableLifecycle::default());
+        }
         let mut tables = Vec::with_capacity(tables_count as usize);
         let mut dirty_tables_count = 0u32;
 
@@ -275,8 +298,8 @@ impl RegistryPublisher {
             }
             tables.push(meta);
         }
-        for table_index in tables_count..self.config.data_tables_capacity_max {
-            self.table_lifecycle[table_index as usize].invalidated_by_reorg = false;
+        for lifecycle in self.table_lifecycle.iter_mut().skip(tables_count as usize) {
+            lifecycle.invalidated_by_reorg = false;
         }
 
         let snapshot = PublishedRegistrySnapshot {
@@ -303,7 +326,11 @@ impl RegistryPublisher {
     ) -> Result<PublishedTableMeta, RegistryError> {
         let total = self.total_entries_count();
         let entries_count = table_entries_count_for_total(total, table_index);
-        let lifecycle = self.table_lifecycle[table_index as usize];
+        let lifecycle = self
+            .table_lifecycle
+            .get(table_index as usize)
+            .copied()
+            .unwrap_or_default();
         let state =
             TableState::from_geometry(entries_count, lifecycle.close_height, anchor_height)?;
 

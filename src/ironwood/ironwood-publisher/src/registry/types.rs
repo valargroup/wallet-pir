@@ -10,12 +10,11 @@ use ironwood_shared::{
 
 use crate::error::RegistryError;
 
-/// Maximum `data_tables_capacity_max` whose total key capacity fits in `u32`
-/// (`43,690 * 20,480 = 894,771,200` keys).
-pub const DATA_TABLES_CAPACITY_UPPER_BOUND: u32 = 43_690;
+/// Maximum number of 32 MiB PKI Registry tables supporting `2^32` distinct keys (`209,716`).
+pub const DATA_TABLES_CAPACITY_UPPER_BOUND: u32 = 209_716;
 
-/// Startup configuration establishing network scope, activation origin, capacity,
-/// and deduplication seed for [`crate::registry::RegistryPublisher`].
+/// Startup configuration establishing network scope, activation origin, optional capacity
+/// limit, and deduplication seed for [`crate::registry::RegistryPublisher`].
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct RegistryConfig {
     /// Network label published in `/registry/v1/map` (e.g., `"main"`, `"test"`, `"regtest"`).
@@ -24,18 +23,15 @@ pub struct RegistryConfig {
     pub genesis_hash: [u8; 32],
     /// Consensus activation height of `ZKR1` actions and 4-block publication tick origin.
     pub activation_height: u32,
-    /// Maximum capacity in 32 MiB PIR data tables (`1..=DATA_TABLES_CAPACITY_UPPER_BOUND`).
-    pub data_tables_capacity_max: u32,
+    /// Optional maximum capacity in 32 MiB PIR data tables (`None` = dynamic up to `2^32` keys).
+    pub data_tables_capacity_max: Option<u32>,
     /// Optional explicit 128-bit SipHash-2-4 seed `(k0, k1)` for deterministic tests.
     /// When `None`, startup draws a fresh OS-random seed to resist offline hash-DoS.
     pub dedup_seed: Option<(u64, u64)>,
 }
 
 impl RegistryConfig {
-    /// Constructs a registry configuration using an OS-random deduplication seed.
-    ///
-    /// Does not validate bounds immediately; call [`Self::validate`] or construct a
-    /// [`crate::registry::RegistryPublisher`] to enforce invariants.
+    /// Constructs a registry configuration with an explicit table limit and OS-random dedup seed.
     pub fn new(
         network: impl Into<String>,
         genesis_hash: [u8; 32],
@@ -46,7 +42,22 @@ impl RegistryConfig {
             network: network.into(),
             genesis_hash,
             activation_height,
-            data_tables_capacity_max,
+            data_tables_capacity_max: Some(data_tables_capacity_max),
+            dedup_seed: None,
+        }
+    }
+
+    /// Constructs a dynamically growing registry configuration supporting up to `2^32` keys.
+    pub fn unbounded(
+        network: impl Into<String>,
+        genesis_hash: [u8; 32],
+        activation_height: u32,
+    ) -> Self {
+        Self {
+            network: network.into(),
+            genesis_hash,
+            activation_height,
+            data_tables_capacity_max: None,
             dedup_seed: None,
         }
     }
@@ -58,32 +69,28 @@ impl RegistryConfig {
         self
     }
 
-    /// Validates configuration bounds and returns the maximum entry capacity
-    /// (`data_tables_capacity_max * 20,480`).
-    ///
-    /// Rejects empty network labels, zero table capacity, and values exceeding
-    /// [`DATA_TABLES_CAPACITY_UPPER_BOUND`].
-    pub fn validate(&self) -> Result<u32, RegistryError> {
+    /// Validates configuration bounds and returns the maximum entry capacity (`<= 2^32`).
+    pub fn validate(&self) -> Result<u64, RegistryError> {
         if self.network.is_empty() {
             return Err(RegistryError::InvalidConfig {
                 reason: "network identifier must not be empty",
             });
         }
-        if self.data_tables_capacity_max == 0 {
-            return Err(RegistryError::InvalidConfig {
+        match self.data_tables_capacity_max {
+            None => Ok(ironwood_shared::REGISTRY_MAX_TOTAL_ENTRIES),
+            Some(0) => Err(RegistryError::InvalidConfig {
                 reason: "data_tables_capacity_max must be at least 1",
-            });
+            }),
+            Some(tables) if tables > DATA_TABLES_CAPACITY_UPPER_BOUND => {
+                Err(RegistryError::InvalidConfig {
+                    reason: "data_tables_capacity_max exceeds 2^32-key upper bound",
+                })
+            }
+            Some(tables) => Ok(
+                (u64::from(tables) * u64::from(DATA_TABLE_ENTRIES_COUNT_MAX))
+                    .min(ironwood_shared::REGISTRY_MAX_TOTAL_ENTRIES),
+            ),
         }
-        if self.data_tables_capacity_max > DATA_TABLES_CAPACITY_UPPER_BOUND {
-            return Err(RegistryError::InvalidConfig {
-                reason: "data_tables_capacity_max exceeds u32 capacity upper bound",
-            });
-        }
-        self.data_tables_capacity_max
-            .checked_mul(DATA_TABLE_ENTRIES_COUNT_MAX)
-            .ok_or(RegistryError::InvalidConfig {
-                reason: "entries_capacity_max overflowed u32",
-            })
     }
 }
 
@@ -151,7 +158,7 @@ pub struct IngestBlockOutcome {
     /// Height of the ingested block.
     pub height: u32,
     /// Cumulative unique entries registered through `height`.
-    pub total_entries_count: u32,
+    pub total_entries_count: u64,
     /// Unique valid `ZKR1` keys accepted from this block.
     pub accepted_entries_count: u32,
     /// Valid `ZKR1` keys skipped as duplicates in this block.
@@ -178,7 +185,7 @@ pub struct ReorgOutcome {
     /// Number of registered entries evicted during rollback.
     pub evicted_entries_count: u32,
     /// Total unique entries remaining at `common_ancestor_height`.
-    pub total_entries_count: u32,
+    pub total_entries_count: u64,
     /// Restored sequential SHA-256 `running_hash` at `common_ancestor_height`.
     pub running_hash: [u8; 32],
     /// `true` while catch-up replay is required before publishing again.
@@ -246,7 +253,7 @@ pub struct PublishedRegistrySnapshot {
     /// Protocol-order block hash of `anchor_height`.
     pub anchor_hash: [u8; 32],
     /// Total unique registered keys across all published tables.
-    pub total_entries_count: u32,
+    pub total_entries_count: u64,
     /// Sequential SHA-256 `running_hash` over `entries[0..total_entries_count)`.
     pub running_hash: [u8; 32],
     /// Number of 32 MiB tables freshly built on this publication tick.
