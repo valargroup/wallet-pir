@@ -7,7 +7,8 @@ use crate::client::{
 };
 use crate::crypto::{
     channel_tag, default_context_hash, derive_bound_hybrid_note_key, derive_context_hash,
-    derive_diversified_kem_seed, derive_hybrid_note_key, derive_outgoing_cipher_key,
+    derive_account_kem_seed, derive_diversified_kem_seed, derive_hybrid_note_key,
+    derive_outgoing_cipher_key,
     derive_ovk_hybrid, extract_trial_kem_ciphertext, first_contact_tag, open_outgoing_note_key,
     seal_hybrid_note_ciphertext, seal_outgoing_note_key, try_trial_decrypt_opaque_payload,
     HybridNoteActionContext, KemDerivationScope,
@@ -420,6 +421,19 @@ fn hybrid_kdf_opaque_payload_digest_fees_and_p6_outgoing_ock_recovery() {
     let genesis_a = [0x01u8; 32];
     let sk_hybrid = [0x77u8; 32];
     assert_eq!(HYBRID_CONTEXT, b"ironwood-hybrid-mlkem1024-v1");
+
+    let account_seed_01 = derive_account_kem_seed(&[0x01; 32]);
+    assert_eq!(
+        format!(
+            "{}{}",
+            hex32::encode_hex32(&account_seed_01[..32].try_into().unwrap()),
+            hex32::encode_hex32(&account_seed_01[32..].try_into().unwrap())
+        ),
+        "cf83da5a0f7d74cb695b1049196dd7713cb9ad21cb39b0771527301033fadb9551f7865e294e0c757ab90130a1bd4a2cae530f5f1eddd40c1b907a3c00357c50"
+    );
+    let div_seed_01_ext0 =
+        derive_diversified_kem_seed(&[0x01; 32], KemDerivationScope::External, 0);
+    assert_ne!(account_seed_01, div_seed_01_ext0);
 
     let seed_ext0 = derive_diversified_kem_seed(&sk_hybrid, KemDerivationScope::External, 0);
     let seed_ext1 = derive_diversified_kem_seed(&sk_hybrid, KemDerivationScope::External, 1);

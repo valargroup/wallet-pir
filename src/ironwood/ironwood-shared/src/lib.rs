@@ -27,13 +27,14 @@ pub use client::{
     PendingPkiLookup, PkiLookupVerifier,
 };
 pub use crypto::{
-    channel_tag, default_context_hash, derive_bound_hybrid_note_key, derive_context_hash,
-    derive_diversified_kem_seed, derive_hybrid_note_key, derive_outgoing_cipher_key,
-    derive_outgoing_cipher_key_from_entry_hash, derive_ovk_hybrid, derive_trial_hybrid_note_key,
-    extract_trial_kem_ciphertext, first_contact_tag, open_outgoing_note_key,
-    seal_hybrid_note_ciphertext, seal_outgoing_note_key, try_trial_decrypt_opaque_payload,
-    DirectTrialDecryption, EnhancePirHandoff, HybridNoteActionContext, KemDerivationScope,
-    ML_KEM_SEED_BYTES, OUT_CIPHERTEXT_BYTES, OUT_PLAINTEXT_BYTES,
+    channel_tag, default_context_hash, derive_account_kem_seed, derive_bound_hybrid_note_key,
+    derive_context_hash, derive_diversified_kem_seed, derive_hybrid_note_key,
+    derive_outgoing_cipher_key, derive_outgoing_cipher_key_from_entry_hash, derive_ovk_hybrid,
+    derive_trial_hybrid_note_key, extract_trial_kem_ciphertext, first_contact_tag,
+    open_outgoing_note_key, seal_hybrid_note_ciphertext, seal_outgoing_note_key,
+    try_trial_decrypt_opaque_payload, DirectTrialDecryption, EnhancePirHandoff,
+    HybridNoteActionContext, KemDerivationScope, ML_KEM_SEED_BYTES, OUT_CIPHERTEXT_BYTES,
+    OUT_PLAINTEXT_BYTES,
 };
 pub use error::{ClientError, PirError, ProtocolError, UriError};
 pub use pir::{
@@ -70,7 +71,8 @@ pub use protocol::{
     OPAQUE_PAYLOAD_ENTRY_HASH_PERSONALIZATION, OPAQUE_PAYLOAD_LEN, P8_PUBLIC_SETUP_BYTES,
     P8_QUERY_REPLY_BYTES, P8_QUERY_REQUEST_BYTES, P8_RAW_QUERY_PAYLOAD_BYTES,
     P8_RAW_REPLY_PAYLOAD_BYTES, PERMANENT_QR_CONFIRMATIONS_MIN, PERSONAL_CONTEXT_HASH,
-    PERSONAL_KEM_SEED, PERSONAL_NOTE_KEY, PERSONAL_OCK, PERSONAL_OVK_HYBRID, PK_D_BYTES,
+    PERSONAL_DIVERSIFIED_KEM_SEED, PERSONAL_KEM_SEED, PERSONAL_NOTE_KEY, PERSONAL_OCK,
+    PERSONAL_OVK_HYBRID, PK_D_BYTES,
     PROFILE_ID, PROTOCOL_ID, PUBLICATIONS_RETAINED_COUNT, PUBLISH_INTERVAL_BLOCKS,
     QUERY_CONCURRENCY_MAX, RANK_INDEX_BYTES, RECEIVER_BYTES, REGISTRATION_ACTION_BYTES,
     REGISTRATION_HEADER_BYTES, REGISTRATION_MAGIC, REGISTRATION_PADDING_BYTES,
