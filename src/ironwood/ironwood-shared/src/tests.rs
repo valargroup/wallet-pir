@@ -1415,7 +1415,44 @@ fn store_reload_preserves_prior_state_on_corrupt_manifest() {
         store.active_registry().unwrap().map_sha256,
         published.map_sha256
     );
+    // Removing state.json on a live store must also fail closed without wiping publications.
+    std::fs::remove_file(tmp_dir.join("state.json")).unwrap();
+    assert!(store.reload().is_err());
+    assert_eq!(
+        store.active_registry().unwrap().map_sha256,
+        published.map_sha256
+    );
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn discovery_row_and_spill_reject_duplicate_sort_keys() {
+    use crate::table::{decode_discovery_row, DiscoveryEntry, DiscoveryTag};
+
+    let entry = DiscoveryEntry {
+        kem_ciphertext: [0x11u8; crate::protocol::KEM_CIPHERTEXT_BYTES as usize],
+        tag: DiscoveryTag::from_bytes([0x22u8; 32]),
+        height: 100,
+        tx_index: 1,
+        action_index: 0,
+        action_pos: 7,
+        nullifier: [0x33u8; 32],
+        cmx: [0x44u8; 32],
+        ephemeral_key: [0x55u8; 32],
+        enc_ciphertext_prefix: [0x66u8; 52],
+    };
+    let mut encoded = [0u8; crate::protocol::DISCOVERY_ENTRY_BYTES as usize];
+    entry.encode_into(&mut encoded);
+    let mut spill = Vec::with_capacity(encoded.len() * 2);
+    spill.extend_from_slice(&encoded);
+    spill.extend_from_slice(&encoded);
+    let spill_sha = crate::protocol::sha256_bytes(&spill);
+    assert!(decode_spill_file(&spill, 2, &spill_sha, 100, 100).is_err());
+
+    let mut row = [0u8; ROW_BYTES as usize];
+    row[..encoded.len()].copy_from_slice(&encoded);
+    row[encoded.len()..encoded.len() * 2].copy_from_slice(&encoded);
+    assert!(decode_discovery_row(&row).is_err());
 }
 
 #[cfg(feature = "native-reinspiring")]

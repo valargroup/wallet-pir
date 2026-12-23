@@ -160,6 +160,7 @@ impl PreparedTableLru {
 pub struct IronwoodPublicationStore {
     pub(super) storage: ObjectStoreHandle,
     pub(super) state: PublicationRingState,
+    pub(super) has_state_record: bool,
     pub(super) registry_cache: PreparedTableLru,
     pub(super) discovery_cache: PreparedTableLru,
 }
@@ -178,24 +179,31 @@ impl IronwoodPublicationStore {
         cache_max_entries: usize,
     ) -> Result<Self, StoreError> {
         let storage = ObjectStoreHandle::open(root.into())?;
-        let state: PublicationRingState = storage.load_record()?;
+        let (state, has_state_record): (PublicationRingState, bool) = storage.load_record()?;
         Self::verify_state(&storage, &state)?;
         Ok(Self {
             storage,
             state,
+            has_state_record,
             registry_cache: PreparedTableLru::new(cache_max_entries),
             discovery_cache: PreparedTableLru::new(cache_max_entries),
         })
     }
 
     /// Reloads `state.json` and the object store retention index from disk using
-    /// verify-before-swap so any corrupted state leaves the prior in-memory view intact (`PIR-M4`).
+    /// verify-before-swap so any corrupted or removed state leaves the prior in-memory view intact (`PIR-M4`).
     pub fn reload(&mut self) -> Result<(), StoreError> {
         let candidate_storage = ObjectStoreHandle::open(self.storage.root().to_path_buf())?;
-        let candidate_state: PublicationRingState = candidate_storage.load_record()?;
+        let (candidate_state, candidate_has_state): (PublicationRingState, bool) =
+            if self.has_state_record {
+                (candidate_storage.load_record_strict()?, true)
+            } else {
+                candidate_storage.load_record()?
+            };
         Self::verify_state(&candidate_storage, &candidate_state)?;
         self.storage = candidate_storage;
         self.state = candidate_state;
+        self.has_state_record = candidate_has_state;
         self.prune_prepared_caches();
         Ok(())
     }
@@ -241,6 +249,7 @@ impl IronwoodPublicationStore {
         next.registry_catching_up = catching_up;
         next.discovery_catching_up = catching_up;
         self.storage.persist_record(&next)?;
+        self.has_state_record = true;
         self.state = next;
         Ok(())
     }
@@ -253,6 +262,7 @@ impl IronwoodPublicationStore {
         let mut next = self.state.clone();
         next.registry_catching_up = catching_up;
         self.storage.persist_record(&next)?;
+        self.has_state_record = true;
         self.state = next;
         Ok(())
     }
@@ -265,6 +275,7 @@ impl IronwoodPublicationStore {
         let mut next = self.state.clone();
         next.discovery_catching_up = catching_up;
         self.storage.persist_record(&next)?;
+        self.has_state_record = true;
         self.state = next;
         Ok(())
     }
@@ -517,6 +528,7 @@ impl IronwoodPublicationStore {
         let next_refs = next_state.all_object_references();
         self.storage
             .commit_record_with_retention(&next_state, previous_refs, next_refs)?;
+        self.has_state_record = true;
         self.state = next_state;
         Ok(())
     }
