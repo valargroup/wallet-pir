@@ -51,22 +51,21 @@ pub struct DiscoveryBlockAction<'a> {
 }
 
 /// Startup configuration establishing network scope, activation height, and
-/// bounded span/entry capacities for [`crate::discovery::DiscoveryPublisher`].
+/// optional bounded span/entry capacities for [`crate::discovery::DiscoveryPublisher`].
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub struct DiscoveryConfig {
     /// 32-byte genesis block hash in protocol byte order scoping placement hashing.
     pub genesis_hash: [u8; 32],
     /// Consensus activation height for fixed `1,600 B` non-`"ZKR1"` discovery payloads.
     pub activation_height: u32,
-    /// Maximum number of adaptive count-or-day spans retained by the publisher.
-    pub epochs_capacity_max: u32,
-    /// Maximum total indexed discovery entries across all retained spans.
-    pub entries_capacity_max: u32,
+    /// Optional maximum number of adaptive spans (`None` = dynamic growth).
+    pub epochs_capacity_max: Option<u32>,
+    /// Optional maximum total indexed discovery entries (`None` = dynamic growth).
+    pub entries_capacity_max: Option<u64>,
 }
 
 impl DiscoveryConfig {
-    /// Constructs a configuration sized for worst-case entry capacity across
-    /// `epochs_capacity_max` adaptive spans (`epochs_capacity_max * 2,377`).
+    /// Constructs a bounded configuration sized for `epochs_capacity_max` adaptive spans.
     pub fn new(
         genesis_hash: [u8; 32],
         activation_height: u32,
@@ -77,27 +76,34 @@ impl DiscoveryConfig {
                 reason: "epochs_capacity_max must be at least 1",
             });
         }
-        let entries_capacity_max = epochs_capacity_max
-            .checked_mul(DISCOVERY_SPAN_ENTRIES_HARD_MAX)
-            .ok_or(DiscoveryError::InvalidConfig {
-                reason: "entries_capacity_max overflowed u32",
-            })?;
+        let entries_capacity_max =
+            u64::from(epochs_capacity_max) * u64::from(DISCOVERY_SPAN_ENTRIES_HARD_MAX);
         Ok(Self {
             genesis_hash,
             activation_height,
-            epochs_capacity_max,
-            entries_capacity_max,
+            epochs_capacity_max: Some(epochs_capacity_max),
+            entries_capacity_max: Some(entries_capacity_max),
         })
     }
 
-    /// Validates that both `epochs_capacity_max` and `entries_capacity_max` are non-zero.
+    /// Constructs a dynamically growing Discovery configuration without hardcoded caps.
+    pub fn unbounded(genesis_hash: [u8; 32], activation_height: u32) -> Self {
+        Self {
+            genesis_hash,
+            activation_height,
+            epochs_capacity_max: None,
+            entries_capacity_max: None,
+        }
+    }
+
+    /// Validates that any configured optional capacities are non-zero.
     pub fn validate(&self) -> Result<(), DiscoveryError> {
-        if self.epochs_capacity_max == 0 {
+        if self.epochs_capacity_max == Some(0) {
             return Err(DiscoveryError::InvalidConfig {
                 reason: "epochs_capacity_max must be at least 1",
             });
         }
-        if self.entries_capacity_max == 0 {
+        if self.entries_capacity_max == Some(0) {
             return Err(DiscoveryError::InvalidConfig {
                 reason: "entries_capacity_max must be at least 1",
             });
@@ -118,7 +124,7 @@ pub struct DiscoveryIngestOutcome {
     /// Zero-tag or otherwise malformed discovery entries rejected in this block.
     pub malformed_actions_count: u32,
     /// Cumulative indexed discovery entries across all active spans.
-    pub total_entries_count: u32,
+    pub total_entries_count: u64,
     /// `true` iff this block sealed the span (count-seal `>= 2,048` or day-seal `3,456` blocks).
     pub span_sealed_on_block: bool,
 }
@@ -136,7 +142,7 @@ pub struct DiscoveryReorgOutcome {
     pub is_catching_up: bool,
 }
 
-/// Deterministic bucket-row segment tables materialized for one adaptive span.
+/// Deterministic bucket-row segment tables and public spill file materialized for one adaptive span.
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct BuiltDiscoverySpan {
     /// Zero-based adaptive span identifier.
@@ -145,11 +151,19 @@ pub struct BuiltDiscoverySpan {
     pub start_height: u32,
     /// Inclusive last block height covered by this span.
     pub end_height: u32,
-    /// Total entries stored across all bucket segments in this span.
+    /// Total canonical discovery entries indexed in this span (`pir + spill`).
     pub entries_count: u32,
+    /// Entries physically stored inside the primary PIR bucket-row segments.
+    pub pir_entries_count: u32,
+    /// Entries stored inside the canonical public spill file.
+    pub spill_entries_count: u32,
+    /// Encoded canonical public spill file (`spill_entries_count * 1,768 B`).
+    pub spill_bytes: Vec<u8>,
+    /// SHA-256 digest of `spill_bytes`.
+    pub spill_sha256: [u8; 32],
     /// Lifecycle state (`Open`, `Closed`, or `Final`) at the current anchor height.
     pub state: TableState,
-    /// Power-of-two bucket count (`1..=64`).
+    /// Exact power-of-two bucket count (`discovery_n_buckets_for(entries_count)`).
     pub n_buckets: u32,
     /// Scope seed used for bucket selection and segment `0` of every bucket.
     pub scope_seed: u32,

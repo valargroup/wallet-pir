@@ -134,12 +134,12 @@ impl RegistryPublisher {
             }
         }
 
-        let accepted_count = accepted.len() as u32;
+        let accepted_count = accepted.len() as u64;
         let new_total = self
             .total_entries_count()
             .checked_add(accepted_count)
             .ok_or(RegistryError::CapacityExceeded {
-                required_entries_count: u32::MAX,
+                required_entries_count: u64::MAX,
                 capacity_entries_max: self.entries_capacity_max,
             })?;
         if new_total > self.entries_capacity_max {
@@ -149,11 +149,18 @@ impl RegistryPublisher {
             });
         }
 
-        let base_rank = self.total_entries_count();
+        let base_rank = self.total_entries_count() as u32;
         for (offset, (digest, ek_ref)) in accepted.into_iter().enumerate() {
             let rank_index = base_rank + offset as u32;
             let table_index = rank_index / DATA_TABLE_ENTRIES_COUNT_MAX;
             let rank_in_table = rank_index % DATA_TABLE_ENTRIES_COUNT_MAX;
+
+            if (table_index as usize) >= self.table_lifecycle.len() {
+                self.table_lifecycle.resize(
+                    table_index as usize + 1,
+                    super::table_builder::TableLifecycle::default(),
+                );
+            }
 
             self.dedup.insert(digest, rank_index);
             self.entries.push(StoredEntry {
@@ -177,6 +184,7 @@ impl RegistryPublisher {
         if let Some(target_height) = self.catch_up_target_height {
             if height >= target_height {
                 self.catch_up_target_height = None;
+                self.catching_up = false;
             }
         }
 
@@ -186,12 +194,12 @@ impl RegistryPublisher {
         self.metrics.actions_malformed_padding_count += u64::from(malformed_padding_count);
         self.metrics.actions_invalid_fips203_count += u64::from(invalid_fips203_count);
         self.metrics.entries_duplicate_count += u64::from(duplicate_count);
-        self.metrics.entries_accepted_count += u64::from(accepted_count);
+        self.metrics.entries_accepted_count += accepted_count;
 
         Ok(IngestBlockOutcome {
             height,
             total_entries_count: new_total,
-            accepted_entries_count: accepted_count,
+            accepted_entries_count: accepted_count as u32,
             duplicate_entries_count: duplicate_count,
             malformed_actions_count: malformed_length_count
                 + malformed_padding_count

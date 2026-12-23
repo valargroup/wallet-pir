@@ -55,9 +55,9 @@ pub enum DiscoveryError {
     )]
     EntryCapacityExceeded {
         /// Projected total indexed entry count.
-        entries_count: u32,
+        entries_count: u64,
         /// Configured maximum indexed entry capacity.
-        entries_capacity_max: u32,
+        entries_capacity_max: u64,
     },
 
     /// Requested `epoch_id` is not an active span.

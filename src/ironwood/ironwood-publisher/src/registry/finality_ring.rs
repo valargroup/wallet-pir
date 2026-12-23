@@ -11,7 +11,7 @@ pub struct BlockState {
     /// Protocol-order 32-byte block hash at `height`.
     pub block_hash: [u8; 32],
     /// Cumulative unique entries registered through `height`.
-    pub total_entries_count: u32,
+    pub total_entries_count: u64,
     /// Sequential SHA-256 `running_hash` through `height`.
     pub running_hash: [u8; 32],
 }

@@ -27,14 +27,6 @@ use crate::store::IronwoodPublicationStore;
 
 type BoxResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-fn default_data_tables_capacity_max() -> u32 {
-    16
-}
-
-fn default_discovery_epochs_capacity_max() -> u32 {
-    16
-}
-
 /// Configuration for the Ironwood publisher section in `pir-publisher`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -49,12 +41,12 @@ pub struct IronwoodPublisherConfig {
     pub genesis_hash_hex: String,
     /// Consensus activation height for NU9 Ironwood `ZKR1` / Discovery actions.
     pub activation_height: u32,
-    /// Maximum capacity in 32 MiB PKI Registry tables.
-    #[serde(default = "default_data_tables_capacity_max")]
-    pub data_tables_capacity_max: u32,
-    /// Maximum capacity in 32 MiB Payment Discovery adaptive spans.
-    #[serde(default = "default_discovery_epochs_capacity_max")]
-    pub discovery_epochs_capacity_max: u32,
+    /// Optional cap in 32 MiB PKI Registry tables (`None` = dynamic growth up to `2^32` keys).
+    #[serde(default)]
+    pub data_tables_capacity_max: Option<u32>,
+    /// Optional cap in Payment Discovery adaptive spans (`None` = dynamic growth).
+    #[serde(default)]
+    pub discovery_epochs_capacity_max: Option<u32>,
     /// When `true`, prepare production native P8 `reinspiring` tables (requires the
     /// `native-reinspiring` Cargo feature); when `false`, uses the mock PIR engine.
     #[serde(default)]
@@ -69,18 +61,25 @@ impl IronwoodPublisherConfig {
             return Err("Ironwood publisher needs an absolute data_dir path".into());
         }
         let genesis_hash = self.genesis_hash()?;
-        let reg_cfg = RegistryConfig::new(
-            self.network.clone(),
-            genesis_hash,
-            self.activation_height,
-            self.data_tables_capacity_max,
-        );
+        let reg_cfg = match self.data_tables_capacity_max {
+            Some(cap) => RegistryConfig::new(
+                self.network.clone(),
+                genesis_hash,
+                self.activation_height,
+                cap,
+            ),
+            None => RegistryConfig::unbounded(
+                self.network.clone(),
+                genesis_hash,
+                self.activation_height,
+            ),
+        };
         reg_cfg.validate()?;
-        let _disc_cfg = DiscoveryConfig::new(
-            genesis_hash,
-            self.activation_height,
-            self.discovery_epochs_capacity_max,
-        )?;
+        let disc_cfg = match self.discovery_epochs_capacity_max {
+            Some(cap) => DiscoveryConfig::new(genesis_hash, self.activation_height, cap)?,
+            None => DiscoveryConfig::unbounded(genesis_hash, self.activation_height),
+        };
+        disc_cfg.validate()?;
         #[cfg(not(feature = "native-reinspiring"))]
         if self.native_p8 {
             return Err(
@@ -167,25 +166,30 @@ pub async fn run(
     let _lock = pir_pipeline::service::lock(&config.data_dir)?;
     let genesis_hash = config.genesis_hash()?;
 
-    let registry = RegistryPublisher::new(RegistryConfig::new(
-        config.network.clone(),
-        genesis_hash,
-        config.activation_height,
-        config.data_tables_capacity_max,
-    ))?;
-    let discovery = DiscoveryPublisher::new(DiscoveryConfig::new(
-        genesis_hash,
-        config.activation_height,
-        config.discovery_epochs_capacity_max,
-    )?)?;
+    let reg_cfg = match config.data_tables_capacity_max {
+        Some(cap) => RegistryConfig::new(
+            config.network.clone(),
+            genesis_hash,
+            config.activation_height,
+            cap,
+        ),
+        None => RegistryConfig::unbounded(
+            config.network.clone(),
+            genesis_hash,
+            config.activation_height,
+        ),
+    };
+    let registry = RegistryPublisher::new(reg_cfg)?;
+    let disc_cfg = match config.discovery_epochs_capacity_max {
+        Some(cap) => DiscoveryConfig::new(genesis_hash, config.activation_height, cap)?,
+        None => DiscoveryConfig::unbounded(genesis_hash, config.activation_height),
+    };
+    let discovery = DiscoveryPublisher::new(disc_cfg)?;
     let (reg_engine, disc_engine) = config.build_engines(genesis_hash)?;
     let store = IronwoodPublicationStore::open(&config.data_dir)?;
 
-    let ready = Arc::new(AtomicBool::new(
-        !store.is_catching_up()
-            && store.active_registry().is_some()
-            && store.active_discovery().is_some(),
-    ));
+    // PIR-H12: Never advertise ready=true before the first chain observation reconciles.
+    let ready = Arc::new(AtomicBool::new(false));
     let mut coordinator =
         IronwoodChainCoordinator::new(registry, discovery, reg_engine, disc_engine, store);
     let rpc = NodeClient::new(chain.rpc_url, chain.rpc_cookie.as_deref())?;
@@ -238,7 +242,6 @@ pub async fn run(
                         }
                         Err(err) => {
                             ready.store(false, Ordering::Release);
-                            let _ = coordinator.store_mut().set_catching_up(true);
                             tracing::warn!(%err, tip = tip_u32, "Ironwood sync pass failed; will retry on next observation");
                         }
                     }

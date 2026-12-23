@@ -63,7 +63,8 @@ impl DiscoveryPublisher {
         self.ring
             .invalidate_above(common_ancestor_height, tip_height);
 
-        let truncated_entries = self.total_entries_count() - ancestor_slot.total_entries_count;
+        let truncated_entries =
+            (self.total_entries_count() - ancestor_slot.total_entries_count) as u32;
         self.entries
             .truncate(ancestor_slot.total_entries_count as usize);
 
@@ -71,7 +72,7 @@ impl DiscoveryPublisher {
         self.spans.truncate(new_active_spans);
         if let Some(anc_eid) = ancestor_slot.epoch_id {
             let span = &mut self.spans[anc_eid as usize];
-            let new_count = ancestor_slot.total_entries_count - span.entries_start as u32;
+            let new_count = (ancestor_slot.total_entries_count - span.entries_start as u64) as u32;
             if span.end_height != common_ancestor_height
                 || span.closed != ancestor_slot.epoch_closed_after_block
                 || span.entries_count != new_count
@@ -86,11 +87,9 @@ impl DiscoveryPublisher {
         self.running_hash = ancestor_slot.running_hash;
         self.last_height = Some(common_ancestor_height);
         self.last_block_hash = ancestor_slot.block_hash;
+        // Clear stale target so shorter canonical forks never deadlock catch-up (PIR-M3).
         self.catching_up = true;
-        let target = self
-            .catch_up_target_height
-            .map_or(tip_height, |prev| prev.max(tip_height));
-        self.catch_up_target_height = Some(target);
+        self.catch_up_target_height = None;
 
         tracing::warn!(
             tip_height,

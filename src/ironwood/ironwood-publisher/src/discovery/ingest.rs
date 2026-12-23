@@ -29,11 +29,13 @@ impl DiscoveryPublisher {
         let mut epoch_closed_after_block = false;
 
         if let Some((epoch_id, opens_new_span)) = span_target {
-            if epoch_id >= self.config.epochs_capacity_max {
-                return Err(DiscoveryError::EpochCapacityExceeded {
-                    epoch_id,
-                    epochs_capacity_max: self.config.epochs_capacity_max,
-                });
+            if let Some(max_epochs) = self.config.epochs_capacity_max {
+                if epoch_id >= max_epochs {
+                    return Err(DiscoveryError::EpochCapacityExceeded {
+                        epoch_id,
+                        epochs_capacity_max: max_epochs,
+                    });
+                }
             }
 
             let planned = actions
@@ -42,13 +44,15 @@ impl DiscoveryPublisher {
                     DiscoveryActionOutcome::Valid(payload) => !payload.tag().is_zero(),
                     DiscoveryActionOutcome::Ignored => false,
                 })
-                .count() as u32;
+                .count() as u64;
             let projected_total = self.total_entries_count().saturating_add(planned);
-            if projected_total > self.config.entries_capacity_max {
-                return Err(DiscoveryError::EntryCapacityExceeded {
-                    entries_count: projected_total,
-                    entries_capacity_max: self.config.entries_capacity_max,
-                });
+            if let Some(max_entries) = self.config.entries_capacity_max {
+                if projected_total > max_entries {
+                    return Err(DiscoveryError::EntryCapacityExceeded {
+                        entries_count: projected_total,
+                        entries_capacity_max: max_entries,
+                    });
+                }
             }
 
             if opens_new_span {

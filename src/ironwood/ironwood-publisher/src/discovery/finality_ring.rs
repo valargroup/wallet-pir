@@ -10,7 +10,7 @@ pub(super) struct DiscoveryBlockState {
     pub(super) block_hash: [u8; 32],
     pub(super) epoch_id: Option<u32>,
     pub(super) epoch_closed_after_block: bool,
-    pub(super) total_entries_count: u32,
+    pub(super) total_entries_count: u64,
     pub(super) running_hash: [u8; 32],
 }
 
