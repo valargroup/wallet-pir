@@ -431,3 +431,154 @@ fn v7_decode_rejects_invalid_coinbase_and_fee_deltas() {
     let err = Transaction::zcash_deserialize(&mut negative_fee_cb.as_slice()).unwrap_err();
     assert!(err.to_string().contains("negative fee delta"), "{err}");
 }
+
+#[cfg(feature = "enhance")]
+#[test]
+fn v7_variant2_ironwood_decodes_enhance_actions_and_matches_txid() {
+    use blake2b_simd::Params as Blake2bParams;
+    use std::collections::HashMap;
+    use zcash_protocol::encoding::CompactSize;
+
+    // Build a syntactically valid v7 Variant (4, 2) transaction with 2 Ironwood actions,
+    // 1,600 B opaque payloads each, fee delta -20,000, and expiry height 500.
+    let action_bytes = |seed: u8| -> [u8; 820] {
+        let mut a = [0u8; 820];
+        a[0..32].fill(seed); // cv
+        a[32..64].fill(seed.wrapping_add(1)); // nullifier
+        a[64..96].fill(seed.wrapping_add(2)); // rk
+        a[96..128].fill(seed.wrapping_add(3)); // cmx
+        a[128..160].fill(seed.wrapping_add(4)); // ephemeral_key
+        for (i, b) in a[160..740].iter_mut().enumerate() {
+            *b = seed.wrapping_add(i as u8);
+        }
+        a[740..820].fill(seed.wrapping_add(9)); // out_ciphertext
+        a
+    };
+    let a0 = action_bytes(0x10);
+    let a1 = action_bytes(0x40);
+    let p0 = [0xaa_u8; 1_600];
+    let p1 = [0xbb_u8; 1_600];
+    let flags = 0x03_u8;
+    let anchor = [0x55_u8; 32];
+    let proof_len = 2 * 2_272 + 2_720; // ACTION_PROOF_PER_ACTION_SIZE * n + ACTION_PROOF_BASE_SIZE
+    let proof = vec![0x77_u8; proof_len];
+    let branch_id = 0x3d9f_4c21_u32.to_le_bytes();
+    let expiry = 500_u32.to_le_bytes();
+    let ironwood_delta = 20_000_i64.to_le_bytes();
+    let fee_delta = (-20_000_i64).to_le_bytes();
+
+    let mut header = Vec::with_capacity(16);
+    header.extend_from_slice(&(7_u32 | 0x8000_0000).to_le_bytes());
+    header.extend_from_slice(&0x8787_a320_u32.to_le_bytes());
+    header.extend_from_slice(&branch_id);
+    header.extend_from_slice(&expiry);
+
+    let mut deltas_entries = Vec::new();
+    deltas_entries.extend_from_slice(&[4, 2]);
+    deltas_entries.extend_from_slice(&ironwood_delta);
+    deltas_entries.extend_from_slice(&[5, 0]);
+    deltas_entries.extend_from_slice(&fee_delta);
+
+    let mut v2_effect = Vec::new();
+    CompactSize::write(&mut v2_effect, 2).unwrap();
+    v2_effect.extend_from_slice(&a0);
+    v2_effect.extend_from_slice(&a1);
+    v2_effect.push(flags);
+    v2_effect.extend_from_slice(&p0);
+    v2_effect.extend_from_slice(&p1);
+
+    let mut v2_auth = Vec::new();
+    v2_auth.extend_from_slice(&anchor);
+    CompactSize::write(&mut v2_auth, proof.len()).unwrap();
+    v2_auth.extend_from_slice(&proof);
+    // spendAuthSig for action 0 and action 1, then bindingSig (each: var_bytes([0]) + 64 B sig).
+    for sig_fill in [0x21_u8, 0x22_u8, 0x23_u8] {
+        v2_auth.push(1);
+        v2_auth.push(0);
+        v2_auth.extend_from_slice(&[sig_fill; 64]);
+    }
+
+    let build_tx = |effect_payload: &[u8]| -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&header);
+        CompactSize::write(&mut raw, 2).unwrap();
+        raw.extend_from_slice(&deltas_entries);
+        CompactSize::write(&mut raw, 1).unwrap();
+        raw.extend_from_slice(&[4, 2]);
+        CompactSize::write(&mut raw, effect_payload.len()).unwrap();
+        raw.extend_from_slice(effect_payload);
+        CompactSize::write(&mut raw, 1).unwrap();
+        raw.extend_from_slice(&[4, 2]);
+        CompactSize::write(&mut raw, v2_auth.len()).unwrap();
+        raw.extend_from_slice(&v2_auth);
+        raw
+    };
+
+    let raw_tx = build_tx(&v2_effect);
+    let actions = crate::enhance::raw_transaction_actions(&raw_tx, &HashMap::new()).unwrap();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0].cv_net, a0[0..32]);
+    assert_eq!(actions[0].enc_ciphertext_suffix, a0[212..740]);
+    assert_eq!(actions[0].out_ciphertext, a0[740..820]);
+    assert_eq!(actions[0].expiry_height, 500);
+    assert_eq!(actions[0].fee_zatoshis, Some(20_000));
+    assert_eq!(actions[1].cv_net, a1[0..32]);
+    assert_eq!(actions[1].enc_ciphertext_suffix, a1[212..740]);
+    assert_eq!(actions[1].out_ciphertext, a1[740..820]);
+
+    // Independent reference txid calculation per ZIP 248 + #1605.
+    let h = |pers: &[u8; 16], data: &[u8]| -> [u8; 32] {
+        Blake2bParams::new()
+            .hash_length(32)
+            .personal(pers)
+            .hash(data)
+            .as_bytes()
+            .try_into()
+            .unwrap()
+    };
+    let mut compact_data = Vec::new();
+    let mut memos_data = Vec::new();
+    let mut noncompact_data = Vec::new();
+    for a in [&a0, &a1] {
+        compact_data.extend_from_slice(&a[32..64]); // nf
+        compact_data.extend_from_slice(&a[96..128]); // cmx
+        compact_data.extend_from_slice(&a[128..160]); // epk
+        compact_data.extend_from_slice(&a[160..212]); // enc[..52]
+        memos_data.extend_from_slice(&a[212..724]); // enc[52..564]
+        noncompact_data.extend_from_slice(&a[0..32]); // cv
+        noncompact_data.extend_from_slice(&a[64..96]); // rk
+        noncompact_data.extend_from_slice(&a[724..740]); // enc[564..580]
+        noncompact_data.extend_from_slice(&a[740..820]); // out
+    }
+    let mut list_data = Vec::new();
+    list_data.extend_from_slice(&h(b"ZTxIdIrnPaylLeaf", &p0));
+    list_data.extend_from_slice(&h(b"ZTxIdIrnPaylLeaf", &p1));
+    let payloads_digest = h(b"ZTxIdIrnPaylList", &list_data);
+    let mut irn_effect_data = Vec::new();
+    irn_effect_data.extend_from_slice(&h(b"ZTxIdIrnActCH_v6", &compact_data));
+    irn_effect_data.extend_from_slice(&h(b"ZTxIdIrnActMH_v6", &memos_data));
+    irn_effect_data.extend_from_slice(&h(b"ZTxIdIrnActNH_v6", &noncompact_data));
+    irn_effect_data.push(flags);
+    irn_effect_data.extend_from_slice(&payloads_digest);
+    let irn_effect_digest = h(b"ZTxIdIrnV2Effect", &irn_effect_data);
+    let mut eff_entry = vec![4, 2];
+    eff_entry.extend_from_slice(&irn_effect_digest);
+    let mut root_data = Vec::new();
+    root_data.extend_from_slice(&h(b"ZTxIdHeadersH_v7", &header));
+    root_data.extend_from_slice(&h(b"ZTxIdVPDeltaHash", &deltas_entries));
+    root_data.extend_from_slice(&h(b"ZTxIdEffBnd_Hash", &eff_entry));
+    let mut root_pers = *b"ZcashTxHash_0000";
+    root_pers[12..].copy_from_slice(&branch_id);
+    let expected_txid = h(&root_pers, &root_data);
+
+    let parsed = Transaction::from_exact_bytes(&raw_tx).unwrap();
+    assert_eq!(parsed.hash().0, expected_txid);
+
+    // Malformed opaque payload lengths (1,599 B and 1,601 B per action) must fail.
+    let mut short_effect = v2_effect.clone();
+    short_effect.pop();
+    assert!(Transaction::from_exact_bytes(&build_tx(&short_effect)).is_err());
+    let mut long_effect = v2_effect;
+    long_effect.push(0x00);
+    assert!(Transaction::from_exact_bytes(&build_tx(&long_effect)).is_err());
+}

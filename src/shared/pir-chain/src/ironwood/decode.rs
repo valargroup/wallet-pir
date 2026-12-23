@@ -10,7 +10,7 @@ use super::classify::{extract_discoveries, extract_registrations};
 use super::digest::ironwood_opaque_payload_digest;
 use super::{
     COMPACT_CIPHERTEXT_PREFIX_BYTES, FULL_ENC_CIPHERTEXT_BYTES, IRONWOOD_BUNDLE_TYPE,
-    IronwoodBlockPayloads, MAX_BLOCK_ACTIONS, MAX_BLOCK_OPAQUE_PAYLOAD_BYTES,
+    IronwoodBlockPayloads, MAX_BLOCK_ACTIONS_DECODE, MAX_BLOCK_OPAQUE_PAYLOAD_BYTES_DECODE,
     MAX_BLOCK_TRANSACTIONS, OPAQUE_PAYLOAD_BUNDLE_VARIANT, OPAQUE_PAYLOAD_LEN,
     RawBlockOpaquePayloads, RawOpaquePayloadAction,
 };
@@ -44,7 +44,9 @@ pub struct DecodedVariantTwoAction {
 /// - coinbase (`tx_index == 0`) actions are skipped for PKI/Discovery indexing while still
 ///   advancing `action_pos` (even when consensus accepts an ordinary Variant 2 coinbase);
 /// - every non-coinbase Variant 2 bundle passes [`decode_variant_two_bundle`];
-/// - Variant 2 block totals obey ZIP 218 (`<= 330` actions and `<= 528,000` payload bytes).
+/// - Variant 2 block totals obey the forward-compatible DoS safety ceiling (`<= 4,096` actions
+///   and `<= 6,553,600` payload bytes), and unknown future `bundleVariant` values (e.g. `3`) are
+///   skipped cleanly while advancing `action_pos`.
 ///
 /// Returned block hashes are converted from RPC display order into protocol byte order;
 /// action fields use left-to-right wire byte order. Entries are emitted in ascending
@@ -140,16 +142,16 @@ pub fn extract_raw_opaque_payloads(
             .map_err(|_| NodeError::Block("transaction index exceeds u32::MAX".into()))?;
         let decoded_actions = decode_variant_two_bundle(transaction_json, ironwood_bundle)?;
 
-        if actions.len().saturating_add(decoded_actions.len()) > MAX_BLOCK_ACTIONS {
+        if actions.len().saturating_add(decoded_actions.len()) > MAX_BLOCK_ACTIONS_DECODE {
             return Err(NodeError::Block(format!(
-                "block Ironwood opaque payload action count exceeds limit {MAX_BLOCK_ACTIONS}"
+                "block Ironwood opaque payload action count exceeds limit {MAX_BLOCK_ACTIONS_DECODE}"
             )));
         }
         for (action_index_usize, decoded) in decoded_actions.into_iter().enumerate() {
             total_payload_bytes = total_payload_bytes.saturating_add(decoded.opaque_payload.len());
-            if total_payload_bytes > MAX_BLOCK_OPAQUE_PAYLOAD_BYTES {
+            if total_payload_bytes > MAX_BLOCK_OPAQUE_PAYLOAD_BYTES_DECODE {
                 return Err(NodeError::Block(format!(
-                    "block Ironwood opaque payload bytes exceed limit {MAX_BLOCK_OPAQUE_PAYLOAD_BYTES}"
+                    "block Ironwood opaque payload bytes exceed limit {MAX_BLOCK_OPAQUE_PAYLOAD_BYTES_DECODE}"
                 )));
             }
             let action_index = u32::try_from(action_index_usize)
@@ -257,9 +259,9 @@ pub fn decode_variant_two_bundle(
         .ok_or_else(|| {
             NodeError::Block("Ironwood opaque payload bundle missing actions array".into())
         })?;
-    if raw_actions.is_empty() || raw_actions.len() > MAX_BLOCK_ACTIONS {
+    if raw_actions.is_empty() || raw_actions.len() > MAX_BLOCK_ACTIONS_DECODE {
         return Err(NodeError::Block(format!(
-            "Ironwood actions count {} outside 1..={MAX_BLOCK_ACTIONS}",
+            "Ironwood actions count {} outside 1..={MAX_BLOCK_ACTIONS_DECODE}",
             raw_actions.len()
         )));
     }
@@ -354,18 +356,14 @@ fn value_pool_delta_variant(transaction_json: &Value) -> Option<u64> {
 }
 
 fn is_variant_two_tx(transaction_json: &Value, ironwood_bundle: Option<&Value>) -> bool {
-    if value_pool_delta_variant(transaction_json) == Some(OPAQUE_PAYLOAD_BUNDLE_VARIANT) {
-        return true;
+    if let Some(variant) = value_pool_delta_variant(transaction_json) {
+        return variant == OPAQUE_PAYLOAD_BUNDLE_VARIANT;
     }
     let Some(bundle) = ironwood_bundle else {
         return false;
     };
-    if bundle
-        .get("bundleVariant")
-        .and_then(Value::as_u64)
-        .is_some_and(|v| v != 0)
-    {
-        return true;
+    if let Some(variant) = bundle.get("bundleVariant").and_then(Value::as_u64) {
+        return variant == OPAQUE_PAYLOAD_BUNDLE_VARIANT;
     }
     bundle
         .get("actions")

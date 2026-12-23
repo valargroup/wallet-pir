@@ -8,6 +8,7 @@
 // Keep the complete decoder available without requiring every product at once.
 #![allow(dead_code)]
 mod transaction;
+mod v7_variant2;
 #[cfg(feature = "transparent")]
 pub(crate) use transaction::Action;
 pub(crate) use transaction::Transaction;
