@@ -293,10 +293,22 @@ fn decodes_variant_two_block_with_exact_global_action_positions() {
 }
 
 #[test]
-fn coinbase_variant_two_is_rejected_and_genesis_allows_missing_tree_size() {
+fn coinbase_variant_two_is_skipped_advancing_action_pos_and_genesis_allows_missing_tree_size() {
     let ek = valid_encapsulation_key(3);
-    let bad_coinbase = sample_block(10, 1, vec![variant_two_tx(&[zkr1_payload(&ek)], 1, false)]);
-    assert!(decode_verbose_block(&bad_coinbase).is_err());
+    let tag = [0x5au8; 32];
+    let cb_v2_block = sample_block(
+        10,
+        2,
+        vec![
+            variant_two_tx(&[zkr1_payload(&ek)], 1, false),
+            variant_two_tx(&[discovery_payload(0x77, tag)], 0x10, false),
+        ],
+    );
+    let decoded_cb = decode_verbose_block(&cb_v2_block).unwrap();
+    assert!(decoded_cb.registrations.is_empty());
+    assert_eq!(decoded_cb.discoveries.len(), 1);
+    assert_eq!(decoded_cb.discoveries[0].tx_index, 1);
+    assert_eq!(decoded_cb.discoveries[0].action_pos, 1);
 
     let genesis_block = json!({
         "height": 0,

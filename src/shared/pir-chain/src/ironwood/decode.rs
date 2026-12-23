@@ -41,7 +41,8 @@ pub struct DecodedVariantTwoAction {
 ///   (coinbase, Variant 0, or Variant 2), and must be `>= total_block_ironwood_actions`;
 /// - global `action_pos` advances across every Ironwood action in the block (including
 ///   coinbase and Variant 0);
-/// - coinbase (`tx_index == 0`) carries no Variant 2 / `opaquePayload` fields;
+/// - coinbase (`tx_index == 0`) actions are skipped for PKI/Discovery indexing while still
+///   advancing `action_pos` (even when consensus accepts an ordinary Variant 2 coinbase);
 /// - every non-coinbase Variant 2 bundle passes [`decode_variant_two_bundle`];
 /// - Variant 2 block totals obey ZIP 218 (`<= 330` actions and `<= 528,000` payload bytes).
 ///
@@ -121,11 +122,6 @@ pub fn extract_raw_opaque_payloads(
         let is_variant_two = is_variant_two_tx(transaction_json, ironwood_bundle);
 
         if tx_index_usize == 0 {
-            if is_variant_two {
-                return Err(NodeError::Block(
-                    "coinbase transaction cannot carry an Ironwood opaque payload bundle".into(),
-                ));
-            }
             cursor_pos = cursor_pos.saturating_add(tx_action_count);
             continue;
         }
@@ -191,9 +187,10 @@ pub fn extract_raw_opaque_payloads(
 /// and fixed 1,600-byte non-`"ZKR1"` Payment Discovery entries (with global `action_pos`
 /// and 148-byte compact action fields).
 ///
-/// Structural and consensus violations (coinbase opaque payload, payload length != 1,600,
+/// Structural and consensus violations (payload length != 1,600,
 /// missing `trees.ironwood.size`, bad compact fields, or mismatched optional opaque payload
-/// digest) fail the block with [`NodeError`]. Malformed `ZKR1` payloads (non-zero trailing
+/// digest) fail the block with [`NodeError`]. Consensus-valid coinbase Variant 2 actions are
+/// skipped while advancing `action_pos`. Malformed `ZKR1` payloads (non-zero trailing
 /// 28-byte padding or FIPS 203 coefficient `>= 3329`) are skipped per-entry and counted in
 /// [`IronwoodBlockPayloads::malformed_registrations`] without aborting the block, and are
 /// not indexed as discovery entries.
