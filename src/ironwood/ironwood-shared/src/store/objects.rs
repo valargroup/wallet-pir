@@ -42,12 +42,20 @@ impl ObjectStoreHandle {
     }
 
     /// Reads and deserializes `state.json`, returning `T::default()` if not yet created.
-    pub(super) fn load_record<T: DeserializeOwned + Default>(&self) -> Result<T, StoreError> {
+    pub(super) fn load_record<T: DeserializeOwned + Default>(
+        &self,
+    ) -> Result<(T, bool), StoreError> {
         match std::fs::read(&self.state_path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+            Ok(bytes) => Ok((serde_json::from_slice(&bytes)?, true)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((T::default(), false)),
             Err(err) => Err(StoreError::Io(err)),
         }
+    }
+
+    /// Reads and deserializes `state.json`, failing closed if the file is missing.
+    pub(super) fn load_record_strict<T: DeserializeOwned>(&self) -> Result<T, StoreError> {
+        let bytes = std::fs::read(&self.state_path).map_err(StoreError::Io)?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Atomically replaces `state.json` without modifying retained object sets.
