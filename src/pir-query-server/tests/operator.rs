@@ -203,6 +203,7 @@ fn contract_info_reports_compiled_products_without_configuration() {
         "transparent_history",
         "transaction_details",
         "receiver",
+        "ironwood",
     ]
     .contains(product)));
     let backends = info["backends"].as_array().unwrap();
@@ -566,4 +567,39 @@ fn rendered_combined_roles_pass_the_binary_check() {
         );
         assert!(!state.exists(), "{service}: state opened by a check");
     }
+}
+
+#[cfg(feature = "ironwood")]
+#[test]
+fn ironwood_config_check_validates_without_opening_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path().join("ironwood-state");
+    let config = write(
+        temp.path(),
+        serde_json::json!({
+            "management_listen": "127.0.0.1:18080",
+            "public_listen": "127.0.0.1:18081",
+            "ironwood": {
+                "enabled": true,
+                "settings": {
+                    "state_dir": state_dir,
+                    "genesis_hash_hex": "11".repeat(32),
+                    "native_p8": cfg!(feature = "native-reinspiring"),
+                },
+            },
+        }),
+    );
+    let output = binary()
+        .arg("--config")
+        .arg(&config)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!state_dir.exists(), "--check must not create state_dir");
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
 }

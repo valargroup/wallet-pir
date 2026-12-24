@@ -150,6 +150,27 @@ pub fn receiver() -> Mount {
     }
 }
 
+/// Ironwood owns its canonical `/registry/v1` and `/discovery/v1` wallet namespaces.
+#[cfg(feature = "ironwood")]
+pub fn ironwood() -> Mount {
+    Mount {
+        product: "ironwood",
+        paths: vec![
+            "/registry/v1/map".into(),
+            "/registry/v1/map/chunks/*operation".into(),
+            "/registry/v1/rank/*operation".into(),
+            "/registry/v1/public/*operation".into(),
+            "/registry/v1/query".into(),
+            "/discovery/v1/map".into(),
+            "/discovery/v1/map/chunks/*operation".into(),
+            "/discovery/v1/setup/*operation".into(),
+            "/discovery/v1/spill/*operation".into(),
+            "/discovery/v1/query/*operation".into(),
+        ],
+        slot: Slot::default(),
+    }
+}
+
 /// History shares the Transparent prefixes with transaction details and owns
 /// the shard map, its revisions and the range filters below them.
 #[cfg(feature = "transparent-history")]

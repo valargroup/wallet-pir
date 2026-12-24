@@ -119,6 +119,8 @@ const PRODUCTS: &[&str] = &[
     "transaction_details",
     #[cfg(feature = "receiver")]
     "receiver",
+    #[cfg(feature = "ironwood")]
+    "ironwood",
 ];
 #[tokio::main]
 async fn main() -> pir_publisher::Result<()> {

@@ -158,6 +158,7 @@ fn uncompiled_sections_are_rejected_even_when_disabled() {
         ("enhance", cfg!(feature = "enhance")),
         ("status", cfg!(feature = "status")),
         ("receiver", cfg!(feature = "receiver")),
+        ("ironwood", cfg!(feature = "ironwood")),
         ("transparent_history", cfg!(feature = "transparent-history")),
         ("transaction_details", cfg!(feature = "transparent-detail")),
     ] {
@@ -283,6 +284,7 @@ fn enabled_products_require_settings_and_identify_the_product() {
         ("transparent_history", cfg!(feature = "transparent-history")),
         ("transaction_details", cfg!(feature = "transparent-detail")),
         ("receiver", cfg!(feature = "receiver")),
+        ("ironwood", cfg!(feature = "ironwood")),
     ] {
         if compiled {
             let config: Config = serde_json::from_value(serde_json::json!({
@@ -332,4 +334,60 @@ fn receiver_uses_only_the_root_node_configuration() {
         .unwrap()
         .validate()
         .unwrap();
+}
+
+#[cfg(feature = "ironwood")]
+#[test]
+fn ironwood_publisher_config_validates_chain_paths_and_listeners() {
+    let valid_settings = serde_json::json!({
+        "listen": "127.0.0.1:18098",
+        "data_dir": "/tmp/pir-publisher-ironwood-test",
+        "network": "regtest",
+        "genesis_hash_hex": "11".repeat(32),
+        "activation_height": 100,
+    });
+    let chain = serde_json::json!({
+        "rpc_url": "http://127.0.0.1:8232",
+        "no_auth": true,
+    });
+    // Disabled ironwood section needs no settings or chain config.
+    let disabled: Config = serde_json::from_value(serde_json::json!({
+        "management_listen": "127.0.0.1:18080",
+        "ironwood": {"enabled": false},
+    }))
+    .unwrap();
+    let layout = disabled.validated_layout().unwrap();
+    assert_eq!(layout.listeners.len(), 1);
+    assert!(layout.writable_paths.is_empty());
+
+    // Enabled ironwood requires root chain settings.
+    let no_chain: Config = serde_json::from_value(serde_json::json!({
+        "management_listen": "127.0.0.1:18080",
+        "ironwood": {"enabled": true, "settings": valid_settings},
+    }))
+    .unwrap();
+    assert!(no_chain.validate().is_err());
+
+    // Valid ironwood configuration declares listener, writable path, and probe.
+    let valid: Config = serde_json::from_value(serde_json::json!({
+        "management_listen": "127.0.0.1:18080",
+        "chain": chain,
+        "ironwood": {"enabled": true, "settings": valid_settings},
+    }))
+    .unwrap();
+    let layout = valid.validated_layout().unwrap();
+    assert_eq!(layout.listeners.len(), 2);
+    assert_eq!(layout.probes.len(), 1);
+    assert!(layout.probes.contains_key("ironwood"));
+
+    // Listener conflict with management_listen is rejected.
+    let mut conflicting_settings = valid_settings;
+    conflicting_settings["listen"] = serde_json::json!("127.0.0.1:18080");
+    let conflict: Config = serde_json::from_value(serde_json::json!({
+        "management_listen": "127.0.0.1:18080",
+        "chain": chain,
+        "ironwood": {"enabled": true, "settings": conflicting_settings},
+    }))
+    .unwrap();
+    assert!(conflict.validate().is_err());
 }

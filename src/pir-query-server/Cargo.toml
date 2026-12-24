@@ -112,6 +112,12 @@ receiver = [
     "dep:zakura-pir-query-server",
     "zakura-pir-query-server/receiver",
 ]
+ironwood = [
+    "dep:ironwood-shared",
+    "dep:pir-control",
+    "dep:pir-observability",
+    "dep:hex",
+]
 # Transparent history and transaction-detail serving compile independently.
 transparent-history = [
     "zakura-pir-query-server/transparent",
@@ -148,11 +154,13 @@ portable-kernel = ["transparent-shared?/portable-kernel"]
 native-reinspiring = [
     "status-shared?/native-reinspiring",
     "enhance-shared?/native-reinspiring",
+    "ironwood-shared?/native-reinspiring",
 ]
 cuda = ["enhance-shared?/cuda"]
 
 [dependencies]
 receiver-pir-server = { path = "../receiver/receiver-pir-server", optional = true }
+ironwood-shared = { path = "../ironwood/ironwood-shared", features = ["store"], optional = true }
 pir-sync-manager = { path = "../shared/pir-sync-manager" }
 # Transparent roles: verified shard sets, display publications and prepared
 # runtimes come from transparent-shared; the host owns their serving.
@@ -233,4 +241,9 @@ required-features = ["receiver"]
 name = "receiver_ci_smoke"
 path = "tests/receiver/ci_smoke.rs"
 required-features = ["receiver"]
+
+[[test]]
+name = "ironwood_http"
+path = "tests/ironwood/http.rs"
+required-features = ["ironwood"]
 

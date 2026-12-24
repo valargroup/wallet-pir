@@ -36,6 +36,8 @@ pub struct Config {
     pub public_listen: Option<SocketAddr>,
     #[cfg(feature = "receiver")]
     pub receiver: Option<Product<crate::receiver::Config>>,
+    #[cfg(feature = "ironwood")]
+    pub ironwood: Option<Product<crate::ironwood::Config>>,
     #[cfg(feature = "enhance")]
     pub enhance: Option<Product<crate::enhance::service::ServingRole>>,
     #[cfg(feature = "status")]
@@ -113,7 +115,8 @@ impl Layout {
         feature = "status",
         feature = "transparent-history",
         feature = "transparent-detail",
-        feature = "receiver"
+        feature = "receiver",
+        feature = "ironwood"
     ))]
     fn wallets(
         &mut self,
@@ -137,7 +140,8 @@ impl Layout {
             feature = "status",
             feature = "transparent-history",
             feature = "transparent-detail",
-            feature = "receiver"
+            feature = "receiver",
+            feature = "ironwood"
         )),
         allow(dead_code)
     )]
@@ -160,7 +164,8 @@ impl Layout {
         feature = "status",
         feature = "transparent-history",
         feature = "transparent-detail",
-        feature = "receiver"
+        feature = "receiver",
+        feature = "ironwood"
     ))]
     fn product(&mut self, name: &'static str) {
         self.products.push(name);
@@ -173,7 +178,8 @@ impl Layout {
         feature = "status",
         feature = "transparent-history",
         feature = "transparent-detail",
-        feature = "receiver"
+        feature = "receiver",
+        feature = "ironwood"
     )),
     allow(dead_code)
 )]
@@ -207,6 +213,12 @@ impl Config {
         if self.receiver.as_ref().is_some_and(|p| p.enabled) {
             return Err(
                 "--verify-only accepts only a Transparent section; disable receiver".into(),
+            );
+        }
+        #[cfg(feature = "ironwood")]
+        if self.ironwood.as_ref().is_some_and(|p| p.enabled) {
+            return Err(
+                "--verify-only accepts only a Transparent section; disable ironwood".into(),
             );
         }
         #[cfg(feature = "enhance")]
@@ -249,6 +261,13 @@ impl Config {
             layout.wallets("receiver", self.public_listen, true)?;
             layout.root("receiver", &role.state_dir)?;
             layout.product("receiver");
+        }
+        #[cfg(feature = "ironwood")]
+        if let Some(role) = active(&self.ironwood)? {
+            role.validate()?;
+            layout.wallets("ironwood", self.public_listen, true)?;
+            layout.root("ironwood", &role.state_dir)?;
+            layout.product("ironwood");
         }
         #[cfg(feature = "enhance")]
         if let Some(role) = active(&self.enhance)? {
@@ -584,5 +603,47 @@ mod tests {
         }))
         .unwrap();
         assert!(collision.validate().is_err());
+    }
+
+    #[cfg(not(feature = "ironwood"))]
+    #[test]
+    fn ironwood_section_requires_the_compiled_product() {
+        let raw = r#"{"management_listen":"127.0.0.1:18080","ironwood":{"enabled":false}}"#;
+        assert!(serde_json::from_str::<Config>(raw).is_err());
+    }
+
+    #[cfg(feature = "ironwood")]
+    #[test]
+    fn ironwood_role_requires_public_listen_and_valid_settings() {
+        let settings = serde_json::json!({
+            "state_dir": "/tmp/pir-query-server-ironwood-config",
+            "genesis_hash_hex": "11".repeat(32),
+        });
+        let without_public: Config = serde_json::from_value(serde_json::json!({
+            "management_listen": "127.0.0.1:18080",
+            "ironwood": {"enabled": true, "settings": settings},
+        }))
+        .unwrap();
+        let error = without_public.validate().err().unwrap().to_string();
+        assert!(error.contains("public_listen"), "{error}");
+
+        let with_public: Config = serde_json::from_value(serde_json::json!({
+            "management_listen": "127.0.0.1:18080",
+            "public_listen": "127.0.0.1:18081",
+            "ironwood": {"enabled": true, "settings": settings},
+        }))
+        .unwrap();
+        let layout = with_public.validate().unwrap();
+        assert_eq!(layout.public, vec!["ironwood"]);
+        assert_eq!(layout.products, vec!["ironwood"]);
+
+        let disabled: Config = serde_json::from_value(serde_json::json!({
+            "management_listen": "127.0.0.1:18080",
+            "ironwood": {"enabled": false},
+        }))
+        .unwrap();
+        let layout = disabled.validate().unwrap();
+        assert!(layout.products.is_empty());
+        assert!(layout.roots.is_empty());
     }
 }
