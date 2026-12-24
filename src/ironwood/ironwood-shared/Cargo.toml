@@ -1,0 +1,44 @@
+[package]
+name = "ironwood-shared"
+version = "0.1.0"
+edition = "2021"
+description = "Ironwood ML-KEM PKI Registry and Payment Discovery PIR protocol, crypto/KDF, wire maps, native P8 PIR adapter, and fail-closed client verifiers"
+publish = false
+autobins = false
+
+[lib]
+name = "ironwood_shared"
+path = "src/lib.rs"
+
+[features]
+default = []
+store = ["dep:pir-publication"]
+native-reinspiring = [
+    "dep:rayon",
+    "dep:reinspiring",
+    "dep:zakura-pir-protocol",
+    "dep:zakura-pir-server-core",
+    "dep:zakura-pir-query-server",
+    "dep:zakura-pir-client",
+]
+
+[dependencies]
+base64 = "0.22"
+bech32 = "0.11"
+blake2b_simd = "1"
+chacha20poly1305 = "0.11"
+getrandom = "0.2"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+
+pir-publication = { path = "../../shared/pir-publication", optional = true }
+rayon = { version = "1", optional = true }
+reinspiring = { version = "=0.1.3-rc.1", optional = true }
+zakura-pir-protocol = { version = "=0.2.0-rc.3", default-features = false, features = ["native"], optional = true }
+zakura-pir-server-core = { version = "=0.2.0-rc.3", default-features = false, optional = true }
+zakura-pir-query-server = { version = "=0.2.0-rc.3", default-features = false, optional = true }
+zakura-pir-client = { version = "=0.2.0-rc.3", default-features = false, features = ["native"], optional = true }
