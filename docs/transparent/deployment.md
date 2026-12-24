@@ -18,7 +18,9 @@ pre-activation block.
 
 Use a fresh destination on a volume with room for both journals. Keep the
 source and its sidecars together. Run these commands once for History and
-once for Details with separate directories. For Details add `--txid-display`
+once for Details with separate directories. History `upgrade` requires the
+source `display-v1` directory even if a copy omitted it: scripts above the
+v3 10,000-byte ceiling live only there. For Details add `--txid-display`
 to both `upgrade` and `ingest-events`. The flag on `upgrade` requires the
 source sidecars even if a copy omitted the entire directory.
 
