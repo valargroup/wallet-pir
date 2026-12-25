@@ -173,3 +173,24 @@ class RecoveryDeployment(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'start failed'):
             step.restore_pinned(Mock())
         self.assertEqual(ex.systemctl.call_args_list[-1], call('coord', 'start', 'pir-v12-compat-publisher.service'))
+
+    def test_startup_allows_only_the_old_and_the_prepared_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guard = ('[Service]\nExecStartPre=/usr/bin/test ' + activation.CURRENT +
+                     ' -ef ' + activation.RELEASES + '/111111111111/pir-publisher\n')
+            rendered = activation.startup_files({activation.GUARD: guard}.get, '2' * 40)
+            self.assertIn('PartOf=pir-publisher.service', rendered[activation.ORDER])
+            self.assertIn('After=pir-publisher.service', rendered[activation.ORDER])
+            command = rendered[activation.GUARD].split(" -ec '")[1].split("'")[0]
+            command = command.replace(activation.CURRENT, str(root / 'current'))
+            command = command.replace(activation.RELEASES, str(root))
+            for digit in ('1', '2', '3'):
+                binary = root / (digit * 12) / 'pir-publisher'
+                binary.parent.mkdir()
+                binary.touch()
+                link = root / 'current'
+                link.unlink(missing_ok=True)
+                link.symlink_to(binary)
+                result = subprocess.run(['/bin/sh', '-ec', command], timeout=5)
+                self.assertEqual(result.returncode == 0, digit in ('1', '2'))

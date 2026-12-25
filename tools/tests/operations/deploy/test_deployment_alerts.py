@@ -38,6 +38,14 @@ class DeploymentNotificationsTests(unittest.TestCase):
                                          services={'enhance': {}, 'status': {}})
         self.monitor = Monitor()
 
+    def test_cold_replay_uses_the_same_deadline_as_the_binary_deployer(self):
+        with deployment_alerts.Notifications('publisher', cold=True) as notification:
+            with remote.production_lock(self.inventory, self.monitor):
+                pass
+            notification.finish()
+        self.assertEqual(self.monitor.calls, [(True, ['begin', '--seconds', '3600', 'publisher']),
+                                              (False, ['finish'])])
+
     def test_window_starts_under_lock_and_finishes_after_one_validation(self):
         validations = []
         with deployment_alerts.Notifications() as notification:

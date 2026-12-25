@@ -31,7 +31,8 @@ print(result.stdout.strip())
 
 
 class Notifications:
-    def __init__(self, service=None):
+    def __init__(self, service=None, *, cold=False):
+        self.cold = cold
         self.id = 'deploy-' + uuid.uuid4().hex
         self.services = [service] if service else None
         self.executor = None
@@ -52,7 +53,8 @@ class Notifications:
         if host is None:
             raise ValueError('deployment notifications need the coordinator in the inventory')
         services = self.services or sorted(inventory.services) or ['fleet']
-        self.control(executor, host, ['begin', *services])
+        window = ['--seconds', '3600'] if self.cold else []
+        self.control(executor, host, ['begin', *window, *services])
         self.executor, self.host = executor, host
 
     def control(self, executor, host, arguments):

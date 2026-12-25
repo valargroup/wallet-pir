@@ -561,6 +561,13 @@ The pre-start revision check also needs both controller locks. The legacy
 compatibility writer can hold the old lock while the shared publisher runs.
 A successful binary dry run checks neither pre-start condition. Stop before
 switching if the new release is not accepted or startup cannot take the locks.
+For the original single-build guard and a running v12 compatibility publisher,
+use the optional `startup` phase below after the binary dry run and before
+switching. Review both builds first. It checks the new build against the
+journals, retains the old pin for rollback and permits only that build and the
+prepared release. The compatibility writer stops before the shared publisher
+and starts after its revision checks. This ordering applies to future restarts.
+Restore the original pin only after a binary rollback.
 
 If a rollback has already selected the original pinned executable but systemd
 is retrying the revision check because the legacy publisher holds the lock,
@@ -576,7 +583,7 @@ Use the existing operations inventory with SSH entries for `coord` and
 `query02` and the remote production lock on `coord`. Run `pir-deploy --dry-run`
 for the publisher and unified groups first. It unpacks the release against
 the installed configuration. Then run these steps separately for each phase,
-in order: `publisher`, `query`, `query-edge`, `wallet-edge`. Substitute the
+in order: `startup` (if needed), `publisher`, `query`, `query-edge`, `wallet-edge`. Substitute the
 full commit of the binary release and review each plan and preflight.
 
 ```sh
@@ -593,10 +600,12 @@ ops deploy --expect-plan-sha256 "$PLAN_SHA256"
 ```
 
 The operation rechecks the inputs under the production lock and fleet lease.
+The initial publisher replay and query bootstrap each use the cold deployment
+notification window (up to one hour, ending when the phase finishes).
 It keeps a private copy of the changed files on the host. Keep the plan hash
 for each phase. To undo these configuration changes, reverse the applied phases
-with `ops rollback --expect-plan-sha256 "$PLAN_SHA256"` before rolling back the
-binaries. An intervening edit stops restoration for operator review. The data
+with `ops rollback --expect-plan-sha256 "$PLAN_SHA256"`. Undo wallet routes
+and product configurations before the binary rollback, and startup ordering last. An intervening edit stops restoration for operator review. The data
 directories remain intact.
 
 ### Order for rehearsal and an approved activation

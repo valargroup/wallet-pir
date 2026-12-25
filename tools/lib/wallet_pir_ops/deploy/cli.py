@@ -103,7 +103,7 @@ def parser():
     commands = top.add_subparsers(dest='command', required=True)
     for operation in ('plan', 'preflight', 'deploy', 'rollback'):
         command = commands.add_parser('recovery-' + operation, help='first activation on the coordinator and Query 02')
-        command.add_argument('--phase', choices=['publisher', 'query', 'query-edge', 'wallet-edge'], required=True)
+        command.add_argument('--phase', choices=['startup', 'publisher', 'query', 'query-edge', 'wallet-edge'], required=True)
         command.add_argument('--sha', required=True)
         if operation in ('deploy', 'rollback'):
             command.add_argument('--expect-plan-sha256', required=True)
@@ -246,7 +246,9 @@ def main(argv=None, executor=None, out=print, package_layout=None, package_githu
     if not deploying:
         return run(args, executor, out, package_layout, package_github, **options)
     try:
-        with Notifications(getattr(args, 'service', None)) as notifications:
+        cold = args.command == 'recovery-deploy' and args.phase in ('publisher', 'query')
+        service = args.phase if cold else getattr(args, 'service', None)
+        with Notifications(service, cold=cold) as notifications:
             code = run(args, executor, out, package_layout, package_github, **options)
             notifications.finish(failed=code != 0)
             return code

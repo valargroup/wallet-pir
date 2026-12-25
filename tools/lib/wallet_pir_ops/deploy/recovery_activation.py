@@ -15,6 +15,11 @@ from . import recovery_witness as recovery
 from .engine import DeployError, mutation_fence
 from .remote import SSHExecutor, production_lock
 
+GUARD = 'systemd/system/pir-publisher.service.d/v13-guard.conf'
+COMPAT = 'pir-v12-compat-publisher.service'
+ORDER = f'systemd/system/{COMPAT}.d/publisher-order.conf'
+CURRENT = '/opt/wallet-pir/publisher/current/pir-publisher'
+RELEASES = '/opt/wallet-pir/pir-publisher/releases'
 EDGE = 'caddy/Caddyfile'
 CONTROL = 'wallet-pir/pirctl.conf'
 PUBLISHER = 'wallet-pir/publisher.json'
@@ -29,6 +34,24 @@ def require(ok, reason):
 
 def digest(text):
     return None if text is None else sha256(text.encode()).hexdigest()
+
+
+def startup_files(read, sha):
+    """Keep the old release available for rollback and leave both revision checks intact."""
+    guard = read(GUARD)
+    prefix = f'ExecStartPre=/usr/bin/test {CURRENT} -ef {RELEASES}/'
+    lines = [line for line in (guard or '').splitlines() if line.startswith('ExecStartPre=')]
+    require(len(lines) == 1 and lines[0].startswith(prefix) and read(ORDER) is None,
+            'expected a single installed release pin and no compatibility ordering')
+    old = lines[0][len(prefix):]
+    require(re.fullmatch('[a-f0-9]{12}/pir-publisher', old), 'invalid original release pin')
+    require(re.fullmatch('[a-f0-9]{40}', sha) and not old.startswith(sha[:12]), 'expected a distinct release')
+    test = f'test {CURRENT} -ef {RELEASES}/'
+    rule = f"ExecStartPre=/bin/sh -ec '{test}{old} || {test}{sha[:12]}/pir-publisher'"
+    # After reverses on shutdown. A shared restart first releases the old writer's
+    # lock, runs the existing carry checks, then starts the compatibility writer.
+    return {GUARD: guard.replace(lines[0], rule) + f'\n[Unit]\nWants={COMPAT}\n',
+            ORDER: '[Unit]\nPartOf=pir-publisher.service\nAfter=pir-publisher.service\n'}
 
 
 def files(phase, read):
@@ -80,15 +103,15 @@ class Activation:
         return self.ex.read(self.host, '/etc/' + name)
 
     def restore_pinned(self, lock=None):
-        guard = self.read('systemd/system/pir-publisher.service.d/v13-guard.conf')
-        current = '/opt/wallet-pir/publisher/current/pir-publisher'
+        guard = self.read(GUARD)
+        current = CURRENT
         binary = self.release + '/pir-publisher'
         require(guard and f'ExecStartPre=/usr/bin/test {current} -ef {binary}' in guard.splitlines(),
                 'wrong pinned build')
         require(self.run('readlink', '-f', current) == binary, 'rollback link is not pinned')
         require(self.run('systemctl', 'show', self.unit, '-p', 'SubState', '--value') == 'auto-restart',
                 'publisher no longer awaiting restart')
-        compat = 'pir-v12-compat-publisher.service'
+        compat = COMPAT
         self.run('systemctl', 'is-active', compat)
         if lock is None:
             return
@@ -110,13 +133,21 @@ class Activation:
                 captured[name] = self.read(name)
             return captured[name]
 
-        after = files(self.phase, read)
+        after = startup_files(read, self.sha) if self.phase == 'startup' else files(self.phase, read)
         before = {name: read(name) for name in after}
         return before, after, fingerprint(self.phase, self.sha, before, after)
 
     def validate(self, after, current):
         require((self.ex.read(self.host, self.release + '/revision') or '').strip() == self.sha,
                 'prepared build revision differs')
+        if self.phase == 'startup':
+            self.run('systemctl', 'is-active', COMPAT)
+            self.run('systemctl', 'is-active', 'pir-publisher.service')
+            pinned = self.read(GUARD).split(' -ef ')[-1].strip().splitlines()[0]
+            self.run('/usr/bin/test', CURRENT, '-ef', pinned)
+            self.run(self.release + '/pir-publisher', '--config', '/etc/' + PUBLISHER,
+                     '--check', '--check-journals', timeout=180)
+            return
         if current:
             pid = self.run('systemctl', 'show', self.unit, '-p', 'MainPID', '--value')
             require(pid.isdigit() and self.run('readlink', f'/proc/{pid}/exe') == self.release + '/' + self.asset,
@@ -159,6 +190,17 @@ class Activation:
                 if before[name] is None:
                     self.ex.mkdir(self.host, str(Path(path).parent), 0o755)
                 self.ex.write(self.host, path, data.encode(), 0o600 if name == PUBLISHER else 0o644)
+        if self.phase == 'startup':
+            lock.verify()
+            self.run('systemd-analyze', 'verify', '--man=no', '--recursive-errors=no',
+                     'pir-publisher.service', COMPAT)
+            self.ex.systemctl(self.host, 'daemon-reload')
+            if after[ORDER] is not None:
+                for prop in ('After', 'PartOf'):
+                    units = self.run('systemctl', 'show', COMPAT, '-p', prop, '--value')
+                    require('pir-publisher.service' in units.split(), 'missing publisher ' + prop)
+                self.run('systemctl', 'is-active', COMPAT)
+            return
         if self.service:
             lock.verify()
             self.ex.systemctl(self.host, 'daemon-reload')
@@ -193,7 +235,7 @@ class Activation:
             self.ex.mkdir(self.host, self.state, 0o700)
             require(self.run('realpath', self.state) == self.state, 'unexpected state symlink')
         self.install(before, after, lock)
-        if not self.service:
+        if self.phase.endswith('-edge'):
             origin = recovery.QUERY if self.phase == 'query-edge' else coordinator_edge.UNIFIED_HOST
             self.run('pirctl', 'public', 'https://' + origin, recovery.PRODUCT, self.sha,
                      host='coord', timeout=120)
