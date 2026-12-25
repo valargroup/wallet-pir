@@ -33,6 +33,8 @@ pub struct Config {
     pub transparent_history: Option<Product<transparent_publisher::service::HistoryConfig>>,
     #[cfg(feature = "transparent-detail")]
     pub transaction_details: Option<Product<transparent_publisher::service::DetailConfig>>,
+    #[cfg(feature = "recovery-witness")]
+    pub recovery_witness: Option<Product<recovery_witness_publisher::Config>>,
     #[cfg(feature = "receiver")]
     pub receiver: Option<Product<receiver_indexer::managed::Config>>,
 }
@@ -163,6 +165,13 @@ impl Config {
         register!(
             receiver,
             receiver_indexer::managed::configure,
+            chain,
+            crate::publisher::PublisherEngine
+        );
+        #[cfg(feature = "recovery-witness")]
+        register!(
+            recovery_witness,
+            recovery_witness_publisher::configure,
             chain,
             crate::publisher::PublisherEngine
         );

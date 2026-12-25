@@ -2173,6 +2173,7 @@ dependencies = [
  "pir-publication",
  "pir-service-discovery",
  "receiver-indexer",
+ "recovery-witness-publisher",
  "reqwest",
  "serde",
  "serde_json",
@@ -2751,6 +2752,26 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "zakura-pir-publisher",
+]
+
+[[package]]
+name = "recovery-witness-publisher"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "futures-util",
+ "pir-pipeline",
+ "pir-publication",
+ "recovery-witness-shared",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "zakura-pir-publisher",
+ "zakura-server-chain",
 ]
 
 [[package]]

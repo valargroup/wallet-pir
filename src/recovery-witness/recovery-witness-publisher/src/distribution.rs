@@ -1,0 +1,274 @@
+//! Publisher-only HTTPS distribution, with durable shared authority.
+use crate::{
+    BuiltTable, ChainObservation, Network, NodeClient, NoteTree, Shutdown, StoredBlock, hash,
+};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use pir_publication::{
+    AuthorityCheckRequest, AuthorityCheckResponse, AuthorityTransition, PublicationAuthority,
+    PublishedObjectStore, SubjectAnswer,
+};
+use recovery_witness_shared::{
+    Descriptor, Error, Inventory, METADATA_LIMIT, RETENTION, Rows, Subject, scope,
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone)]
+pub(super) struct Distribution {
+    authority: Arc<Mutex<PublicationAuthority<Descriptor>>>,
+    objects: Arc<PublishedObjectStore>,
+    network: Network,
+    rpc: NodeClient,
+}
+impl Distribution {
+    pub fn open(dir: PathBuf, network: Network, rpc: NodeClient) -> Result<Self, Error> {
+        let root = dir.join("distribution");
+        std::fs::create_dir_all(&root)?;
+        let chain = network.chain();
+        let authority = PublicationAuthority::open(
+            root.join("authority.json"),
+            scope(chain.genesis_hash(), chain.ironwood_activation()),
+        )?;
+        Ok(Self {
+            authority: Arc::new(Mutex::new(authority)),
+            objects: Arc::new(PublishedObjectStore::open(root.join("objects"))?),
+            network,
+            rpc,
+        })
+    }
+    pub fn current_block(&self) -> Option<(u64, Subject)> {
+        let lock = self.authority.lock().unwrap();
+        let c = lock.current();
+        c.publication
+            .as_ref()
+            .filter(|_| c.eligible)
+            .map(|p| (c.sequence, p.descriptor.block))
+    }
+    pub fn descriptor(&self, b: &StoredBlock) -> Descriptor {
+        let fence = self.authority.lock().unwrap().current().fence;
+        Descriptor {
+            block: (b.height, b.hash),
+            history_revision: fence.latest_withdrawal,
+            recovery_epoch: fence.recovery_epoch,
+        }
+    }
+    pub fn check_network(&self, o: &ChainObservation) -> Result<(), Error> {
+        if o.genesis != hash::display(&self.network.chain().genesis_hash()) {
+            self.withdraw(None)?;
+            return Err("recovery network changed".into());
+        }
+        Ok(())
+    }
+    pub fn withdraw(&self, sequence: Option<u64>) -> Result<(), Error> {
+        let mut lock = self.authority.lock().unwrap();
+        if sequence.is_none_or(|s| s == lock.current().sequence) {
+            lock.apply(AuthorityTransition::Withdraw)?;
+        }
+        Ok(())
+    }
+    pub fn router(&self) -> Router {
+        Router::new()
+            .route("/current", get(current))
+            .route("/objects/:id", get(object))
+            .route("/authority/check", post(authority_check))
+            .with_state(self.clone())
+    }
+}
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+async fn current(State(s): State<Distribution>, headers: HeaderMap) -> Response {
+    let envelope = s.authority.lock().unwrap().current().clone();
+    let token = pir_publication::conditional_token(&envelope);
+    let mut response = if headers.get("if-none-match").and_then(|v| v.to_str().ok()) == Some(&token)
+    {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(envelope).into_response()
+    };
+    response
+        .headers_mut()
+        .insert("etag", token.parse().unwrap());
+    response
+        .headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    response
+}
+async fn object(
+    State(s): State<Distribution>,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    let file = s
+        .objects
+        .open_retained(&id)
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok(Body::from_stream(tokio_util::io::ReaderStream::new(
+        tokio::fs::File::from_std(file),
+    ))
+    .into_response())
+}
+async fn authority_check(
+    State(s): State<Distribution>,
+    Json(request): Json<AuthorityCheckRequest<Subject>>,
+) -> Result<Json<AuthorityCheckResponse<Subject>>, StatusCode> {
+    let admit = || {
+        request
+            .admit(s.authority.lock().unwrap().current())
+            .map_err(|refusal| match refusal {
+                pir_publication::AuthorityCheckRefusal::MalformedRequest => StatusCode::BAD_REQUEST,
+                pir_publication::AuthorityCheckRefusal::AuthorityAdvanced => StatusCode::CONFLICT,
+            })
+    };
+    admit()?;
+    s.rpc
+        .check_network(s.network.chain().genesis_hash())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut answers = Vec::new();
+    for &(height, expected) in &request.subjects {
+        let actual = s
+            .rpc
+            .block_hash(height.into())
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        answers.push(SubjectAnswer {
+            subject: (height, expected),
+            still_authoritative: actual == expected,
+        });
+    }
+    admit()?;
+    Ok(Json(AuthorityCheckResponse {
+        authority: request.authority,
+        answers,
+    }))
+}
+
+pub(super) struct Export<'a> {
+    pub distribution: Distribution,
+    pub descriptor: Descriptor,
+    pub tree: &'a NoteTree,
+    pub table: &'a mut Option<(BuiltTable, Rows)>,
+    pub stop: Shutdown,
+}
+
+pub(super) struct Candidate {
+    reference: pir_publication::PublicationReference<Descriptor>,
+    objects: Vec<pir_publication::ObjectReference>,
+}
+
+impl Export<'_> {
+    fn check_current(&self, current: &recovery_witness_shared::Current) -> Result<(), Error> {
+        if self.stop.requested()
+            || current.fence.latest_withdrawal != self.descriptor.history_revision
+            || current.fence.recovery_epoch != self.descriptor.recovery_epoch
+        {
+            return Err("recovery build was withdrawn or stopped".into());
+        }
+        Ok(())
+    }
+}
+
+impl pir_pipeline::publisher::Publication for Export<'_> {
+    type Error = Error;
+    type Material = Vec<u8>;
+    type Stored = Inventory;
+    type Verified = Inventory;
+    type Candidate = Candidate;
+    type Report = ();
+    fn check(&self) -> Result<(), Error> {
+        self.check_current(self.distribution.authority.lock().unwrap().current())
+    }
+    async fn build(&mut self) -> Result<Vec<u8>, Error> {
+        let covered = self
+            .table
+            .as_ref()
+            .map_or(0, |(t, _)| t.table().manifest.groups);
+        if covered != self.tree.tree().full_groups() {
+            let rows = self.tree.rows().ok_or("missing recovery rows")?;
+            let objects = self.distribution.objects.clone();
+            *self.table = Some(
+                tokio::task::spawn_blocking(move || -> Result<_, Error> {
+                    let built = rows.build()?;
+                    let rows = Rows {
+                        manifest: built.table().manifest.encode()?,
+                        data: objects.store(&built.table().data)?,
+                    };
+                    Ok((built, rows))
+                })
+                .await??,
+            );
+        }
+        let (height, hash) = self.descriptor.block;
+        let head = self
+            .tree
+            .head(self.table.as_ref().map(|(t, _)| t), height, hash)?;
+        Ok(head.encode(self.tree.network())?)
+    }
+    async fn store(&mut self, bytes: Vec<u8>) -> Result<Inventory, Error> {
+        Ok(Inventory {
+            descriptor: self.descriptor.clone(),
+            network: self.tree.network().to_owned(),
+            head: self.distribution.objects.store(&bytes)?,
+            rows: self.table.as_ref().map(|(_, r)| r.clone()),
+        })
+    }
+    async fn verify(&mut self, inventory: Inventory) -> Result<Inventory, Error> {
+        inventory.validate(self.distribution.network.chain().ironwood_activation())?;
+        Ok(inventory)
+    }
+    async fn assemble(&mut self, inventory: Inventory) -> Result<Candidate, Error> {
+        let bytes = serde_json::to_vec(&inventory)?;
+        if bytes.len() as u64 > METADATA_LIMIT {
+            return Err("oversized recovery inventory".into());
+        }
+        let object = self.distribution.objects.store(&bytes)?;
+        let reference = inventory.reference(object.clone());
+        let mut objects = inventory.objects();
+        objects.push(object);
+        Ok(Candidate { reference, objects })
+    }
+    async fn recheck(&mut self, _: &mut Candidate) -> Result<(), Error> {
+        let (height, hash) = self.descriptor.block;
+        let rpc = &self.distribution.rpc;
+        rpc.check_network(self.distribution.network.chain().genesis_hash())
+            .await?;
+        if rpc.block_hash(height.into()).await? != hash {
+            return Err("recovery block changed during preparation".into());
+        }
+        Ok(())
+    }
+    async fn commit(self, candidate: Candidate) -> Result<(), Error> {
+        let mut authority = self.distribution.authority.lock().unwrap();
+        self.check_current(authority.current())?;
+        let now = now_ms();
+        self.distribution.objects.retain_replacement(
+            candidate.objects,
+            now.saturating_add(RETENTION.as_millis() as u64),
+            now,
+        )?;
+        match authority.apply(AuthorityTransition::Publish(candidate.reference)) {
+            Err(pir_publication::PublicationAuthorityError::RecoveryRequired) => {
+                authority.apply(AuthorityTransition::Recover)?;
+                return Err("recovery publication must be rebuilt after a failed write".into());
+            }
+            r => {
+                r?;
+            }
+        }
+        Ok(())
+    }
+}
