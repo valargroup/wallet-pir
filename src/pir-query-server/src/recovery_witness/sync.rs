@@ -126,6 +126,13 @@ impl PublicationAdapter for Recovery {
                 .fetch_metadata(&object, distribution::METADATA_LIMIT)
                 .await?,
         )?;
+        let matches_network = match &self.config.network {
+            Some(name) => name == &inventory.network,
+            None => matches!(inventory.network.as_str(), "Mainnet" | "Testnet"),
+        };
+        if !matches_network {
+            return Err("unexpected recovery network".into());
+        }
         inventory.validate(self.config.activation_height)?;
         if inventory.reference(object.clone()) != *reference {
             return Err("wrong recovery inventory".into());

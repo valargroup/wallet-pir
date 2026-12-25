@@ -1,0 +1,13 @@
+recovery-pir-devnet.valargroup.dev {
+	@wallet path /recovery-witness/v1/head /recovery-witness/v1/public/* /recovery-witness/v1/query
+	handle @wallet {
+		header Cache-Control "no-store"
+		reverse_proxy 127.0.0.1:19445
+	}
+	handle {
+		respond 404
+	}
+	handle_errors {
+		respond 503
+	}
+}

@@ -22,7 +22,6 @@ use zakura_server_chain::{
 
 /// The height of the first block.
 pub const FIRST: u32 = 3_428_143;
-const NETWORK: &str = "Mainnet";
 
 struct Block {
     height: u32,
@@ -36,6 +35,8 @@ struct Block {
 /// The node's chain, and the contents of every note in it.
 #[derive(Default)]
 pub struct Chain {
+    first: u32,
+    genesis: [u8; 32],
     blocks: Vec<Block>,
     notes: Vec<NoteAction>,
     leaf_hashes: Vec<[u8; 32]>,
@@ -48,7 +49,7 @@ pub struct Chain {
 impl Chain {
     fn tip(&self) -> u32 {
         // Before the first block, the node is still below the Ironwood activation.
-        FIRST + self.blocks.len() as u32 - 1
+        self.first + self.blocks.len() as u32 - 1
     }
 
     /// Adds a block with `count` notes that differ for each `branch`.
@@ -168,9 +169,9 @@ async fn answer(State(chain): State<Arc<Mutex<Chain>>>, Json(call): Json<Value>)
     let result = match call["method"].as_str().unwrap() {
         "getblockcount" => json!(chain.tip()),
         "getblockhash" if params[0] == 0 => {
-            json!(hash::display(&Network::Mainnet.chain().genesis_hash()))
+            json!(hash::display(&chain.genesis))
         }
-        "getblockhash" if params[0] == FIRST - 1 => json!(hash::display(&[7; 32])),
+        "getblockhash" if params[0] == chain.first - 1 => json!(hash::display(&[7; 32])),
         "getblockhash" => json!(at_height(&chain, params[0].as_u64().unwrap())),
         "getblock" => {
             // A block is named by its height or its hash, both as text.
@@ -203,6 +204,7 @@ static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A node and, while it runs, the service that follows it.
 pub struct World {
+    network: Network,
     _turn: tokio::sync::MutexGuard<'static, ()>,
     chain: Arc<Mutex<Chain>>,
     node_url: String,
@@ -224,16 +226,27 @@ impl World {
 
     /// A node whose first block holds `count` notes, with a service that has read it before.
     pub async fn with_old_notes(count: usize) -> Self {
+        Self::on_network(Network::Mainnet, count).await
+    }
+
+    pub async fn on_network(network: Network, count: usize) -> Self {
         let turn = TURN.lock().await;
-        let mut chain = Chain::default();
+        let mut chain = Chain {
+            first: network.ironwood_activation(),
+            genesis: network.genesis_hash(),
+            ..Chain::default()
+        };
         let data = tempfile::tempdir().unwrap();
         if count > 0 {
             chain.grow(count, 0);
-            chain.end_block(FIRST, [9; 32], Vec::new());
-            let (mut store, _) =
-                Store::open(&data.path().join("journal").join(NETWORK), FIRST).unwrap();
+            chain.end_block(chain.first, [9; 32], Vec::new());
+            let (mut store, _) = Store::open(
+                &data.path().join("journal").join(network.name()),
+                chain.first,
+            )
+            .unwrap();
             let block = StoredBlock {
-                height: FIRST,
+                height: chain.first,
                 hash: [9; 32],
                 notes: count as u64,
             };
@@ -245,6 +258,7 @@ impl World {
             .with_state(chain.clone());
         let (node_url, node) = serve(router).await;
         let mut world = Self {
+            network,
             _turn: turn,
             chain,
             node_url,
@@ -340,8 +354,9 @@ impl World {
                 "publisher": tls.origin,
                 "publisher_ca": tls.certificate,
                 "state_dir": self.data.path().join(name),
-                "genesis": Network::Mainnet.chain().genesis_hash(),
-                "activation_height": FIRST,
+                "genesis": self.network.genesis_hash(),
+                "network": self.network.name(),
+                "activation_height": self.network.ironwood_activation(),
                 "poll_seconds": 1
             }}
         }))
@@ -366,7 +381,12 @@ impl World {
             "chain": {"rpc_url": self.node_url, "no_auth": true, "poll_ms": 50},
             "recovery_witness": {"enabled": true, "settings": {
                 "data_dir": self.data.path().join("journal"),
-                "network": "mainnet",
+                "network": match &self.network {
+                    Network::Custom { name, genesis, activation_height } => json!({"custom": {
+                        "name": name, "genesis": genesis, "activation_height": activation_height
+                    }}),
+                    _ => json!(self.network.name().to_lowercase()),
+                },
                 "bind": bind
             }}
         }))
@@ -394,6 +414,7 @@ impl World {
     }
     pub fn wallet(&self) -> Wallet {
         Wallet {
+            network: self.network.name().to_owned(),
             chain: self.chain.clone(),
             origin: self.origin.clone(),
             http: Http(reqwest::Client::new()),
@@ -471,6 +492,7 @@ impl transport::Transport for Http {
 
 /// A wallet that owns every note it asks for, and keeps what it downloaded.
 pub struct Wallet {
+    network: String,
     chain: Arc<Mutex<Chain>>,
     pub origin: String,
     pub http: Http,
@@ -479,11 +501,11 @@ pub struct Wallet {
 
 impl Wallet {
     pub async fn head(&self) -> Result<Head, Error> {
-        transport::head(&self.origin, &self.http, NETWORK, Pool::Ironwood).await
+        transport::head(&self.origin, &self.http, &self.network, Pool::Ironwood).await
     }
 
     pub async fn open(&self, head: &Head) -> Result<Option<Client>, Error> {
-        transport::open(&self.origin, &self.http, head, NETWORK).await
+        transport::open(&self.origin, &self.http, head, &self.network).await
     }
 
     pub fn leaf(&self, position: u32) -> Leaf {

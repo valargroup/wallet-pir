@@ -1,0 +1,14 @@
+{
+	admin off
+	skip_install_trust
+}
+https://127.0.0.1:19443 {
+	bind 127.0.0.1
+	tls internal
+	route {
+		reverse_proxy /.well-known/pir-service-discovery 127.0.0.1:19441
+		reverse_proxy /provider/recovery-witness/* 127.0.0.1:19442
+		respond 404
+	}
+}
+import /etc/caddy/recovery-public.caddy*

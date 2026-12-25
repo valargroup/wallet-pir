@@ -1,0 +1,8 @@
+{
+  "name": "Testnet",
+  "genesis": "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38",
+  "activation_height": 4134000,
+  "rpc_url": "https://10.70.0.8:19446/",
+  "generation_url": "https://159.65.39.166/api/status",
+  "relay": true
+}

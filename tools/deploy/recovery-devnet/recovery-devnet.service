@@ -1,0 +1,22 @@
+[Unit]
+Description=Recovery-only publisher, replica and generation watcher
+After=caddy.service network-online.target
+Requires=caddy.service
+
+[Service]
+User=recovery
+Group=recovery
+StateDirectory=recovery-devnet
+WorkingDirectory=/var/lib/recovery-devnet
+ExecStart=/usr/bin/python3 -IB /opt/recovery-devnet/controller.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

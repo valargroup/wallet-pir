@@ -242,3 +242,34 @@ async fn full_replicas_serve_independently_across_a_publisher_outage() {
     assert_eq!(wallet.paths(&replacement, [214].into()).await.unwrap(), 1);
     second.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_network_checks_the_first_table_and_rejects_a_different_wallet_network() {
+    use pir_e2e_tests::recovery_probe::verify_network;
+    use recovery_witness_publisher::Network;
+    let mut world = World::on_network(
+        Network::Custom {
+            name: "Ironwood-dev".into(),
+            genesis: [31; 32],
+            activation_height: 123_456,
+        },
+        0,
+    )
+    .await;
+    assert!(world.wallet().head().await.is_err());
+    world.chain().push(255, 0);
+    let head = world.check_newest().await;
+    assert_eq!(head.block().height, 123_456);
+    assert!(world.wallet().open(&head).await.unwrap().is_none());
+    assert!(verify_network(&world.origin, "Testnet", None)
+        .await
+        .is_err());
+    world.chain().push(1, 0);
+    world.check_newest().await;
+    let leaf = world.wallet().leaf(1);
+    let report = verify_network(&world.origin, "Ironwood-dev", Some((1, &leaf)))
+        .await
+        .unwrap();
+    assert_eq!(report["height"], 123_457);
+    world.stop().await;
+}

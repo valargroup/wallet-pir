@@ -1,0 +1,331 @@
+"""Run two Recovery Witness processes and admit wallets only on a verified chain."""
+import asyncio
+import hashlib
+import json
+import shutil
+import ssl
+import time
+import uuid
+from pathlib import Path
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+
+BIN = Path("/opt/recovery-devnet")
+CONFIG = Path("/etc/recovery-devnet")
+STATE = Path("/var/lib/recovery-devnet")
+QUERY = "http://127.0.0.1:19444"
+RPC = "http://127.0.0.1:19440/"
+PATH = "/recovery-witness/v1/"
+GRACE = 30
+POLL = 5
+
+
+def save(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data) + "\n")
+    tmp.replace(path)
+
+
+def configs(profile, root):
+    genesis = list(bytes.fromhex(profile["genesis"])[::-1])
+    name = profile["name"]
+    identity = dict(genesis=genesis, activation_height=profile["activation_height"])
+    if len(genesis) != 32 or not any(genesis) or identity["activation_height"] < 1:
+        raise ValueError("invalid chain profile")
+    network = name.lower() if name in ("Mainnet", "Testnet") else {
+        "custom": dict(name=name, **identity)
+    }
+    publisher = dict(
+        management_listen="127.0.0.1:19441",
+        chain=dict(rpc_url=RPC, no_auth=True, poll_ms=2000),
+        recovery_witness=dict(enabled=True, settings=dict(
+            data_dir=str(root / "publisher"), network=network, bind="127.0.0.1:19442")))
+    query = dict(
+        management_listen="127.0.0.1:19447",
+        public_listen="127.0.0.1:19444",
+        recovery_witness=dict(enabled=True, settings=dict(
+            publisher="https://127.0.0.1:19443", publisher_ca=str(CONFIG / "ca.crt"),
+            state_dir=str(root / "query"), network=name, poll_seconds=2, **identity)))
+    return {"pir-publisher": publisher, "pir-query-server": query}
+
+
+class Paused(Exception):
+    """A check has to succeed before the wallet endpoint can open."""
+
+
+class Controller:
+    def __init__(self, profile, http, state=STATE):
+        self.profile = profile
+        self.http = http
+        self.state = state
+        self.key = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+        self.children = []
+        self.requests = set()
+        self.deadline = 0
+        self.generation = None
+        self.ready = False
+        self.tested = False
+        self.served = None
+        self.source_height = None
+        self.verified = None
+        self.reason = "starting"
+        self.attempt = None
+        self.calls = 0
+        self.options = {"headers": {"Content-Type": "application/json"}}
+        if profile.get("relay"):
+            self.options = dict(
+                headers={"Authorization": "Bearer " + (CONFIG / "access").read_text().strip()},
+                ssl=ssl.create_default_context(cafile=str(CONFIG / "rpc.crt")))
+        self.force = state / "rebuild"
+
+    def close(self, reason):
+        self.reason = reason
+        self.ready = False
+        for request in tuple(self.requests):
+            request.cancel()
+
+    def admitted(self):
+        return (self.ready and time.monotonic() < self.deadline and not self.force.exists()
+                and not (self.state / "pause").exists())
+
+    async def wallet(self, request):
+        if not self.admitted():
+            raise web.HTTPServiceUnavailable()
+        task = asyncio.current_task()
+        self.requests.add(task)
+        try:
+            body = await request.read()
+            async with self.http.request(request.method, QUERY + request.path, data=body,
+                                         allow_redirects=False, timeout=60) as answer:
+                payload = await answer.read()
+                if not self.admitted():
+                    raise web.HTTPServiceUnavailable()
+                return web.Response(status=answer.status, body=payload,
+                                    headers={"Cache-Control": "no-store"})
+        finally:
+            self.requests.discard(task)
+
+    async def node(self, data, generation):
+        self.calls += 1
+        async with self.http.post(self.profile["rpc_url"], data=data, allow_redirects=False,
+                                  timeout=12, **self.options) as reply:
+            if reply.status != 200:
+                raise Paused("RPC unavailable")
+            if self.profile.get("relay") and reply.headers.get("X-Generation") != generation:
+                self.close("RPC generation changed")
+                raise Paused(self.reason)
+            return await reply.read()
+
+    async def relay(self, request):
+        generation = self.generation
+        if generation is None:
+            raise web.HTTPServiceUnavailable()
+        try:
+            data = await self.node(await request.read(), generation)
+            if self.generation != generation:
+                raise Paused()
+            return web.Response(body=data, content_type="application/json")
+        except (ClientError, TimeoutError, Paused):
+            raise web.HTTPServiceUnavailable() from None
+
+    async def call(self, generation, method, *params):
+        data = json.dumps(dict(id="check", method=method, params=params)).encode()
+        return json.loads(await self.node(data, generation))["result"]
+
+    async def check_source(self):
+        url = self.profile.get("generation_url")
+        status = None
+        if url:
+            try:
+                async with self.http.get(url, timeout=3, allow_redirects=False) as response:
+                    if response.status == 200:
+                        status = (await response.json())["network"]
+            except (ClientError, TimeoutError, KeyError, ValueError, TypeError):
+                pass
+            if not isinstance(status, dict):
+                status = None
+            if status and status.get("generation") != self.generation:
+                self.close("generation changed")
+                self.verified = None
+            if status and status["synced"] is not True:
+                raise Paused("node is syncing")
+            if status and not 0 <= time.time() - status["updated"] < GRACE:
+                status = None
+            if status is None:
+                if not self.verified or time.monotonic() >= self.deadline:
+                    raise Paused("waiting for fresh generation")
+                status = self.verified
+            generation = status["generation"]
+            deadline = time.monotonic() + GRACE - max(0, time.time() - status["updated"])
+            if not isinstance(generation, str) or not generation:
+                raise Paused("missing generation")
+            if status["schedule"]["NU6.3"] != self.profile["activation_height"]:
+                raise Paused("wrong activation")
+            if await self.call(generation, "getblockhash", status["height"]) != status["tip"]:
+                raise Paused("status and validator disagree")
+        else:
+            generation = "manual"
+            deadline = time.monotonic() + GRACE
+        if await self.call(generation, "getblockhash", 0) != self.profile["genesis"]:
+            raise Paused("wrong genesis")
+        tip = await self.call(generation, "getblockcount")
+        if tip < self.profile["activation_height"]:
+            raise Paused("waiting for activation")
+        if time.monotonic() >= deadline:
+            raise Paused("generation check expired")
+        self.source_height = tip
+        self.deadline = deadline
+        self.verified = status
+        return generation
+
+    async def stop(self):
+        self.close("stopping")
+        self.generation = None
+        for child in self.children:
+            if child.returncode is None:
+                child.terminate()
+        for child in self.children:
+            try:
+                await asyncio.wait_for(child.wait(), 10)
+            except TimeoutError:
+                child.kill()
+                await child.wait()
+        self.children.clear()
+
+    async def start(self, generation):
+        await self.stop()
+        marker = self.state / "attempt.json"
+        old = json.loads(marker.read_text()) if marker.exists() else {}
+        if (self.force.exists() or old.get("generation") != generation
+                or old.get("profile") != self.key):
+            # Never use an external generation string as a directory name.
+            old = dict(profile=self.key, generation=generation, run=uuid.uuid4().hex,
+                       started=time.time(), target=self.source_height)
+            save(marker, old)
+            self.force.unlink(missing_ok=True)
+        root = self.state / "runs" / uuid.UUID(hex=old["run"]).hex
+        root.mkdir(parents=True, exist_ok=True)
+        self.attempt = old
+        self.generation = generation
+        self.served = None
+        self.tested = False
+        self.reason = "replaying"
+        for binary, config in configs(self.profile, root).items():
+            if binary == "pir-query-server":
+                await self.wait_for_discovery()
+            path = root / (binary + ".json")
+            save(path, config)
+            self.children.append(await asyncio.create_subprocess_exec(
+                BIN / binary, "--config", path))
+
+    async def wait_for_discovery(self):
+        # The query host checks discovery once at startup. Wait for the publisher.
+        async with asyncio.timeout(15):
+            while True:
+                try:
+                    async with self.http.get(
+                            "http://127.0.0.1:19441/.well-known/pir-service-discovery",
+                            timeout=1) as response:
+                        if response.status == 200:
+                            return
+                except (ClientError, TimeoutError):
+                    pass
+                await asyncio.sleep(0.2)
+
+    async def probe(self, encrypted=False):
+        args = ["--rpc-url", RPC, "--activation-height", str(self.profile["activation_height"])] \
+            if encrypted else ["--head-only"]
+        proc = await asyncio.create_subprocess_exec(
+            BIN / "recovery-witness-probe", "--origin", QUERY, "--network", self.profile["name"],
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            data, _ = await asyncio.wait_for(proc.communicate(), 25)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        if proc.returncode:
+            raise Paused("waiting for encrypted lookup" if encrypted else "waiting for head")
+        return json.loads(data)
+
+    async def verify(self):
+        head = await self.probe()
+        self.served = head
+        height = head["height"]
+        if height < min(self.source_height, self.attempt["target"]):
+            raise Paused("replaying")
+        if await self.call(self.generation, "getblockhash", height) != head["hash"]:
+            raise Paused("head is off chain")
+        block = await self.call(self.generation, "getblock", head["hash"], 1)
+        if block["trees"]["ironwood"]["size"] != head["notes"]:
+            raise Paused("wrong note count")
+        if head["notes"] >= 256 and not self.tested:
+            self.close("checking first encrypted lookup")
+            report = await self.probe(True)
+            if not report["passed"] or report["hash"] != await self.call(
+                    self.generation, "getblockhash", report["height"]):
+                raise Paused("query check failed")
+            self.tested = True
+        if not self.ready:
+            if await self.check_source() != self.generation or self.force.exists():
+                raise Paused("recheck generation")
+            if "opened" not in self.attempt:
+                self.attempt["opened"] = time.time()
+                save(self.state / "attempt.json", self.attempt)
+            for directory in (self.state / "runs").iterdir():
+                if (directory.name != self.attempt["run"] and directory.is_dir()
+                        and not directory.is_symlink() and len(directory.name) == 32
+                        and all(c in "0123456789abcdef" for c in directory.name)):
+                    await asyncio.to_thread(shutil.rmtree, directory)
+        self.ready = True
+        self.reason = "serving" if self.tested else "head only"
+
+    async def tick(self):
+        if self.force.exists() or (self.state / "pause").exists():
+            self.close("operator request")
+        if (self.state / "pause").exists():
+            return
+        generation = await self.check_source()
+        if self.force.exists() or self.generation != generation or len(self.children) != 2:
+            await self.start(generation)
+        if any(child.returncode is not None for child in self.children):
+            raise RuntimeError("recovery process stopped")
+        await self.verify()
+
+    async def watch(self):
+        while True:
+            try:
+                await self.tick()
+            except Paused as error:
+                self.close(str(error))
+            except (OSError, TimeoutError, ClientError, KeyError, ValueError, TypeError) as error:
+                self.close(type(error).__name__)
+            save(self.state / "status.json", dict(
+                state=self.reason, ready=self.admitted(), generation=self.generation,
+                updated=time.time(), last_verified=self.verified and self.verified["updated"],
+                source_height=self.source_height, served=self.served,
+                attempt=self.attempt, rpc_calls=self.calls))
+            await asyncio.sleep(POLL)
+
+
+async def run():
+    async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
+        control = Controller(json.loads((CONFIG / "network.json").read_text()), http)
+        wallet = web.Application(client_max_size=16 << 20)
+        wallet.router.add_get(PATH + "head", control.wallet, allow_head=False)
+        wallet.router.add_get(PATH + "public/{table}", control.wallet, allow_head=False)
+        wallet.router.add_post(PATH + "query", control.wallet)
+        rpc = web.Application(client_max_size=2048)
+        rpc.router.add_post("/", control.relay)
+        for app, port in ((rpc, 19440), (wallet, 19445)):
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", port).start()
+        try:
+            await control.watch()
+        finally:
+            await control.stop()
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

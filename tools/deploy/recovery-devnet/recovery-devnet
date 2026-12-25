@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+"""Operate only the local Recovery Witness deployment."""
+import argparse
+import json
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+state = Path("/var/lib/recovery-devnet")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("action", choices=["status", "rebuild", "pause", "resume"])
+args = parser.parse_args()
+pause = state / "pause"
+
+if args.action == "status":
+    status = json.loads((state / "status.json").read_text())
+    status["age_seconds"] = round(time.time() - status["updated"], 1)
+    status["service"] = subprocess.run(
+        ["systemctl", "is-active", "recovery-devnet"], capture_output=True, text=True,
+        timeout=5).stdout.strip()
+    if status["age_seconds"] >= 30 or status["service"] != "active" or pause.exists():
+        status["ready"] = False
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:19442/operator/recovery-witness/v1/metrics", timeout=3) as r:
+            stats = json.load(r)["stats"]
+        status["replayed_height"] = stats["journal_height"]
+        status["published_notes"] = stats["notes"]
+    except (OSError, KeyError, ValueError):
+        status["replayed_height"] = None
+    print(json.dumps(status, indent=2))
+elif args.action == "pause":
+    pause.touch()
+    subprocess.run(["systemctl", "stop", "recovery-devnet"], check=True, timeout=45)
+else:
+    if args.action == "rebuild":
+        (state / "rebuild").touch()
+    pause.unlink(missing_ok=True)
+    subprocess.run(["systemctl", "restart", "recovery-devnet"], check=True, timeout=45)
+    print("Waiting for the configured chain. Check progress with recovery-devnet status.")

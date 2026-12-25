@@ -35,7 +35,7 @@ impl Distribution {
     pub fn open(dir: PathBuf, network: Network, rpc: NodeClient) -> Result<Self, Error> {
         let root = dir.join("distribution");
         std::fs::create_dir_all(&root)?;
-        let chain = network.chain();
+        let chain = &network;
         let authority = PublicationAuthority::open(
             root.join("authority.json"),
             scope(chain.genesis_hash(), chain.ironwood_activation()),
@@ -90,7 +90,7 @@ impl Distribution {
         }
     }
     pub fn check_network(&self, o: &ChainObservation) -> Result<(), Error> {
-        if o.genesis != hash::display(&self.network.chain().genesis_hash()) {
+        if o.genesis != hash::display(&self.network.genesis_hash()) {
             self.withdraw(None)?;
             return Err("recovery network changed".into());
         }
@@ -204,7 +204,7 @@ async fn authority_check(
     };
     admit()?;
     s.rpc
-        .check_network(s.network.chain().genesis_hash())
+        .check_network(s.network.genesis_hash())
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut answers = Vec::new();
@@ -303,7 +303,7 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
         })
     }
     async fn verify(&mut self, inventory: Inventory) -> Result<Inventory, Error> {
-        inventory.validate(self.distribution.network.chain().ironwood_activation())?;
+        inventory.validate(self.distribution.network.ironwood_activation())?;
         Ok(inventory)
     }
     async fn assemble(&mut self, inventory: Inventory) -> Result<Candidate, Error> {
@@ -320,7 +320,7 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
     async fn recheck(&mut self, _: &mut Candidate) -> Result<(), Error> {
         let (height, hash) = self.descriptor.block;
         let rpc = &self.distribution.rpc;
-        rpc.check_network(self.distribution.network.chain().genesis_hash())
+        rpc.check_network(self.distribution.network.genesis_hash())
             .await?;
         if rpc.block_hash(height.into()).await? != hash {
             return Err("recovery block changed during preparation".into());
@@ -447,7 +447,7 @@ mod tests {
                 .is_ok()
         );
         let wrong = ChainObservation {
-            genesis: hash::display(&Network::Testnet.chain().genesis_hash()),
+            genesis: hash::display(&Network::Testnet.genesis_hash()),
             tip: crate::block(&last),
             pass: 1,
         };

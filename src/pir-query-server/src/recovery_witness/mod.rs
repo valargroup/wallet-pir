@@ -18,6 +18,8 @@ pub struct Config {
     pub publisher: String,
     pub publisher_ca: Option<PathBuf>,
     pub state_dir: PathBuf,
+    /// Required for custom networks. Legacy configurations accept the two built-in names.
+    pub network: Option<String>,
     pub genesis: [u8; 32],
     pub activation_height: u32,
     #[serde(default = "poll")]
@@ -39,7 +41,11 @@ impl Config {
         {
             return Err("Recovery paths must be absolute".into());
         }
-        if self.poll_seconds == 0
+        if self
+            .network
+            .as_deref()
+            .is_some_and(|n| !recovery_witness_shared::valid_network(n))
+            || self.poll_seconds == 0
             || self.poll_seconds > 3600
             || self.bootstrap_max_bytes == 0
             || self.activation_height == 0

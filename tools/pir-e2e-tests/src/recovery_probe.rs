@@ -39,14 +39,29 @@ pub async fn verify(
     position: u32,
     leaf: &Leaf,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    verify_network(origin, "Mainnet", Some((position, leaf))).await
+}
+
+pub async fn verify_network(
+    origin: &str,
+    network: &str,
+    action: Option<(u32, &Leaf)>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let http = Http(
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()?,
     );
-    let head = transport::head(origin, &http, "Mainnet", Pool::Ironwood).await?;
-    let client = transport::open(origin, &http, &head, "Mainnet")
+    let head = transport::head(origin, &http, network, Pool::Ironwood).await?;
+    let Some((position, leaf)) = action else {
+        let mut hash = head.block().block_hash;
+        hash.reverse();
+        return Ok(
+            serde_json::json!({"height":head.block().height,"hash":hex::encode(hash),"notes":head.notes()}),
+        );
+    };
+    let client = transport::open(origin, &http, &head, network)
         .await?
         .ok_or("no recovery table")?;
     let group = head.layout().group_of(position);

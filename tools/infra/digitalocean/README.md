@@ -3,6 +3,7 @@
 | Repository directory | Ownership and state |
 | --- | --- |
 | [fleet](fleet/README.md) | Existing production state: backend, providers, coordinator, VPC, node storage, monitoring, Receiver and aggregate project membership |
+| [recovery-devnet](../../deploy/recovery-devnet/README.md) | Dedicated custom network test host, independent of fleet state |
 | `enhance/` | Enhance service module, including evaluation workers and packing |
 | `status/` | Status service module |
 | `transparent/` | Transparent history module and activity storage |

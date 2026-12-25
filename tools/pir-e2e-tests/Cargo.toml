@@ -12,7 +12,7 @@ test = false
 
 [features]
 default = []
-recovery-witness-probe = ["dep:hex", "dep:zakura-pir-client", "zakura-pir-client/recovery-witness"]
+recovery-witness-probe = ["dep:zakura-server-chain", "zakura-server-chain/recovery-witness", "zakura-server-chain/rpc", "dep:hex", "dep:zakura-pir-client", "zakura-pir-client/recovery-witness"]
 recovery-witness = [
     "recovery-witness-probe",
     "dep:pir-publisher", "pir-publisher/recovery-witness",

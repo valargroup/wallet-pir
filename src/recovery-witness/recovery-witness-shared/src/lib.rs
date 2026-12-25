@@ -46,6 +46,14 @@ pub struct Inventory {
     pub head: ObjectReference,
     pub rows: Option<Rows>,
 }
+/// The name is also a single publisher directory component.
+pub fn valid_network(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
 impl Inventory {
     pub fn reference(&self, object: ObjectReference) -> PublicationReference<Descriptor> {
         let material =
@@ -59,9 +67,7 @@ impl Inventory {
     }
     /// Bound downloads before requesting any large object.
     pub fn validate(&self, activation: u32) -> Result<Option<Manifest>, Error> {
-        if self.descriptor.block.0 < activation
-            || !matches!(self.network.as_str(), "Mainnet" | "Testnet")
-        {
+        if self.descriptor.block.0 < activation || !valid_network(&self.network) {
             return Err("unexpected recovery network or block height".into());
         }
         self.head.validate(MAX_HEAD_BYTES as u64)?;

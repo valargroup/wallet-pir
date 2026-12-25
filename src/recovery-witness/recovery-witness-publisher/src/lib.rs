@@ -21,29 +21,75 @@ use store::{Store, StoredBlock};
 use zakura_pir_publisher::recovery_witness::{BuiltTable, LAYOUT, Leaf, NoteTree, Pool};
 use zakura_server_chain::{NodeClient, hash};
 
-/// The networks the service can follow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Network {
     Mainnet,
     Testnet,
+    Custom {
+        name: String,
+        genesis: [u8; 32],
+        activation_height: u32,
+    },
 }
 
 impl Network {
-    /// The name in heads and tables, and of the network's part of the data directory.
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Mainnet => "Mainnet",
             Self::Testnet => "Testnet",
+            Self::Custom { name, .. } => name,
         }
     }
 
-    /// The network's genesis block and the height where its Ironwood tree starts.
-    pub fn chain(self) -> zakura_server_chain::Network {
+    pub fn genesis_hash(&self) -> [u8; 32] {
         match self {
-            Self::Mainnet => zakura_server_chain::Network::Mainnet,
-            Self::Testnet => zakura_server_chain::Network::Testnet,
+            Self::Mainnet => zakura_server_chain::Network::Mainnet.genesis_hash(),
+            Self::Testnet => zakura_server_chain::Network::Testnet.genesis_hash(),
+            Self::Custom { genesis, .. } => *genesis,
         }
+    }
+
+    pub fn ironwood_activation(&self) -> u32 {
+        match self {
+            Self::Mainnet => zakura_server_chain::Network::Mainnet.ironwood_activation(),
+            Self::Testnet => zakura_server_chain::Network::Testnet.ironwood_activation(),
+            Self::Custom {
+                activation_height, ..
+            } => *activation_height,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        let Self::Custom {
+            name,
+            genesis,
+            activation_height,
+        } = self
+        else {
+            return Ok(());
+        };
+        if !recovery_witness_shared::valid_network(name)
+            || name.eq_ignore_ascii_case("Mainnet")
+            || name.eq_ignore_ascii_case("Testnet")
+            || *genesis == [0; 32]
+            || *activation_height == 0
+        {
+            return Err("invalid custom recovery network".into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn custom_network_is_a_distinct_safe_directory() {
+    for name in ["Mainnet", "testNET", "../other", "", "a/b", "."] {
+        let network = Network::Custom {
+            name: name.into(),
+            genesis: [1; 32],
+            activation_height: 1,
+        };
+        assert!(network.validate().is_err());
     }
 }
 
@@ -63,6 +109,7 @@ pub fn configure<E: PublisherExecutor + IngestionExecutor>(
     let chain = chain
         .cloned()
         .ok_or("recovery_witness needs the root chain settings")?;
+    config.network.validate()?;
     if !config.data_dir.is_absolute() {
         return Err("recovery data_dir must be absolute".into());
     }
@@ -94,7 +141,7 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
     let feed = context.chain.ok_or("missing recovery chain feed")?;
     let _lock = pir_pipeline::service::lock(&config.data_dir)?;
     let network = config.network;
-    let first = network.chain().ironwood_activation();
+    let first = network.ironwood_activation();
     let dir = config.data_dir.join(network.name());
     let (store, leaves) = Store::open(&dir, first)?;
     let mut tree = NoteTree::new(network.name(), Pool::Ironwood)?;

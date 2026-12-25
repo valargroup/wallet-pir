@@ -9,6 +9,7 @@ async fn a_new_head_reuses_the_prepared_table_before_first_install() -> Result<(
         publisher: "https://localhost".into(),
         publisher_ca: None,
         state_dir: dir.path().to_owned(),
+        network: None,
         genesis: [1; 32],
         activation_height: 1,
         poll_seconds: 1,
