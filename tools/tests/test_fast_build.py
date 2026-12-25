@@ -506,8 +506,11 @@ class FastBuildTests(unittest.TestCase):
         # not fit in the fast runner. The hint command links only the query host
         # and the hint target; pinning the other roots' shared features keeps
         # those crates warm without relinking their test binaries.
-        self.assertEqual(len(builds), 3)
-        stable, stable_lib, hint = builds
+        self.assertEqual(len(builds), 4)
+        stable, stable_lib, fixtures, hint = builds
+        self.assertEqual(self._command_parts(fixtures)[0], ['transparent-publisher'])
+        self.assertIn('--lib', fixtures)
+        self.assertEqual(self._command_parts(fixtures)[3], ['transparent-publisher/fixtures'])
         stable_packages, bins, stable_tests, stable_features = self._command_parts(stable)
         hint_packages, hint_bins, hint_tests, hint_features = self._command_parts(hint)
         # Hosts stay named on the stable command. Taking them off for an Enhance
@@ -552,21 +555,25 @@ class FastBuildTests(unittest.TestCase):
             'object_access_http', 'operator', 'receiver_ci_smoke', 'transparent'])
         self.assertEqual(hint_tests, ['ci_hint', 'operator'])
         transparent = self._cargo_tests(['transparent-publisher'])
-        self.assertEqual(transparent, [stable, stable_lib])
+        self.assertEqual(transparent[:2], [stable, stable_lib])
+        self.assertEqual(self._command_parts(transparent[2])[3], ['transparent-publisher/fixtures'])
         # A status-only diff and a reader diff must name the same roots and
         # features. Dropping the reader on the smaller diff rebuilds the closure.
         status = self._cargo_tests(['status-publisher'])
         reader = self._cargo_tests(['zakura-server-chain', 'pir-node-rpc', 'pir-pipeline'])
         self.assertEqual(status, reader)
-        self.assertEqual(status, [stable, stable_lib])
+        self.assertEqual(status[:2], [stable, stable_lib])
+        self.assertEqual(len(status), 3)
+        self.assertEqual(self._command_parts(status[2])[3], ['transparent-publisher/fixtures'])
 
     def test_each_product_compiles_only_its_own_host_features(self):
         # History and detail reach the query host through the stable command.
-        # Enabling them on pir-publisher links that library again. The fixture
-        # feature would compile it a third time. The host dev-dependency does
-        # not force those roles, so the Enhance command can leave them off.
+        # Enabling them on pir-publisher links that library again. Fixture
+        # tests compile on their own publisher command. The host dev-dependency
+        # does not force those roles, so the Enhance command can leave them off.
         builds = self._cargo_tests(['transparent-publisher'])
-        self.assertEqual(len(builds), 2)
+        self.assertEqual(len(builds), 3)
+        self.assertEqual(self._command_parts(builds[2])[3], ['transparent-publisher/fixtures'])
         packages, _bins, tests, features = self._command_parts(builds[0])
         self.assertIn('pir-publisher', packages)
         self.assertIn('pir-query-server', packages)
@@ -588,16 +595,18 @@ class FastBuildTests(unittest.TestCase):
             (ROOT / 'src/transparent/transparent-publisher/Cargo.toml').read_text())
         query = tomllib.loads((ROOT / 'src/pir-query-server/Cargo.toml').read_text())
         self.assertNotIn('pir-query-server', publisher.get('dev-dependencies', {}))
-        # Only the qualification-tests feature may link the host into the publisher.
+        # Fast compiles publisher fixtures on their own command. Qualification
+        # enables that same fixture set and then the larger campaigns.
         self.assertTrue(publisher['dependencies']['pir-query-server']['optional'])
         self.assertEqual(publisher['features']['qualification-tests'],
-                         ['dep:pir-query-server', 'pir-query-server/test-support'])
+                         ['fixtures', 'pir-query-server/test-support'])
+        self.assertIn('dep:pir-query-server', publisher['features']['fixtures'])
         support = query['dev-dependencies']['query-test-support']
         self.assertEqual(support['package'], 'pir-query-server')
         self.assertEqual(support['features'], ['test-support'])
         self.assertIn('operator', tests)
         status_builds = self._cargo_tests(['status-publisher'])
-        self.assertEqual(len(status_builds), 2)
+        self.assertEqual(len(status_builds), 3)
         _packages, _bins, tests, features = self._command_parts(status_builds[0])
         self.assertNotIn('pir-publisher/status-tests', features)
         self.assertNotIn('ci_hint', tests)
@@ -609,8 +618,8 @@ class FastBuildTests(unittest.TestCase):
             'zakura-server-chain/testing-node',
             'zakura-server-chain/transparent',
         }))
-        self.assertEqual(len(builds), 3)
-        _packages, _bins, tests, features = self._command_parts(builds[2])
+        self.assertEqual(len(builds), 4)
+        _packages, _bins, tests, features = self._command_parts(builds[3])
         self.assertEqual(tests, ['ci_hint', 'operator'])
         self.assertEqual(features, sorted({
             'pir-e2e-tests/enhance-fast', *fast_build.HINT_HOST_ROLES,
@@ -618,8 +627,8 @@ class FastBuildTests(unittest.TestCase):
             *(set(self._command_parts(builds[0])[3]) - set(fast_build.TRANSPARENT_QUERY_ROLES)),
         }))
         self.assertTrue(set(fast_build.TRANSPARENT_QUERY_ROLES).isdisjoint(features))
-        self.assertEqual(self._command_parts(builds[2])[0], ['pir-e2e-tests', 'pir-query-server'])
-        self.assertIn('--lib', builds[2])
+        self.assertEqual(self._command_parts(builds[3])[0], ['pir-e2e-tests', 'pir-query-server'])
+        self.assertIn('--lib', builds[3])
 
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.

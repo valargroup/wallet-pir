@@ -1,9 +1,11 @@
 //! A node behind the served History endpoint is not a fork: publication,
 //! epoch and journal stay; a block it reports differently, or another network,
 //! still withdraws before any rewind.
+#[cfg(feature = "qualification-tests")]
 use super::*;
 
 /// Publishes the fixture at height four and returns its authority.
+#[cfg(feature = "qualification-tests")]
 async fn served_at_four(follow: &Follow) -> Authority {
     let authority = follow.authority(Default::default());
     follow.ingest(&authority).await;
@@ -14,10 +16,12 @@ async fn served_at_four(follow: &Follow) -> Authority {
     authority
 }
 
+#[cfg(feature = "qualification-tests")]
 fn active(follow: &Follow) -> Vec<u8> {
     std::fs::read(follow.config.publication_root.join("active.json")).unwrap()
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lagging_node_or_outage_keeps_the_served_endpoint_and_a_divergent_block_withdraws() {
     let follow = follow_fixture().await;
@@ -87,6 +91,7 @@ async fn a_lagging_node_or_outage_keeps_the_served_endpoint_and_a_divergent_bloc
     follow.server.abort();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_on_another_network_withdraws_and_leaves_the_journal() {
     let follow = follow_fixture().await;

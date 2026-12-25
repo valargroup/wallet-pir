@@ -424,6 +424,13 @@ def test_names(binary, directory, *, ignored=False):
 # These cases call Generation::prepare or the shared cached generation.
 # Everything else under status:: drives authority, polling, or admission
 # and must not sit in that multi-gigabyte process.
+LIGHT_QUERY_PREFIXES = (
+    'config::',
+    'hold::',
+    'host::',
+    'public::',
+    'readiness::',
+)
 PREPARED_STATUS_CASES = frozenset({
     'status::sync::tests::a_recovery_during_loading_discards_the_old_candidate_without_panicking',
     'status::sync::tests::an_authority_conflict_reuses_loaded_work_but_requires_a_new_live_answer',
@@ -453,15 +460,21 @@ def bounded_programs(program, names):
         prepared = sorted(name for name in status if prepared_status_case(name))
         light = sorted(status - set(prepared))
         remaining = sorted(names - status)
+        # Cheap host cases do not hold the query server's native fixtures.
+        # Keep them off the heavy chain so they can overlap Enhance.
+        light_host = [name for name in remaining if name.startswith(LIGHT_QUERY_PREFIXES)]
+        heavy_remaining = [name for name in remaining if name not in set(light_host)]
         # heavy is per partition. The prepared generation stays on the heavy
         # chain. Authority and polling stay light so they can overlap Enhance.
         groups = []
-        if remaining:
-            groups.append((remaining, bool(program.get('heavy'))))
+        if heavy_remaining:
+            groups.append((heavy_remaining, bool(program.get('heavy'))))
         if prepared:
             groups.append((prepared, True))
         if light:
             groups.append((light, False))
+        if light_host:
+            groups.append((light_host, False))
         return [dict(program, args=[*program['args'], '--exact', *cases],
                      case_count=len(cases), heavy=heavy)
                 for cases, heavy in groups if cases]
@@ -687,7 +700,14 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     lib_command = _lib_test_command(stable, lib_test_packages, options)
     if lib_command:
         commands.append(lib_command)
-    stable_commands = len(commands)
+    # History and detail distribution tests need publisher fixtures, which link
+    # the query host. Keep that link off the stable command so the shared
+    # closure stays warm, and compile those library tests on their own command.
+    if 'transparent-publisher' in compile_packages:
+        commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run',
+                         *options, '-p', 'transparent-publisher', '--lib',
+                         '--features', 'transparent-publisher/fixtures'])
+    hint_command_index = len(commands)
     if compile_hint:
         # Ungated extra features (the native correctness profile) stay visible
         # to this target. Fast feedback passes none, so the oracle stays on the
@@ -725,7 +745,7 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     try:
         for index, command in enumerate(commands):
             # Snapshot before the hint command replaces the shared executable.
-            if index == stable_commands and preserved is None and not compile_only:
+            if index == hint_command_index and compile_hint and preserved is None and not compile_only:
                 preserved = preserve_query_server()
             batch = run(command, env=env, stage='compile:fast', collect_tests=not compile_only,
                         test_details=True) or []
@@ -750,11 +770,23 @@ def _execute_programs(artifacts, packages, run_packages, slow, expected_integrat
     # Unit cases already run by an earlier command's program for the same target.
     covered_units = {}
     seen = set()
+    fixture_libs = {
+        artifact['package_id']
+        for artifact in artifacts
+        if 'lib' in artifact.get('target', {}).get('kind', [])
+        and 'fixtures' in artifact.get('features', [])
+    }
     for artifact in artifacts:
         binary = artifact['executable']
         if binary in seen:
             continue
         seen.add(binary)
+        # The fixtures harness already contains the publisher's ordinary
+        # library cases. Running both binaries would repeat those cases.
+        if (artifact['package_id'] in fixture_libs
+                and 'lib' in artifact.get('target', {}).get('kind', [])
+                and 'fixtures' not in artifact.get('features', [])):
+            continue
         package = packages.get(artifact['package_id'])
         if package is None:
             raise ValueError('Cargo returned a test from an unselected package')

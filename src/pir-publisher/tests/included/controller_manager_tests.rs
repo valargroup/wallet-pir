@@ -90,8 +90,11 @@ pub(super) fn copy_prepared_publication(through: u64, directory: &Path) {
 /// recent-only fixture, so recent files are linked and archive files are built.
 struct ArchiveRuntimeBuild {
     root: PathBuf,
+    #[cfg_attr(not(feature = "qualification-tests"), allow(dead_code))]
     built: usize,
+    #[cfg_attr(not(feature = "qualification-tests"), allow(dead_code))]
     linked: usize,
+    #[cfg_attr(not(feature = "qualification-tests"), allow(dead_code))]
     recent_files: usize,
 }
 
@@ -144,12 +147,14 @@ fn archive_runtimes(through: u64) -> &'static ArchiveRuntimeBuild {
     }
 }
 
+#[cfg(feature = "qualification-tests")]
 pub(super) struct ArchiveRuntimeCounts {
     pub(super) built: usize,
     pub(super) linked: usize,
     pub(super) recent_files: usize,
 }
 
+#[cfg(feature = "qualification-tests")]
 pub(super) fn archive_runtime_build(through: u64) -> ArchiveRuntimeCounts {
     let build = archive_runtimes(through);
     ArchiveRuntimeCounts {
@@ -635,6 +640,9 @@ impl CheckedAnswer {
     }
 }
 
+// Repeated recovery over the same warmed publication. Fast keeps interrupted
+// staging and superseded activation.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_keeps_warmed_recovery_private_when_the_publisher_advances() {
     let root = tempfile::tempdir().unwrap();
@@ -691,6 +699,7 @@ async fn manager_keeps_warmed_recovery_private_when_the_publisher_advances() {
 /// revision. The fenced worker refuses every wallet read meanwhile, so once it
 /// has refused the withdrawal it must serve the offer within seconds, not after
 /// a 10 s failure backoff.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_fenced_by_a_reorg_serves_the_reoffer_within_seconds() {
     use std::time::Duration;
@@ -1445,6 +1454,7 @@ async fn manager_owner_fence_write_failure_still_fences_http() {
 
 // Different producer contents exercise reclamation through the real TLS manager,
 // rather than calling Collect directly or populating a synthetic object cache.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_collects_obsolete_objects_after_publication_contents_change() {
     let root = tempfile::tempdir().unwrap();
@@ -1514,6 +1524,7 @@ async fn manager_collects_obsolete_objects_after_publication_contents_change() {
     task.stop().await;
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_recovers_when_retained_orphan_rechecks_repeat() {
     for restart in [false, true] {
@@ -1572,6 +1583,7 @@ async fn manager_recovers_when_retained_orphan_rechecks_repeat() {
     }
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_collects_failed_activations_without_a_successful_handover() {
     let root = tempfile::tempdir().unwrap();
@@ -1611,6 +1623,7 @@ async fn manager_collects_failed_activations_without_a_successful_handover() {
     task.stop().await;
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_collects_saved_failed_stages_when_restart_needs_no_handover() {
     let root = tempfile::tempdir().unwrap();
@@ -2032,6 +2045,9 @@ async fn manager_double_intent_write_failure_retains_exact_negative_revision() {
 /// the decoded row equals the producer's bytes of the publication just
 /// activated, and repeating the request returns the identical encrypted
 /// answer.
+// Successive stored publications rebuild the same consumer path the history
+// HTTP smoke already checks after a cached restart.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn http_consumers_answer_from_successive_stored_publications() {
     use transparent_shared::history::shardset::{TableRef, OBJECT_STORE};

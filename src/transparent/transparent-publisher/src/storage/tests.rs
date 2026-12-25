@@ -3,7 +3,11 @@ use crate::tx_detail::{
     fixture,
     publisher::{self, DisplayRoot, ShardSpec},
 };
-use std::{collections::BTreeMap, os::unix::fs::MetadataExt};
+#[cfg(feature = "qualification-tests")]
+use std::collections::BTreeMap;
+#[cfg(feature = "qualification-tests")]
+use std::os::unix::fs::MetadataExt;
+#[cfg(feature = "qualification-tests")]
 use transparent_shared::{
     publication::{CheckedRuntimes, Kind},
     tx_detail::{
@@ -12,6 +16,7 @@ use transparent_shared::{
     },
 };
 
+#[cfg(feature = "qualification-tests")]
 fn stamp(path: &Path) -> (u64, i64, i64, u64) {
     let m = std::fs::metadata(path).unwrap();
     (m.ino(), m.ctime(), m.ctime_nsec(), m.nlink())
@@ -80,6 +85,7 @@ fn archive_written_after_collection_scan_keeps_its_objects_and_can_be_retried() 
     });
 }
 
+#[cfg(feature = "qualification-tests")]
 #[test]
 fn display_advances_reuse_archive_objects_and_collection_respects_live_readers() {
     let temp = tempfile::tempdir().unwrap();

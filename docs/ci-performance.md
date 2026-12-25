@@ -97,6 +97,8 @@ builds every binary. Library harnesses with no unit tests set `test = false`,
 and the stable library tests compile in a separate command that names only those
 libraries, because `--lib` still builds an empty harness. The hint command keeps
 `--lib` with its own targets so that split does not rebuild the wallet client.
+History and detail distribution tests compile on a separate publisher library
+command with `fixtures`.
 The publisher host
 and end-to-end test package use the query host's fast compile profile. Test harnesses report a fixed process digest instead of
 hashing the linked executable; deployed binaries still hash `/proc/self/exe`.
@@ -227,7 +229,8 @@ second command that links those two harnesses without history and detail.
 Shared features the other roots contribute are pinned there, so those roots
 are not linked again and shared crates are not compiled again. The hint
 command replaces the shared query-server executable; operator tests from the
-stable command run the binary that command produced.
+stable command run the binary that command produced. Publisher fixture tests
+compile after the stable library tests and before that hint relink.
 Publisher chain-node fixtures stay
 in qualification. The reader's receiver, status, and RocksDB targets stay in
 full qualification; the reader's Enhance and Transparent targets stay on the

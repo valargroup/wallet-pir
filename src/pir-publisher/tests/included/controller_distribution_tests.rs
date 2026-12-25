@@ -1003,6 +1003,7 @@ async fn https_bootstrap_charges_all_response_bytes_at_exact_budget_boundary() {
 #[path = "controller_manager_tests.rs"]
 mod manager_tests;
 
+#[cfg(feature = "qualification-tests")]
 /// Full holdings require archive bytes and native files, not an archive address.
 #[tokio::test(flavor = "multi_thread")]
 async fn full_history_http_holdings_include_archive_runtimes() {
@@ -1347,6 +1348,7 @@ async fn unified_host_stops_every_product_when_a_publisher_major_changes() {
     );
 }
 
+#[cfg(feature = "qualification-tests")]
 /// A source change during the final check stays private. Clearing a withdrawal
 /// is not enough: that map is served again only after the source revision rises.
 #[tokio::test(flavor = "multi_thread")]
@@ -1363,6 +1365,7 @@ async fn cold_history_bootstrap_keeps_checked_inputs_private_until_the_source_ad
     cold_history_bootstrap_retry(&tls, &authority, &root.path().join("withdraw"), true).await;
 }
 
+#[cfg(feature = "qualification-tests")]
 async fn cold_history_bootstrap_retry(
     tls: &Tls,
     authority: &Authority,
@@ -1536,6 +1539,7 @@ fn replace_with_same_bytes(path: &Path) {
     std::fs::rename(&next, path).unwrap();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[test]
 fn restore_offers_the_exact_prepared_inventory_and_its_bodies_validate() {
     let case = RestoreCase::new();
@@ -1591,6 +1595,7 @@ fn restore_offers_the_exact_prepared_inventory_and_its_bodies_validate() {
     ));
 }
 
+#[cfg(feature = "qualification-tests")]
 /// Importing a served publication into the publisher stores leaves its
 /// inventory, logical paths and bytes exactly as wallets fetched them: the
 /// saved record restores unchanged, its bodies validate from the stores, and
@@ -1907,6 +1912,7 @@ fn correctness_fails_a_runtime_whose_listed_digest_names_corrupt_bytes() {
     ));
 }
 
+#[cfg(feature = "qualification-tests")]
 #[test]
 fn a_newer_job_or_cancellation_stops_obsolete_validation_and_releases_its_input() {
     use crate::history::validator::{Event, Identity, Job, Queue, Validator};
@@ -1998,6 +2004,7 @@ fn a_newer_job_or_cancellation_stops_obsolete_validation_and_releases_its_input(
     assert!(queue.held().is_empty());
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn restored_history_serves_before_validation_and_withdraws_on_a_body_mismatch() {
     use crate::history::validator::{Identity, Job, Queue, Validator};
@@ -2112,6 +2119,7 @@ async fn restored_history_serves_before_validation_and_withdraws_on_a_body_misma
     file.write_all_at(&first, 0).unwrap();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_result_about_a_superseded_publication_changes_nothing() {
     use crate::history::validator::{Event, Identity};
@@ -2422,6 +2430,7 @@ async fn restarted_controller_serves_before_validation_and_keeps_serving_a_corre
         .unwrap();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn restarted_controller_withdraws_on_body_corruption_and_stays_withdrawn_after_restart() {
     let startup = Startup::new().await;
@@ -2489,6 +2498,7 @@ async fn restarted_controller_withdraws_on_body_corruption_and_stays_withdrawn_a
         .any(|f| f.path == table.path));
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn restarted_controller_refuses_unusable_evidence_without_suggesting_its_deletion() {
     let startup = Startup::new().await;
@@ -2514,6 +2524,7 @@ async fn restarted_controller_refuses_unusable_evidence_without_suggesting_its_d
     assert!(!error.contains("remove "), "{error}");
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn restarted_controller_does_not_serve_a_restored_anchor_the_node_replaced() {
     let startup = Startup::new().await;
@@ -2539,6 +2550,7 @@ async fn restarted_controller_does_not_serve_a_restored_anchor_the_node_replaced
     startup.release();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_publication_goes_live_under_a_newer_revision_than_its_withdrawal() {
     let startup = Startup::new().await;

@@ -64,8 +64,13 @@ stay in that closure. History and detail reach the query host as explicit
 features of that command. The publisher host binary does not enable them:
 those features link the same library again. The query host's dev-dependency
 does not force those roles, so the Enhance and Status harness can leave them
-off. Publisher fixtures stay off this command. The publisher and query hosts
-stay on that command for every diff. The in-process Enhance hint target stays
+off. Publisher fixtures stay off that stable command. History and detail
+distribution cases compile on a separate `transparent-publisher` library
+command with `fixtures`, so the stable closure stays warm. Fast keeps one
+interrupted or superseded activation, one history restart, one display
+restart and the history HTTP smoke; repeated publication campaigns stay
+behind `qualification-tests`, which enables those fixtures. The publisher
+and query hosts stay on the stable command for every diff. The in-process Enhance hint target stays
 on a second command with the query host's Enhance and Status roles only. That
 command links those two harnesses, including their library tests, and pins the
 shared features the other roots contribute, including the chain reader's default
@@ -85,7 +90,7 @@ builds every binary. Library harnesses with no unit tests set `test = false`,
 and the stable fast compile links library tests in a separate command that names
 only those libraries. `--lib` would otherwise still build the empty harnesses.
 The hint command keeps `--lib` beside its own targets so the wallet client stays
-warm. The publisher host and the end-to-end test package use the same fast
+warm. The fixtures command names only the Transparent publisher library. The publisher host and the end-to-end test package use the same fast
 compile profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,

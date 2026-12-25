@@ -1032,6 +1032,7 @@ impl ValidatePrevious for transparent_filter::ShardMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "qualification-tests")]
     use crate::ingest::snapshot::Snapshot;
 
     fn options(output: &Path, previous: Option<&Path>) -> PublishOptions {
@@ -1076,6 +1077,7 @@ mod tests {
         store.commit().unwrap();
     }
     #[test]
+    #[cfg(feature = "qualification-tests")]
     fn incremental_extension_reuses_sealed_prefix_and_matches_full_tables() {
         let root = tempfile::tempdir().unwrap();
         let mut journal =
@@ -1140,6 +1142,7 @@ mod tests {
     /// publication links; and a same-size change with the modification time
     /// restored is hashed again and refused.
     #[test]
+    #[cfg(feature = "qualification-tests")]
     fn successive_stored_publications_hash_only_new_or_changed_segments() {
         use std::os::unix::fs::FileExt;
         use transparent_shared::history::shardset::{ShardSet, OBJECT_STORE};

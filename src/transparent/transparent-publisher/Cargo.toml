@@ -15,9 +15,9 @@ default = []
 # Direct node database access is needed only by the offline reader tools.
 rocksdb-reader = ["zakura-server-chain/rocksdb"]
 # Keep large test campaigns explicit; production behavior is unchanged. The
-# unified-host regression links the query host only here, so fast test builds
-# stay off that link.
-qualification-tests = ["dep:pir-query-server", "pir-query-server/test-support"]
+# unified-host regression links the query host here. Fast enables `fixtures`
+# on its own command so the stable closure stays warm.
+qualification-tests = ["fixtures", "pir-query-server/test-support"]
 # Chain fixtures, the wallet client and the query server for host regressions.
 fixtures = [
     "zakura-server-chain/testing-node",

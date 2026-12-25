@@ -1089,6 +1089,7 @@ async fn restart(
     (finalized, distribution.checks())
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_background_check_withdraws_and_stops_adopting() {
     let temp = tempfile::tempdir().unwrap();
@@ -1151,6 +1152,7 @@ async fn a_failed_background_check_withdraws_and_stops_adopting() {
 }
 
 /// A local node answering the fixture chain's block hashes.
+#[cfg(feature = "qualification-tests")]
 async fn distribution_with_node(
     root: &Path,
     temp: &Path,
@@ -1182,6 +1184,7 @@ async fn distribution_with_node(
     (distribution, node)
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_withdrawal_during_activation_retries_without_halting() {
     use pir_pipeline::publisher::{Publication, Publisher};
@@ -1311,6 +1314,7 @@ async fn a_background_withdrawal_during_activation_retries_without_halting() {
     node.abort();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test]
 async fn restart_bench_refuses_a_root_another_process_owns() {
     let temp = tempfile::tempdir().unwrap();
@@ -1854,6 +1858,7 @@ async fn metrics_report_cycles_stages_and_freshness() {
 /// A stop requested before activation abandons the candidate as a normal
 /// outcome: nothing activates and the active record is unchanged. A later
 /// run without a stop prepares and activates from the same state.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_candidate_is_not_activated_and_preparation_resumes() {
     let temp = tempfile::tempdir().unwrap();
@@ -1917,6 +1922,7 @@ async fn a_stopped_candidate_is_not_activated_and_preparation_resumes() {
 /// only after that blocking build returns: until then the controller still
 /// holds its root lock and journal, and `run_until` has not returned. The
 /// unactivated candidate is then abandoned.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_keeps_the_root_owned_until_runtime_preparation_returns() {
     static ENTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2090,6 +2096,7 @@ async fn a_stop_before_activation_keeps_the_rollback_record() {
 
 /// The root may observe stop after a wait has already consumed completion.
 /// Draining must finish without waiting for a second completion message.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test]
 async fn shutdown_drains_an_archive_completion_already_received_by_the_wait() {
     use pir_pipeline::publisher::Publisher;

@@ -417,7 +417,7 @@ impl Distribution {
         }
         Ok(true)
     }
-    #[cfg(all(test, feature = "fixtures"))]
+    #[cfg(all(test, feature = "fixtures", feature = "qualification-tests"))]
     pub(crate) async fn restore<E: pir_pipeline::publisher::PublisherExecutor>(
         &self,
         executor: E,

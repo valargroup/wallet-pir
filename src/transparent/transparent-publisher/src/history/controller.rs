@@ -475,6 +475,7 @@ mod tests {
         Json(serde_json::json!({"id":request["id"],"result":result,"error":null}))
     }
     #[tokio::test(flavor = "multi_thread")]
+    #[cfg(feature = "qualification-tests")]
     async fn rpc_follow_publishes_empty_blocks_and_recovers_a_sealed_reorg() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
@@ -1135,6 +1136,7 @@ mod tests {
         store: Arc<tokio::sync::Mutex<EventStore>>,
         /// The node's chain; a test extends it to advance the tip.
         chain: Chain,
+        #[cfg_attr(not(feature = "qualification-tests"), allow(dead_code))]
         node: Arc<MockNode>,
     }
     async fn follow_fixture() -> Follow {
@@ -1327,6 +1329,7 @@ mod tests {
     /// activated and no failure is counted. A
     /// publisher started afterwards prepares and activates the same height.
     #[tokio::test(flavor = "multi_thread")]
+    #[cfg(feature = "qualification-tests")]
     async fn a_stop_during_the_candidate_build_is_unchanged_and_a_restart_resumes() {
         static STOPPING: std::sync::LazyLock<pir_pipeline::service::Shutdown> =
             std::sync::LazyLock::new(Default::default);

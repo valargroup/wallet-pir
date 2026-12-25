@@ -1,11 +1,16 @@
 //! History under root ingestion over journals this binary did not write, and
 //! prepared candidates that a reorg reconciled by the root ingestion contract
 //! orphans before activation.
+#[cfg(feature = "qualification-tests")]
 use super::*;
+#[cfg(feature = "qualification-tests")]
 use std::collections::BTreeMap;
+#[cfg(feature = "qualification-tests")]
 use transparent_filter::{LookupKey, ScriptBytes};
+#[cfg(feature = "qualification-tests")]
 use zakura_pir_protocol::transparent::events::{ReceiveEvent, SpendEvent, TransparentEvent, Txid};
 
+#[cfg(feature = "qualification-tests")]
 fn receive(height: u64, tag: u8, script: &[u8]) -> (LookupKey, TransparentEvent) {
     let event = TransparentEvent::Receive(ReceiveEvent {
         metadata: None,
@@ -20,6 +25,7 @@ fn receive(height: u64, tag: u8, script: &[u8]) -> (LookupKey, TransparentEvent)
     (LookupKey::Legacy(ScriptBytes::new(script.to_vec())), event)
 }
 
+#[cfg(feature = "qualification-tests")]
 fn spend(height: u64, tag: u8, script: &[u8]) -> (LookupKey, TransparentEvent) {
     let event = TransparentEvent::Spend(SpendEvent {
         metadata: None,
@@ -34,6 +40,7 @@ fn spend(height: u64, tag: u8, script: &[u8]) -> (LookupKey, TransparentEvent) {
     (LookupKey::Legacy(ScriptBytes::new(script.to_vec())), event)
 }
 
+#[cfg(feature = "qualification-tests")]
 fn pq_receive(height: u64, tag: u8, commitment: [u8; 32]) -> (LookupKey, TransparentEvent) {
     let event = TransparentEvent::Receive(ReceiveEvent {
         metadata: None,
@@ -49,6 +56,7 @@ fn pq_receive(height: u64, tag: u8, commitment: [u8; 32]) -> (LookupKey, Transpa
 }
 
 /// Every file under `root` with its bytes, except the writer's lock file.
+#[cfg(feature = "qualification-tests")]
 fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
@@ -68,6 +76,7 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// A version-4 journal laid out by hand from the documented format: blocks
 /// `0..=tip` of `chain`, with legacy and PQ events at heights one and three and
 /// a 20 KB inline legacy script at height two.
+#[cfg(feature = "qualification-tests")]
 fn lay_version_four(
     dir: &Path,
     chain: &[Vec<u8>],
@@ -122,6 +131,7 @@ fn lay_version_four(
     laid
 }
 
+#[cfg(feature = "qualification-tests")]
 /// An existing version-4 journal is opened in place by the root-scheduled
 /// writer: an unchanged tip extracts and rewrites nothing, an extension and a
 /// same-height reorg touch only blocks above the kept ones, and a restart
@@ -208,6 +218,7 @@ async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion(
     follow.server.abort();
 }
 
+#[cfg(feature = "qualification-tests")]
 /// A candidate prepared from committed History blocks that a reorg then
 /// replaces is refused at activation after root reconciliation withdraws the
 /// orphaned work; the still-canonical predecessor keeps serving, and the next
