@@ -607,9 +607,9 @@ class FastBuildTests(unittest.TestCase):
 
     def test_recovery_node_fixture_is_compiled_separately(self):
         builds = self._cargo_tests(['pir-e2e-tests'], products={'recovery-witness'})
-        stable, recovery = builds
-        self.assertNotIn('recovery_follow', self._command_parts(stable)[2])
-        self.assertEqual(self._command_parts(recovery)[2:], (['recovery_follow'], ['pir-e2e-tests/recovery-witness']))
+        selected = [self._command_parts(build)[2:] for build in builds
+                    if 'recovery_follow' in build]
+        self.assertEqual(selected, [(['recovery_follow'], ['pir-e2e-tests/recovery-witness'])])
 
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.

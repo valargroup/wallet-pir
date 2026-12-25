@@ -107,8 +107,10 @@ async fn a_reorg_replaces_the_notes_of_the_old_chain() {
 
     let wallet = world.wallet();
     let old_table = wallet.open(&second).await.unwrap().unwrap();
-    world.chain().reorg(1, &[120, 90, 10, 100, 5], 2);
+    // Both branches have one full group, but different notes within that group.
+    world.chain().reorg(1, &[120, 30, 10, 20, 5], 2);
     let third = world.check_newest().await;
+    assert_eq!(third.table_groups(), second.table_groups());
     assert_ne!(third.block().table_id, second.block().table_id);
     assert!(matches!(wallet.open(&second).await, Err(Error::Revision)));
     let mut wallet = world.wallet();
