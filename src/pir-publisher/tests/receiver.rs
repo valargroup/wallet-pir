@@ -176,18 +176,25 @@ async fn cli_resumes_and_replaces_an_orphaned_publication() {
     }
     let (listen, management) = (address(), address());
     let config = dir.path().join("publisher.json");
-    std::fs::write(
-        &config,
-        serde_json::to_vec(&json!({
-            "management_listen": management,
-            "chain": {"rpc_url": url, "no_auth": true, "poll_ms": 100},
-            "receiver": {"enabled": true, "settings": {
-                "data_dir": dir.path(), "bind": listen, "depth": 0
-            }}
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let settings = json!({
+        "management_listen": management,
+        "chain": {"rpc_url": url, "no_auth": true, "poll_ms": 100},
+        "receiver": {"enabled": true, "settings": {
+            "data_dir": dir.path(), "bind": listen, "depth": 0
+        }}
+    });
+    // Both products must reach the same tip using one root chain configuration.
+    #[cfg(feature = "recovery-witness")]
+    let recovery = (tempfile::tempdir().unwrap(), address());
+    #[cfg(feature = "recovery-witness")]
+    let settings = {
+        let mut settings = settings;
+        settings["recovery_witness"] = json!({"enabled": true, "settings": {
+            "data_dir": recovery.0.path(), "network": "mainnet", "bind": recovery.1
+        }});
+        settings
+    };
+    std::fs::write(&config, serde_json::to_vec(&settings).unwrap()).unwrap();
     let start = || {
         Child(
             Command::new(env!("CARGO_BIN_EXE_pir-publisher"))
@@ -257,6 +264,23 @@ async fn cli_resumes_and_replaces_an_orphaned_publication() {
         .unwrap()
         .status()
         .is_success());
+    #[cfg(feature = "recovery-witness")]
+    {
+        let current = format!("http://{}/provider/recovery-witness/v1/current", recovery.1);
+        let value = client
+            .get(current)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(value["eligible"], true);
+        assert_eq!(
+            value["publication"]["descriptor"]["block"][0],
+            activation() + 1
+        );
+    }
     hold.store(true, Ordering::SeqCst);
     changed.store(false, Ordering::SeqCst);
     wait_eligible(&client, &endpoint, false).await;

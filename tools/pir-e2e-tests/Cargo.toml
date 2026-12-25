@@ -9,6 +9,13 @@ autobins = false
 
 [features]
 default = []
+recovery-witness = [
+    "dep:pir-publisher", "pir-publisher/recovery-witness",
+    "dep:pir-query-server", "pir-query-server/recovery-witness",
+    "dep:recovery-witness-publisher", "dep:zakura-server-chain",
+    "zakura-server-chain/recovery-witness", "zakura-server-chain/testing-node",
+    "dep:zakura-pir-client", "zakura-pir-client/recovery-witness",
+]
 # The copied query-host entrypoint selects its diagnostic subcommands with this feature.
 enhance = ["dep:enhance-publisher", "dep:enhance-shared", "dep:pir-query-server", "pir-query-server/enhance"]
 native-reinspiring = ["enhance-publisher?/native-reinspiring"]
@@ -110,6 +117,7 @@ wallet-recovery-tests = [
 ]
 
 [dependencies]
+recovery-witness-publisher = { path = "../../src/recovery-witness/recovery-witness-publisher", optional = true }
 zcash_client_sqlite = { package = "zakura-client-sqlite", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "d0aa7e2404082e8b8a3902860e1277876b34e83d", features = ["orchard", "test-dependencies", "transparent-inputs", "unstable"], optional = true }
 zcash_client_backend = { package = "zakura-client-backend", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "d0aa7e2404082e8b8a3902860e1277876b34e83d", features = ["orchard", "test-dependencies"], optional = true }
 zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "d0aa7e2404082e8b8a3902860e1277876b34e83d", optional = true }
@@ -181,6 +189,7 @@ required-features = ["transparent-tests"]
 test = false
 
 [dev-dependencies]
+blake2s_simd = "1"
 # Address fixtures belong to the wallet consumer tests, never serving libraries.
 transparent = { package = "zakura-transparent", version = "7.0.0", default-features = false }
 pir-sync-manager = { path = "../../src/shared/pir-sync-manager" }
@@ -285,3 +294,13 @@ required-features = ["enhance-tests"]
 name = "pq_http_recovery"
 path = "tests/pq_http_recovery.rs"
 required-features = ["pq-recovery-tests"]
+
+[[test]]
+name = "recovery_follow"
+path = "tests/recovery_witness/follow.rs"
+required-features = ["recovery-witness"]
+
+[[test]]
+name = "recovery_paths"
+path = "tests/recovery_witness/paths.rs"
+required-features = ["recovery-witness"]

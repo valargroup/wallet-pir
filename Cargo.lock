@@ -2055,6 +2055,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "blake2s_simd",
  "clap",
  "enhance-publisher",
  "enhance-shared",
@@ -2068,6 +2069,7 @@ dependencies = [
  "pir-sync-manager",
  "receiver-indexer",
  "receiver-pir-server",
+ "recovery-witness-publisher",
  "reqwest",
  "rusqlite",
  "secrecy",

@@ -1,0 +1,124 @@
+//! A real client asks for paths while the service follows a node with made-up blocks. These
+//! tests build several tables each, so they are not among the quick checks of every change.
+mod support;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use support::World;
+use zakura_pir_client::recovery_witness::{query_bytes, Error, MAGIC, MAX_ROWS};
+
+/// At every block, a new wallet gets the paths of old, recent and the newest notes, and a
+/// wallet that never stops asking gets every answer, also while a table is built.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_note_has_a_path_at_every_block() {
+    let world = World::new().await;
+    world.chain().push(5, 0);
+    let mut head = world.newest_head().await;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut busy = world.wallet();
+    let busy = tokio::spawn({
+        let stop = stop.clone();
+        async move {
+            let mut asked = 0;
+            while !stop.load(Ordering::Relaxed) {
+                let head = busy.head().await.unwrap();
+                let notes = head.notes() as u32;
+                let positions = [asked * 97 % notes, notes - 1].into();
+                busy.paths(&head, positions).await.unwrap();
+                asked += 1;
+            }
+            asked
+        }
+    });
+    // 256 and 768 notes are exact group ends. One block has no note, and one fills two groups.
+    let requests = world
+        .query
+        .as_ref()
+        .unwrap()
+        .tls
+        .control
+        .with_extension("requests");
+    let objects = world.data.path().join("query/objects");
+    for count in [200, 50, 1, 0, 1, 511, 10] {
+        let mut early = world.wallet();
+        let table = early.open(&head).await.unwrap();
+        let offset = std::fs::read_to_string(&requests).unwrap().len();
+        world.chain().push(count, 0);
+        let start = std::time::Instant::now();
+        let next = world.newest_head().await;
+        let elapsed = start.elapsed();
+        let log = std::fs::read_to_string(&requests).unwrap();
+        let downloads: Vec<_> = log[offset..]
+            .lines()
+            .filter_map(|path| path.split_once("/objects/"))
+            .map(|(_, digest)| std::fs::metadata(objects.join(digest)).unwrap().len())
+            .collect();
+        eprintln!(
+            "{} notes, head after {elapsed:?}, downloaded objects {downloads:?} bytes",
+            next.notes()
+        );
+        if next.notes() == 257 {
+            assert_eq!(head.block().table_id, next.block().table_id);
+            assert_eq!(downloads.len(), 2, "only the inventory and head change");
+        }
+        let positions = world.chain().interesting();
+        world.wallet().paths(&next, positions).await.unwrap();
+        // A wallet that opened its table before the block can finish, also if a new one took
+        // its place.
+        let positions = [0, head.notes() as u32 - 1].into();
+        let paths = early.paths_with(&head, table.as_ref(), positions);
+        paths.await.unwrap();
+        head = next;
+    }
+    assert_eq!(head.notes(), 778);
+    stop.store(true, Ordering::Relaxed);
+    assert!(busy.await.unwrap() > 6);
+}
+
+/// The service starts with the notes of an earlier run. A note needs its row when its group
+/// fills and once more when its section fills. Every other block needs only a new head.
+#[tokio::test(flavor = "multi_thread")]
+async fn paths_stay_complete_across_a_restart_and_a_section_end() {
+    let world = World::with_old_notes(65_536 - 150).await;
+    let mut wallet = world.wallet();
+    let head = world.check_newest().await;
+    assert_eq!(wallet.paths(&head, [40_000].into()).await.unwrap(), 1);
+    for (count, rows) in [(100, 0), (50, 1), (1, 0)] {
+        world.chain().push(count, 0);
+        let head = world.check_newest().await;
+        let needed = wallet.paths(&head, [40_000].into()).await.unwrap();
+        assert_eq!(needed, rows, "after {} notes", head.notes());
+    }
+}
+
+/// A reorg inside the unfinished group keeps the table. One that changes a full group ends the
+/// tables of the old chain.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reorg_replaces_the_notes_of_the_old_chain() {
+    let world = World::new().await;
+    world.chain().reorg(0, &[200, 100, 50, 40], 0);
+    let first = world.check_newest().await;
+
+    world.chain().reorg(2, &[60, 10, 20], 1);
+    let second = world.check_newest().await;
+    assert_eq!(second.block().table_id, first.block().table_id);
+    assert_ne!(second.root(), first.root());
+
+    let wallet = world.wallet();
+    let old_table = wallet.open(&second).await.unwrap().unwrap();
+    world.chain().reorg(1, &[120, 90, 10, 100, 5], 2);
+    let third = world.check_newest().await;
+    assert_ne!(third.block().table_id, second.block().table_id);
+    assert!(matches!(wallet.open(&second).await, Err(Error::Revision)));
+    let mut wallet = world.wallet();
+    let asked = wallet.paths_with(&third, Some(&old_table), [0].into());
+    assert!(matches!(asked.await, Err(Error::Revision)));
+
+    // This query names a table that is served, but has the size of a query for a larger one.
+    let mut query = [MAGIC.as_slice(), &third.block().table_id].concat();
+    query.resize(query_bytes(MAX_ROWS), 0);
+    let url = format!("{}/recovery-witness/v1/query", world.origin);
+    let request = reqwest::Client::new().post(url).body(query);
+    assert_eq!(request.send().await.unwrap().status(), 400);
+}
