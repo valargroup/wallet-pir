@@ -64,11 +64,12 @@ pub struct Config {
 }
 
 /// Follows the chain and serves wallets on `listener` until `stop` completes, or until the
-/// service cannot go on.
+/// service cannot go on. It ends at once: open requests are cut off, and the files can be left
+/// at any moment.
 pub async fn run(
     config: Config,
     listener: TcpListener,
-    stop: impl Future<Output = ()> + Send + 'static,
+    stop: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
     let network = config.network;
     let (store, leaf_hashes) =
@@ -88,9 +89,11 @@ pub async fn run(
         served.clone(),
     )?;
     drop(leaf_hashes);
-    let server = axum::serve(listener, routes::router(served)).with_graceful_shutdown(stop);
     tokio::select! {
-        result = server => result.context("the HTTP server failed"),
+        result = axum::serve(listener, routes::router(served)) => {
+            result.context("the HTTP server failed")
+        }
         error = follower.run(network.chain().genesis_hash(), config.poll) => Err(error),
+        () = stop => Ok(()),
     }
 }
