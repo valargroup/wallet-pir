@@ -80,7 +80,9 @@ other libraries log too, and depending on their version that includes client add
 
 ## What it does not do yet
 
-- It has not run against a real node yet.
+- The first start reads every Ironwood block from the node. For 1.7 million notes in
+  286,000 blocks this took 66 minutes with a node that was not on the same machine.
+  Later starts use the stored data and took about 3 seconds.
 - It uses a wallet-libraries revision from a branch that is not merged. That revision
   has to be replaced with a merged one.
 - No TLS, metrics, alerts, per-client limits or deployment files.
