@@ -706,17 +706,15 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         # the swapped host features changed their unit fingerprints. The pins
         # above keep the shared crates on the stable feature set.
         hint_packages = ['pir-e2e-tests', 'pir-query-server']
+        # `--lib` stays on this command with the hint targets. A tests-only
+        # hint compile drops the query host's library dev-dependencies, which
+        # rebuilds reqwest and the wallet client and leaves the fast job on
+        # the plain three-minute budget. The empty end-to-end harness is the
+        # cost of keeping that graph warm.
         commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options,
                          *[arg for name in hint_packages for arg in ('-p', name)],
-                         '--test', 'ci_hint', '--test', 'operator',
+                         '--lib', '--test', 'ci_hint', '--test', 'operator',
                          '--features', ','.join(sorted(features))])
-        # Keep both hint packages named so the feature pins stay valid. `--lib`
-        # still builds the empty end-to-end harness; the stable command no longer
-        # does.
-        if any(name in lib_test_packages for name in hint_packages):
-            commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options,
-                             *[arg for name in hint_packages for arg in ('-p', name)], '--lib',
-                             '--features', ','.join(sorted(features))])
     if not commands:
         return
     # Qualification controls cannot expand a routine correctness fixture.

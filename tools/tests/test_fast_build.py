@@ -506,8 +506,8 @@ class FastBuildTests(unittest.TestCase):
         # not fit in the fast runner. The hint command links only the query host
         # and the hint target; pinning the other roots' shared features keeps
         # those crates warm without relinking their test binaries.
-        self.assertEqual(len(builds), 4)
-        stable, stable_lib, hint, hint_lib = builds
+        self.assertEqual(len(builds), 3)
+        stable, stable_lib, hint = builds
         stable_packages, bins, stable_tests, stable_features = self._command_parts(stable)
         hint_packages, hint_bins, hint_tests, hint_features = self._command_parts(hint)
         # Hosts stay named on the stable command. Taking them off for an Enhance
@@ -516,9 +516,9 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(hint_packages, ['pir-e2e-tests', 'pir-query-server'])
         self.assertNotIn('--lib', stable)
         self.assertIn('--lib', stable_lib)
-        self.assertNotIn('--lib', hint)
-        self.assertIn('--lib', hint_lib)
-        self.assertEqual(self._command_parts(hint_lib)[0], ['pir-e2e-tests', 'pir-query-server'])
+        # Hint keeps library tests on the same command as its targets. Splitting
+        # them off rebuilds the wallet client.
+        self.assertIn('--lib', hint)
         self.assertNotIn('--bins', stable)
         self.assertEqual(bins, [
             'enhance-pir-load-test',
@@ -609,6 +609,7 @@ class FastBuildTests(unittest.TestCase):
             'zakura-server-chain/testing-node',
             'zakura-server-chain/transparent',
         }))
+        self.assertEqual(len(builds), 3)
         _packages, _bins, tests, features = self._command_parts(builds[2])
         self.assertEqual(tests, ['ci_hint', 'operator'])
         self.assertEqual(features, sorted({
@@ -618,9 +619,7 @@ class FastBuildTests(unittest.TestCase):
         }))
         self.assertTrue(set(fast_build.TRANSPARENT_QUERY_ROLES).isdisjoint(features))
         self.assertEqual(self._command_parts(builds[2])[0], ['pir-e2e-tests', 'pir-query-server'])
-        self.assertNotIn('--lib', builds[2])
-        self.assertIn('--lib', builds[3])
-        self.assertEqual(self._command_parts(builds[3])[0], ['pir-e2e-tests', 'pir-query-server'])
+        self.assertIn('--lib', builds[2])
 
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.

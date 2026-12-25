@@ -67,11 +67,13 @@ does not force those roles, so the Enhance and Status harness can leave them
 off. Publisher fixtures stay off this command. The publisher and query hosts
 stay on that command for every diff. The in-process Enhance hint target stays
 on a second command with the query host's Enhance and Status roles only. That
-command links those two harnesses and pins the shared features the other roots
-contribute, including the chain reader's default feature and publisher
-`receiver-crypto`, instead of relinking every root under the swapped host
-features. Those pins keep the chain reader and Transparent publisher crate on
-the same feature set the stable command already compiled.
+command links those two harnesses, including their library tests, and pins the
+shared features the other roots contribute, including the chain reader's default
+feature and publisher `receiver-crypto`, instead of relinking every root under
+the swapped host features. Those pins keep the chain reader and Transparent
+publisher crate on the same feature set the stable command already compiled.
+Leaving `--lib` off that command drops the query host's library
+dev-dependencies and rebuilds the wallet client.
 That command replaces the shared query-server executable, so operator tests
 from the stable command run the binary that command produced.
 Shared crates stay warm and one rustc does not build both stacks.
@@ -80,10 +82,11 @@ another command rebuilds the closure. Publisher chain-node fixtures stay in
 qualification, as do the reader's receiver, status, and RocksDB targets. A
 binary with no unit tests is left out of that compile; qualification still
 builds every binary. Library harnesses with no unit tests set `test = false`,
-and the fast compile links library tests in a separate command that names only
-those libraries. `--lib` would otherwise still build the empty harnesses. The
-publisher host and the end-to-end test package use the same fast compile
-profile as the query host.
+and the stable fast compile links library tests in a separate command that names
+only those libraries. `--lib` would otherwise still build the empty harnesses.
+The hint command keeps `--lib` beside its own targets so the wallet client stays
+warm. The publisher host and the end-to-end test package use the same fast
+compile profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,
 identity and fault matrices exercise one native column instance with the real
