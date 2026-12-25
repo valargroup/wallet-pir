@@ -1,4 +1,5 @@
 //! Immutable recovery objects exchanged between publisher and query replicas.
+pub mod metrics;
 use pir_publication::{
     ObjectReference, PublicationEnvelope, PublicationReference, PublicationScope,
 };

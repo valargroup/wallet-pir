@@ -103,7 +103,10 @@ prepare() {
   fi
   # Components that serve wallets also get the probe their verification runs, even
   # when another component on this host unpacked the release first.
-  [ -z "$C_PRODUCTS" ] || fetch_probe "$sha" "$dir"
+  # The independent monitor runs the encrypted Recovery check from this release.
+  if [ -n "$C_PRODUCTS" ] || [ "$C_ASSET" = pir-monitor ]; then
+    fetch_probe "$sha" "$dir"
+  fi
   # A publisher also opens its journals read-only. Builds before #501 lack the
   # flag, and the check is skipped for them so an older release still deploys.
   if [ "$C_ASSET" = pir-publisher ] &&

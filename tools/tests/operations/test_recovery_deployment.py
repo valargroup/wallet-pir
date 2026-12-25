@@ -154,12 +154,15 @@ class RecoveryDeployment(unittest.TestCase):
         ex.write.assert_not_called()
         live.update(original)
         step.apply(Mock(), checksum, False)
+        marker = '/var/lib/pir-apm/recovery/query'
+        self.assertRegex(live[marker], r'^[0-9a-f]{32}$')
         self.assertIn(recovery.PRODUCT, live['/etc/' + QUERY])
         live['/etc/' + CONTROL] += '# edited after activation\n'
         with self.assertRaisesRegex(DeployError, 'changed after'):
             step.apply(Mock(), checksum, True)
         live['/etc/' + CONTROL] = recovery.probe_config(PROBE)
         step.apply(Mock(), checksum, True)
+        self.assertEqual(live[marker], 'off')
         self.assertEqual({k: v for k, v in live.items() if k.startswith('/etc/')}, original)
 
     def test_pinned_publisher_failure_always_resumes_the_compatibility_writer(self):

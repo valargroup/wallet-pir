@@ -105,6 +105,7 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
     let rpc = NodeClient::new(chain.rpc_url, chain.rpc_cookie.as_deref())?
         .with_request_id("recovery-witness");
     let distribution = Distribution::open(dir, network, rpc.clone())?;
+    distribution.metrics.lock().unwrap().journal_height = store.last().map(|b| b.height);
     let stop = context.shutdown;
     let writer = Writer {
         rpc,
@@ -117,7 +118,9 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
         executor: executor.clone(),
         stop: stop.clone(),
     };
-    let router = axum::Router::new().nest(PREFIX.trim_end_matches('/'), distribution.router());
+    let router = axum::Router::new()
+        .nest(PREFIX.trim_end_matches('/'), distribution.router())
+        .merge(distribution.operator());
     let serving = async {
         let result = tokio::select! {
             r = context.http.serve(config.bind, router) => r,
@@ -245,6 +248,11 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         let groups = self.tree.tree().full_groups();
         self.journal_dirty = true;
         self.store.cut_from(from)?;
+        {
+            let mut m = self.distribution.metrics.lock().unwrap();
+            m.reorgs += 1;
+            m.journal_height = self.store.last().map(|b| b.height);
+        }
         self.tree.truncate(self.store.notes())?;
         self.journal_dirty = false;
         if self.tree.tree().full_groups() != groups {
@@ -292,6 +300,8 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         }
         self.journal_dirty = true;
         self.store.append(&blocks, &hashes)?;
+        self.distribution.metrics.lock().unwrap().journal_height =
+            self.store.last().map(|b| b.height);
         self.tree.append(first, &hashes)?;
         self.journal_dirty = false;
         Ok(())

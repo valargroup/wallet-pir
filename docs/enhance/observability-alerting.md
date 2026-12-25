@@ -677,6 +677,91 @@ correctness. Thresholds are operational guardrails, not an SLO commitment.
    services. Retain SQLite history and incident/outbox files. Demoting a family
    to shadow does not discard a previously announced incident's recovery.
 
+## Recovery witness
+
+The [Recovery tab](https://wallet-pir.valargroup.dev/apm/quality/?service=recovery)
+and `/apm/api/quality?service=recovery` accept `range=1h`, `24h` or `7d`.
+They show the shared publisher, the full Query 02 replica and two HTTPS checks.
+A passing encrypted query can coexist with a stalled replica. Check both the
+distance to the node and the distance to the publisher.
+
+### Monitoring setup
+
+Use the workstation monitoring release procedure in [operations](../operations.md).
+Keep the existing alert modes, outbox, credentials, sampler targets and probes.
+Preserve the previous binaries, configuration and stage files for rollback.
+
+1. On the coordinator set `PIR_APM_RECOVERY_DIR=/var/lib/pir-apm/recovery`
+   and `PIR_APM_SERVICE_MONITOR_URL=https://monitor-pir.valargroup.dev/monitor-status`.
+   Keep the existing trusted node RPC and cookie settings. Use a separate directory,
+   incident database and history for loopback staging. The live directory contains
+   one file per stage, named `publisher`, `query`, `query-edge` and `wallet-edge`.
+   On first installation reconcile these with the deployed configuration and edge
+   matchers under the production lock. Initialize absent stages with the literal
+   `off` and pre-existing deployments with distinct UUIDs in 32-digit hex.
+   Never infer retirement from a failed request. Preserve existing stage files.
+2. Install the matching host sampler and append the two Recovery targets in
+   [the example](../../tools/enhance/deploy/pir-quality-hosts.example.json)
+   using the current private inventory and pinned SSH identities. Verify the
+   listeners against the deployed roles. The sampler reads publisher
+   `127.0.0.1:18381/operator/recovery-witness/v1/metrics` and Query 02
+   `127.0.0.1:18081/recovery-witness/v1/metrics` locally on each host. No
+   wallet or provider proxy should forward these paths. The output must be
+   the APM host snapshot, by default `hosts.json` beside the history database.
+   Host memory and disk include the other products on that machine.
+3. On the independent monitor append [both probes](../../tools/enhance/deploy/recovery-probes.example.json)
+   to the existing `PIR_MONITOR_SERVICE_PROBES_CONFIG` array. Check the component
+   name against the inventory. Preparing `monitor` with this release's pirctl
+   installs the matching probe under its release directory. Check the executable,
+   revision and checksum before switching. Its public known note is compiled
+   into the executable. Each command runs once per minute only when its own
+   stage is enabled. No wallet inputs are recorded.
+4. Confirm all existing tabs, the four stages and both monitor status pages.
+   The monitoring update alone does not install the private measurements on
+   the publisher or Query 02. Those require a subsequent product deployment
+   containing the corresponding metrics handlers. An enabled stage with missing
+   evidence must show a gap. An undeployed stage shows “Awaiting activation”.
+
+### Alert decisions and qualification
+
+Deployment records the expected stage before installing its configuration and
+records `off` only after a successful rollback. Planning and preflight leave it
+unchanged. APM persists the last accepted stages beside the history database.
+The monitor mirrors the two routes from APM and persists them beside its incident
+database. An unreadable marker retains its last expectation and shows unknown.
+Verify and repair a missing marker against the deployment record.
+
+APM checks the block hash at the reported height, including older canonical
+blocks. The encrypted probe verifies the known note and path against the served
+root. A trusted recovery root is unavailable, so this does not independently
+prove the root. Unavailable chain checks leave correctness unknown.
+
+| Owner | Condition | Action |
+|---|---|---|
+| APM | At least two blocks behind the node for 5 min | Warning |
+| APM | Last advance over 5 or 15 min ago while behind, held 2 min | Warning or critical |
+| APM | Explicit capacity stop or confirmed noncanonical block | Immediate critical |
+| APM | Missing head or missing private metrics for 60 s (samples expire at 45 s) | Critical |
+| APM | Chain reference or deployment state unavailable for 60 s | Warning |
+| Independent monitor | Three failed checks or one verified answer mismatch | Critical |
+| Independent monitor | Five successive successful checks over 5 s | Warning |
+| Independent monitor | Sample older than 90 s for another 60 s | Critical |
+
+Use the existing quality policy for lag and age overrides. A quiet chain requires
+no new publication. Fetch timing includes cache verification. Build and preparation
+counters advance only when a new table is built or prepared.
+
+Each new stage starts in shadow. Record the first verified sample, gaps and all
+candidate incidents separately. After 24 hours of live observation, review every
+candidate, verify the labeled test and recovery through the existing Slack outbox,
+and record the approval. Only then place the exact current stage generation in
+`<phase>.approved` in the stage directory under the deployment lock. A fresh
+verified sample after the 24-hour gate enables warning, critical and recovery
+delivery for that generation. Confirm both monitors agree and observe another
+24 hours before signoff. To demote, set the approval file to `shadow`. Keep
+the databases and stage history through binary rollback. A new deployment
+generation requires new evidence and approval.
+
 ## Transparent scaler alerts
 
 The optional `scaling` family reads the Track A scaler's

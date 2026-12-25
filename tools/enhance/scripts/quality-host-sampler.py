@@ -99,6 +99,22 @@ for name in [unit] + [u for u in extra if u != unit]:
         if 'oom_kill' in events: entry['oom_kills'] = int(events['oom_kill'])
     units[name] = entry
 out['units'] = units
+if mode in ('recovery-query', 'recovery-publisher'):
+    import http.client
+    port, path = ((18081, '/recovery-witness/v1/metrics') if mode == 'recovery-query'
+                  else (18381, '/operator/recovery-witness/v1/metrics'))
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+    try:
+        conn.request('GET', path)
+        response = conn.getresponse()
+        if response.status == 200:
+            sample = json.loads(response.read(16384))
+            if isinstance(sample, dict):
+                out['recovery'] = sample
+    except (OSError, ValueError, http.client.HTTPException):
+        pass  # Keep the host observation when a product is down or not yet installed.
+    finally:
+        conn.close()
 if mode=='edge':
     text = urllib.request.urlopen('http://127.0.0.1:2019/metrics',timeout=3).read(2097152).decode()
     lines = [line for line in text.splitlines() if line.startswith(('caddy_http_','caddy_config_last_reload_','process_start_time_seconds'))]
@@ -124,7 +140,10 @@ def extra_units(target):
 def sample(target, ssh):
     if not UNIT.fullmatch(target['unit']):
         raise ValueError('invalid service unit')
-    args = [target['unit'], target['data_dir'], 'edge' if target.get('edge') else '-', *extra_units(target)]
+    mode = 'edge' if target.get('edge') else '-'
+    if target['sources'] in (['recovery-query'], ['recovery-publisher']):
+        mode = target['sources'][0]
+    args = [target['unit'], target['data_dir'], mode, *extra_units(target)]
     if target.get('host'):
         command = ['ssh', '-i', ssh['key'], '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
                    '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile='+ssh['known_hosts'],

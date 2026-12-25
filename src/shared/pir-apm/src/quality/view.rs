@@ -1,3 +1,4 @@
+mod recovery;
 use super::{
     data::{Histogram, Point},
     store, Source,
@@ -33,7 +34,10 @@ fn selection(s: &Selection, view: &super::View) -> Result<(String, u64), StatusC
             .map(|s| s.name.clone())
             .unwrap_or_else(|| "enhance".into()),
     };
-    if !matches!(service.as_str(), "enhance" | "status") && view.service(&service).is_none() {
+    if !matches!(service.as_str(), "enhance" | "status")
+        && !(service == "recovery" && view.recovery.is_some())
+        && view.service(&service).is_none()
+    {
         return Err(StatusCode::BAD_REQUEST);
     }
     let seconds = match s.range.as_deref().unwrap_or("1h") {
@@ -83,6 +87,11 @@ pub async fn api(
     let view = state.read().await.quality.clone();
     let (service, seconds) = selection(&query, &view)?;
     let data = history(view.path.clone(), service.clone(), seconds).await?;
+    if service == "recovery" {
+        return Ok(Json(
+            serde_json::json!({"schema_version":2,"service":service,"range_seconds":seconds,"recovery":view.recovery,"history":*data,"storage_error":view.storage_error}),
+        ));
+    }
     let sources = view
         .sources
         .iter()
@@ -368,6 +377,9 @@ pub fn tabs(view: &super::View) -> String {
             escape(&title(&s.name))
         ));
     }
+    if view.recovery.is_some() {
+        out.push_str(r#"<a href="/apm/quality/?service=recovery">Recovery</a>"#);
+    }
     if view.enabled {
         out.push_str("<a href=\"/apm/capacity/\">Capacity</a>");
     }
@@ -382,6 +394,9 @@ pub(super) fn nav(view: &super::View) -> String {
             escape(&s.name),
             escape(&title(&s.name))
         ));
+    }
+    if view.recovery.is_some() {
+        out.push_str(r#"<a href="/apm/quality/?service=recovery">Recovery</a>"#);
     }
     if view.enabled {
         out.push_str("<a href=\"/apm/capacity/\">Capacity</a>");
@@ -602,6 +617,23 @@ async fn render(
     }
     out.push_str("</nav>");
     let now = unix_time();
+    if service == "recovery" {
+        if let Some(view) = &d.quality.recovery {
+            if h.is_err() || d.quality.storage_error || view.history_error {
+                out.push_str("<p class=warn>History storage unavailable</p>");
+            }
+            recovery::render(
+                &mut out,
+                view,
+                h.as_deref().ok(),
+                &d.monitoring.incidents,
+                now,
+                seconds,
+            );
+            out.push_str("</main></body></html>");
+            return Ok(Html(out));
+        }
+    }
     let sources: Vec<_> = d
         .quality
         .sources

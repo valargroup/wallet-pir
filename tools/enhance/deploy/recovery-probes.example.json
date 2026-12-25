@@ -1,0 +1,12 @@
+[
+  {
+    "service": "recovery_query",
+    "command": ["/opt/wallet-pir/monitor/current/probe/recovery-witness-probe", "--origin", "https://wallet-pir-query-02.valargroup.dev"],
+    "timeout_seconds": 45
+  },
+  {
+    "service": "recovery_wallet",
+    "command": ["/opt/wallet-pir/monitor/current/probe/recovery-witness-probe", "--origin", "https://wallet-pir.valargroup.dev"],
+    "timeout_seconds": 45
+  }
+]

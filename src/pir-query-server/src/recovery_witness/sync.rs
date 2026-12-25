@@ -60,6 +60,11 @@ impl PublicationAdapter for Recovery {
     type Loaded = Loaded;
     type Report = Option<ViewIdentity>;
 
+    fn phase_finished(&mut self, phase: &'static str, elapsed: std::time::Duration) {
+        if phase == "fetch" {
+            self.served.stats.lock().unwrap().fetch.record(elapsed);
+        }
+    }
     fn validate_envelope(&self, envelope: &Envelope<Self>) -> Result<(), Error> {
         if envelope.scope != distribution::scope(self.config.genesis, self.config.activation_height)
         {
@@ -154,10 +159,12 @@ impl PublicationAdapter for Recovery {
                     let manifest = inventory
                         .validate(activation)?
                         .ok_or("missing recovery manifest")?;
+                    let start = std::time::Instant::now();
                     let server = Server::new(protocol::Table {
                         manifest,
                         data: objects.read(&rows.data)?,
                     })?;
+                    served.stats.lock().unwrap().prepare.record(start.elapsed());
                     if server.id() != id {
                         return Err("recovery table ID differs from the head".into());
                     }

@@ -35,6 +35,10 @@ pub(super) fn router(served: Arc<Served>) -> Router {
         .route("/recovery-witness/v1/public/:table", get(public))
         .route("/recovery-witness/v1/query", post(query))
         .route("/recovery-witness/v1/health", get(health))
+        .route(
+            "/recovery-witness/v1/metrics",
+            get(|State(s): State<Service>| async move { Json(s.served.metrics()) }),
+        )
         .with_state(Service {
             served,
             queue: Arc::new(Queue::new(ANSWERING, WAITING, WAIT, true)),
@@ -67,6 +71,18 @@ async fn public(
 
 /// Answers one encrypted query, or 410 if the table it names is not served.
 async fn query(State(service): State<Service>, body: Body) -> Result<Response, StatusCode> {
+    let start = std::time::Instant::now();
+    let result = answer(&service, body).await;
+    let mut m = service.served.stats.lock().unwrap();
+    m.query.record(start.elapsed());
+    match &result {
+        Err(code) if *code == StatusCode::TOO_MANY_REQUESTS => m.rejected += 1,
+        Err(_) => m.errors += 1,
+        Ok(_) => {}
+    }
+    result
+}
+async fn answer(service: &Service, body: Body) -> Result<Response, StatusCode> {
     let body = read_body(body, MAX_QUERY_BYTES, UPLOAD)
         .await
         .map_err(|error| match error {

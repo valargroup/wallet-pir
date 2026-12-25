@@ -21,12 +21,23 @@ pub(super) struct View {
 }
 
 #[derive(Default)]
-pub(super) struct Served(Mutex<Vec<(View, Option<Instant>)>>);
+pub(super) struct Served {
+    views: Mutex<Vec<(View, Option<Instant>)>>,
+    pub stats: Mutex<recovery_witness_shared::metrics::Metrics>,
+}
 impl Served {
     fn state(&self) -> MutexGuard<'_, Vec<(View, Option<Instant>)>> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.views.lock().unwrap();
         state.retain(|(_, replaced)| replaced.is_none_or(|start| start.elapsed() < RETENTION));
         state
+    }
+    pub fn metrics(&self) -> serde_json::Value {
+        let state = self.state();
+        let block = state
+            .iter()
+            .find(|(_, t)| t.is_none())
+            .map(|(v, _)| v.block);
+        self.stats.lock().unwrap().snapshot(block, None)
     }
     pub fn head(&self) -> Option<View> {
         self.state()
@@ -59,10 +70,18 @@ impl Served {
         for (_, time) in state.iter_mut() {
             time.get_or_insert_with(Instant::now);
         }
+        self.stats.lock().unwrap().advance(
+            view.notes,
+            view.table.as_ref().map_or(0, |t| t.rows.data.bytes),
+        );
         state.push((view, None));
     }
     pub fn revoke(&self) -> Vec<ViewIdentity> {
-        self.state().drain(..).map(|(v, _)| v.id).collect()
+        let mut state = self.state();
+        if !state.is_empty() {
+            self.stats.lock().unwrap().withdrawals += 1;
+        }
+        state.drain(..).map(|(v, _)| v.id).collect()
     }
     pub fn invalidate(&self, ids: &[ViewIdentity]) {
         self.state().retain(|(v, _)| !ids.contains(&v.id));

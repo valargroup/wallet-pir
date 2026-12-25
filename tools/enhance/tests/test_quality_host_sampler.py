@@ -149,6 +149,21 @@ class RemoteScriptTest(unittest.TestCase):
             exec(sampler.REMOTE, {})
         return json.loads(out.getvalue())
 
+    def test_recovery_is_loopback_only_and_failure_keeps_host_data(self):
+        with mock.patch('http.client.HTTPConnection') as client:
+            conn = client.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"height":10}'
+            sample = self.run_remote('worker.service', '/', 'recovery-query')
+            self.assertEqual(sample['recovery'], {'height': 10})
+            client.assert_called_with('127.0.0.1', 18081, timeout=2)
+            conn.request.assert_called_with('GET', '/recovery-witness/v1/metrics')
+            conn.request.side_effect = ConnectionRefusedError()
+            sample = self.run_remote('worker.service', '/', 'recovery-publisher')
+            self.assertIn('disk_available_bytes', sample)
+            self.assertNotIn('recovery', sample)
+
     def test_reports_swap_and_per_unit_memory_without_inventing_missing_values(self):
         value = self.run_remote('worker.service', '/', '-', 'controller.service', 'missing.service', 'worker.service')
         self.assertEqual(value['memory_available_bytes'], 600 * 1024)

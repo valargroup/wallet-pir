@@ -36,6 +36,7 @@ struct Canary {
 }
 #[derive(Clone, Default, Serialize)]
 struct View {
+    recovery: pir_apm::recovery::Stages,
     services: std::collections::BTreeMap<String, service_probes::Probe>,
     evaluated_at: u64,
     canary_at: u64,
@@ -361,7 +362,13 @@ async fn main() -> Result<()> {
         matches!(service_mode.as_str(), "shadow" | "active"),
         "invalid service alert mode"
     );
-    let probes = service_probes::start()?;
+    let cache = path.with_extension("recovery.json");
+    let rollout = Arc::new(RwLock::new(pir_apm::recovery::load(&cache)?));
+    let probes = service_probes::start(rollout.clone())?;
+    let mut route_stores = Vec::new();
+    for (phase, service) in pir_apm::recovery::ROUTES {
+        route_stores.push((phase, service, Store::open(&path)?.with_family(service)));
+    }
     tokio::spawn(async move {
         if incidents::deliver(path, webhook).await.is_err() {
             eprintln!("notification worker stopped");
@@ -524,7 +531,31 @@ async fn main() -> Result<()> {
                     "APM Slack delivery health".into(),
                 ));
             }
-            let probe_snapshot = probes.read().await.clone();
+            let mut probe_snapshot = probes.read().await.clone();
+            let mut stages = rollout.read().await.clone();
+            let mut cache_error = false;
+            if let Some(v) = body.filter(|v| {
+                v["evaluated_at"]
+                    .as_u64()
+                    .is_some_and(|at| at <= now && now - at <= 45)
+            }) {
+                if let Ok(update) =
+                    serde_json::from_value::<pir_apm::recovery::Stages>(v["recovery"].clone())
+                {
+                    for (phase, _) in pir_apm::recovery::ROUTES {
+                        if let Some(stage) = update.get(phase) {
+                            stages.insert(phase.into(), stage.clone());
+                        }
+                    }
+                    if stages != *rollout.read().await {
+                        cache_error = pir_apm::recovery::save(&cache, &stages).is_err();
+                        if !cache_error {
+                            *rollout.write().await = stages.clone();
+                        }
+                    }
+                }
+            }
+            let mut route_results = std::collections::BTreeMap::new();
             // Pause and resume with APM's deployment window; an unreachable APM
             // leaves the window as it is, and it still expires on its own.
             let owner = body.map(|v| {
@@ -538,6 +569,44 @@ async fn main() -> Result<()> {
                 if let Some(owner) = &owner {
                     store.mirror_deployment(owner.as_ref(), now)?;
                 }
+                for (phase, service, db) in &mut route_stores {
+                    let mut p = probe_snapshot.remove(*service).unwrap_or_default();
+                    let Some(stage) = stages.get(*phase) else {
+                        continue;
+                    };
+                    if p.generation != stage.generation {
+                        p = Default::default();
+                    }
+                    let mut checks = service_probes::conditions(
+                        &std::collections::BTreeMap::from([(service.to_string(), p.clone())]),
+                        now,
+                    );
+                    for check in &mut checks {
+                        if !stage.enabled() {
+                            check.retired = true;
+                            check.sample = now;
+                        } else if p.sampled_at == 0 && now.saturating_sub(stage.since) <= 90 {
+                            check.firing = None;
+                        }
+                        if check.key.ends_with("_correctness") {
+                            check.threshold = "known note must verify against served root".into();
+                        }
+                    }
+                    db.evaluate(
+                        &checks,
+                        now,
+                        !stage.active,
+                        "production",
+                        &format!(
+                            "{}/quality/?service=recovery#{}",
+                            dashboard_url.trim_end_matches('/'),
+                            phase
+                        ),
+                    )?;
+                    if stage.enabled() {
+                        route_results.insert(service.to_string(), p);
+                    }
+                }
                 evaluate_services(
                     &mut service_store,
                     &probe_snapshot,
@@ -549,9 +618,11 @@ async fn main() -> Result<()> {
                 Ok((store.incidents()?, store.health(configured, now)?))
             })();
             let mut v = eval.write().await;
+            v.recovery = stages;
+            probe_snapshot.extend(route_results);
             v.services = probe_snapshot;
             v.evaluated_at = now;
-            v.storage_error = result.is_err();
+            v.storage_error = result.is_err() || cache_error;
             if let Ok((incidents, delivery)) = result {
                 v.incidents = incidents;
                 v.delivery = delivery;

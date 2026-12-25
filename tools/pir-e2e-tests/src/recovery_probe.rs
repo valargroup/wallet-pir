@@ -38,7 +38,7 @@ pub async fn verify(
     origin: &str,
     position: u32,
     leaf: &Leaf,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let http = Http(
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -51,14 +51,22 @@ pub async fn verify(
         .ok_or("no recovery table")?;
     let group = head.layout().group_of(position);
     let rows = transport::fetch(origin, &http, &client, [group]).await?;
-    let siblings = head.check_row(
-        position,
-        leaf,
-        rows.get(&group).ok_or("missing recovery row")?,
-    )?;
-    let path = head.path(position, leaf, Some(&siblings))?;
+    let mismatch = |_| "answer_mismatch";
+    let siblings = head
+        .check_row(
+            position,
+            leaf,
+            rows.get(&group).ok_or("missing recovery row")?,
+        )
+        .map_err(mismatch)?;
+    let path = head
+        .path(position, leaf, Some(&siblings))
+        .map_err(mismatch)?;
     if Some(path.root(leaf)?) != head.root() {
-        return Err("recovery path differs from the served root".into());
+        return Err("answer_mismatch".into());
     }
-    Ok(())
+    let block = head.block();
+    let mut hash = block.block_hash;
+    hash.reverse();
+    Ok(serde_json::json!({"passed":true,"height":block.height,"hash":hex::encode(hash)}))
 }

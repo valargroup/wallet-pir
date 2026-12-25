@@ -58,6 +58,13 @@ Update `pir-monitor` from a workstation whose inventory adds the line
 `<monitor host> monitor monitoring`: run `pir-deploy self-update <sha>`, then
 `pir-deploy product monitoring <sha>`.
 
+For [Recovery observability](enhance/observability-alerting.md#recovery-witness)
+verify both monitoring entries and the matching probe bundle. Stage the sampler,
+stage markers and both independent probe entries under the production lock.
+Use the monitoring group only. Keep product activation and wallet routing separate.
+The activation commands record expected coverage on the coordinator before
+installation and retire only the restored phase after a successful rollback.
+
 Every host is prepared before anything restarts. If any component in a wave fails, the
 deploy stops: the components of that wave that had already moved are rolled back, and
 later waves never start. A partial mode refuses a release whose contract major differs

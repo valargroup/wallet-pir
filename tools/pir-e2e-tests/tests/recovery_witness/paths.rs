@@ -48,6 +48,40 @@ async fn every_note_has_a_path_at_every_block() {
         let start = std::time::Instant::now();
         let next = world.newest_head().await;
         let elapsed = start.elapsed();
+        let replica = world.query.as_ref().unwrap();
+        let expected = match next.notes() {
+            0..=255 => 0,
+            256..=767 => 1,
+            _ => 2,
+        };
+        for (url, operation) in [
+            (
+                format!("{}/operator/recovery-witness/v1/metrics", world.provider),
+                "build",
+            ),
+            (
+                format!("{}/recovery-witness/v1/metrics", replica.management),
+                "prepare",
+            ),
+        ] {
+            let data: serde_json::Value =
+                serde_json::from_slice(&reqwest::get(url).await.unwrap().bytes().await.unwrap())
+                    .unwrap();
+            assert_eq!(data["stats"]["notes"], next.notes());
+            assert_eq!(data["stats"][operation]["count"], expected);
+        }
+        for prefix in ["", "/provider", "/operator"] {
+            assert_eq!(
+                reqwest::get(format!(
+                    "{}{prefix}/recovery-witness/v1/metrics",
+                    replica.origin
+                ))
+                .await
+                .unwrap()
+                .status(),
+                404
+            );
+        }
         let log = std::fs::read_to_string(&requests).unwrap();
         let downloads: Vec<_> = log[offset..]
             .lines()
@@ -101,8 +135,19 @@ async fn a_reorg_replaces_the_notes_of_the_old_chain() {
     let first = world.check_newest().await;
     let leaf = world.wallet().leaf(1);
     let probe = pir_e2e_tests::recovery_probe::verify;
-    probe(&world.origin, 1, &leaf).await.unwrap();
-    assert!(probe(&world.origin, 2, &leaf).await.is_err());
+    let report = probe(&world.origin, 1, &leaf).await.unwrap();
+    assert_eq!(report["passed"], true);
+    assert_eq!(report["height"], first.block().height);
+    let mut display = first.block().block_hash;
+    display.reverse();
+    assert_eq!(report["hash"], hex::encode(display));
+    assert_eq!(
+        probe(&world.origin, 2, &leaf)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "answer_mismatch"
+    );
 
     world.chain().reorg(2, &[60, 10, 20], 1);
     let second = world.check_newest().await;

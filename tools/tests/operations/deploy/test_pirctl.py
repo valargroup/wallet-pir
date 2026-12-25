@@ -125,9 +125,9 @@ class Fleet:
         directory = self.releases / ('build-' + sha[:12])
         directory.mkdir(parents=True)
         archives = {asset: {asset: EXECUTABLE + '# ' + sha + '\n', 'revision': sha + '\n'}
-                    for asset in ('pir-publisher', 'pir-query-server', 'pir-apm')}
+                    for asset in ('pir-publisher', 'pir-query-server', 'pir-apm', 'pir-monitor')}
         if probe:
-            archives['pir-probe'] = {'pir-probe': PROBE}
+            archives['pir-probe'] = {'pir-probe': PROBE, 'recovery-witness-probe': PROBE}
         for marker in markers:
             target = {'PROBE_FAILS': 'pir-probe', 'OLD_PUBLISHER': 'pir-publisher'}
             archives[target.get(marker, 'pir-query-server')][marker] = ''
@@ -192,6 +192,15 @@ class PirctlTest(unittest.TestCase):
 
     def deploy(self, sha):
         return self.fleet.pirctl(self.host, 'deploy', 'query', sha)
+
+    def test_monitor_prepares_its_own_release_probe_without_wallet_products(self):
+        root = self.fleet.host('monitor', [('monitor', 'pir-monitor', '')])
+        self.fleet.release(SHA_A)
+        result = self.fleet.pirctl(root, 'prepare', 'monitor', SHA_A)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        release = root / 'opt/wallet-pir/pir-monitor/releases' / SHA_A[:12]
+        self.assertTrue(os.access(release / 'probe/recovery-witness-probe', os.X_OK))
+        self.assertIsNone(self.fleet.current(root, 'monitor'))
 
     def test_incompatible_journal_stops_publisher_before_restart(self):
         root = self.fleet.host('publisher', [('publisher', 'pir-publisher', '')])

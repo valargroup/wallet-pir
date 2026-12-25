@@ -118,7 +118,7 @@ impl Config {
         let mut names = BTreeSet::new();
         for s in &self.services {
             anyhow::ensure!(
-                valid_name(&s.service),
+                valid_name(&s.service) && s.service != "recovery",
                 "service name must match [a-z0-9-]{{1,32}}"
             );
             anyhow::ensure!(

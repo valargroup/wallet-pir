@@ -670,6 +670,24 @@ pub fn start(dashboard: SharedDashboard, config: Config) -> Result<()> {
                     &config.environment,
                     &transparent_url,
                 )?;
+                if let Some(view) = &snapshot.quality.recovery {
+                    for (phase, stage) in &view.stages {
+                        let key = format!("recovery.{phase}");
+                        let db = match service_stores.entry(key.clone()) {
+                            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::btree_map::Entry::Vacant(e) => {
+                                e.insert(Store::open(&state_path)?.with_family(&key))
+                            }
+                        };
+                        let checks = crate::quality::recovery::conditions(
+                            view, phase, stage, now, &policy.quality,
+                        );
+                        db.evaluate(
+                            &checks, now, !stage.active, &config.environment,
+                            &format!("{}/quality/?service=recovery#{phase}", url.trim_end_matches('/')),
+                        )?;
+                    }
+                }
                 // Each Transparent service is its own family, in its configured mode.
                 for (service, conditions) in &quality.services {
                     let shadow = snapshot.quality.service(service).is_none_or(|s| s.shadow);
@@ -2067,7 +2085,7 @@ pub async fn status(State(d): State<SharedDashboard>) -> Json<serde_json::Value>
         }).collect::<Vec<_>>(),
     });
     Json(
-        serde_json::json!({"progress_ok":progress,"evaluated_at":d.monitoring.evaluated_at,"shadow":d.monitoring.shadow,"delivery":d.monitoring.delivery,"incidents":d.monitoring.incidents,"deployment":d.monitoring.deployment,"chain":d.monitoring.chain,"peer":d.monitoring.peer,"publication":d.monitoring.publication,"serving":serving,"quality":{"enabled":d.quality.enabled,"collected_at":d.quality.collected_at,"persisted_at":d.quality.persisted_at,"storage_error":d.quality.storage_error,"dropped_batches":d.quality.dropped_batches,"inventory_error":d.quality.inventory_error}}),
+        serde_json::json!({"recovery":d.quality.recovery.as_ref().map(|v|&v.stages),"progress_ok":progress,"evaluated_at":d.monitoring.evaluated_at,"shadow":d.monitoring.shadow,"delivery":d.monitoring.delivery,"incidents":d.monitoring.incidents,"deployment":d.monitoring.deployment,"chain":d.monitoring.chain,"peer":d.monitoring.peer,"publication":d.monitoring.publication,"serving":serving,"quality":{"enabled":d.quality.enabled,"collected_at":d.quality.collected_at,"persisted_at":d.quality.persisted_at,"storage_error":d.quality.storage_error,"dropped_batches":d.quality.dropped_batches,"inventory_error":d.quality.inventory_error}}),
     )
 }
 pub async fn readyz(State(d): State<SharedDashboard>) -> (StatusCode, Json<serde_json::Value>) {

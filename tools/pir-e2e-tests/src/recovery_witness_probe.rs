@@ -32,5 +32,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     hex::decode_to_slice(fixture.action.cmx, &mut cmx)?;
     hex::decode_to_slice(fixture.action.nullifier, &mut nullifier)?;
     let leaf = Leaf::ironwood(&cmx, &nullifier);
-    pir_e2e_tests::recovery_probe::verify(&args.origin, fixture.position, &leaf).await
+    match pir_e2e_tests::recovery_probe::verify(&args.origin, fixture.position, &leaf).await {
+        Ok(report) => {
+            println!("{report}");
+            Ok(())
+        }
+        Err(e) => {
+            let category = if e.to_string() == "answer_mismatch" {
+                "answer_mismatch"
+            } else {
+                "request_failed"
+            };
+            println!(
+                "{}",
+                serde_json::json!({"passed":false,"category":category})
+            );
+            Err(category.into())
+        }
+    }
 }

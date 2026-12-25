@@ -562,6 +562,12 @@ fn render_pane(data: &DashboardData, status: bool) -> String {
     out.push_str("</style></head><body><main id=\"app\">");
 
     out.push_str(&masthead(data));
+    if data.quality.recovery.is_some() {
+        out.push_str(&format!(
+            "<nav class='quality-nav'>{}</nav>",
+            crate::quality::tabs(&data.quality)
+        ));
+    }
     out.push_str(&statusbar(data));
     out.push_str(&kpis(data));
     out.push_str(&entrypoint_apm(data));
@@ -1669,6 +1675,15 @@ mod tests {
         assert!(!html.contains("<th>query</th>"));
     }
 
+    #[test]
+    fn recovery_is_reachable_before_and_after_fleet_discovery() {
+        let mut data = sample();
+        data.quality.recovery = Some(Default::default());
+        for enabled in [false, true] {
+            data.fleet_enabled = enabled;
+            assert!(render(&data).contains("/apm/quality/?service=recovery"));
+        }
+    }
     #[test]
     fn renders_a_complete_document() {
         let html = render(&sample());

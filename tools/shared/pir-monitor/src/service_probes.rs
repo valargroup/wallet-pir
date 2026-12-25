@@ -21,6 +21,10 @@ pub struct Config {
 }
 #[derive(Clone, Default, Serialize)]
 pub struct Probe {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<(u32, String)>,
+    #[serde(skip)]
+    pub generation: String,
     pub sampled_at: u64,
     pub duration_seconds: f64,
     pub successes: u64,
@@ -58,6 +62,7 @@ impl Probe {
 /// What one probe run reported: its failure category, empty when it passed, and the
 /// catch-up wait it reported.
 struct Outcome {
+    block: Option<(u32, String)>,
     category: String,
     waited_seconds: f64,
     /// Why a failed run failed, from the probe's JSON `detail` or its last
@@ -81,8 +86,15 @@ fn log_detail(text: &str) -> String {
 }
 pub type Shared = Arc<RwLock<BTreeMap<String, Probe>>>;
 /// Services a probe may report: Status, the v12 Transparent history, the receiver
-/// directory and the one-query txid display (`txid`).
-pub const SERVICES: [&str; 4] = ["status", "transparent", "receiver", "txid"];
+/// directory, the one-query txid display and two Recovery origins.
+pub const SERVICES: [&str; 6] = [
+    "status",
+    "transparent",
+    "receiver",
+    "txid",
+    "recovery_query",
+    "recovery_wallet",
+];
 /// Parses the probe config: each service at most once, an absolute command, a
 /// 1–45 second timeout.
 fn parse(bytes: &[u8]) -> Result<Vec<Config>> {
@@ -100,7 +112,8 @@ fn parse(bytes: &[u8]) -> Result<Vec<Config>> {
     }
     Ok(configs)
 }
-pub fn start() -> Result<Shared> {
+pub type Rollout = Arc<RwLock<pir_apm::recovery::Stages>>;
+pub fn start(rollout: Rollout) -> Result<Shared> {
     let shared = Shared::default();
     let Some(path) = std::env::var_os("PIR_MONITOR_SERVICE_PROBES_CONFIG") else {
         return Ok(shared);
@@ -108,6 +121,10 @@ pub fn start() -> Result<Shared> {
     let configs = parse(&std::fs::read(path)?)?;
     for config in configs {
         let output = shared.clone();
+        let rollout = rollout.clone();
+        let route = pir_apm::recovery::ROUTES
+            .into_iter()
+            .find(|(_, name)| *name == config.service);
         tokio::spawn(async move {
             output
                 .write()
@@ -117,10 +134,24 @@ pub fn start() -> Result<Shared> {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
+                let generation = if let Some((phase, _)) = route {
+                    let stages = rollout.read().await;
+                    let Some(stage) = stages.get(phase).filter(|s| s.enabled()) else {
+                        continue;
+                    };
+                    stage.generation.clone()
+                } else {
+                    String::new()
+                };
                 let began = Instant::now();
                 let result =
                     tokio::time::timeout(Duration::from_secs(config.timeout_seconds), run(&config))
                         .await;
+                let block = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.as_ref().ok())
+                    .and_then(|o| o.block.clone());
                 let (category, waited, detail) = match result {
                     Ok(Ok(outcome)) => (outcome.category, outcome.waited_seconds, outcome.detail),
                     Ok(Err(error)) => ("probe_unavailable".into(), 0., error.to_string()),
@@ -132,7 +163,7 @@ pub fn start() -> Result<Shared> {
                 };
                 // The category alone could not explain the 2026-11-09 receiver
                 // `request_failed` page; keep the probe's own reason.
-                if !category.is_empty() {
+                if !category.is_empty() && route.is_none() {
                     eprintln!(
                         "service probe {} failed: {category}: {}",
                         config.service,
@@ -140,12 +171,15 @@ pub fn start() -> Result<Shared> {
                     );
                 }
                 let mut data = output.write().await;
-                data.get_mut(&config.service).unwrap().record(
-                    category,
-                    began.elapsed().as_secs_f64(),
-                    waited,
-                    unix_time(),
-                );
+                let probe = data.get_mut(&config.service).unwrap();
+                if probe.generation != generation {
+                    *probe = Probe {
+                        generation,
+                        ..Default::default()
+                    };
+                }
+                probe.block = block;
+                probe.record(category, began.elapsed().as_secs_f64(), waited, unix_time());
             }
         });
     }
@@ -170,6 +204,7 @@ async fn run(config: &Config) -> Result<Outcome> {
     if out.len() > 65536 || err.len() > 65536 {
         child.kill().await?;
         return Ok(Outcome {
+            block: None,
             category: "invalid_probe_output".into(),
             waited_seconds: 0.,
             detail: "output over 64 KiB".into(),
@@ -211,10 +246,22 @@ async fn run(config: &Config) -> Result<Outcome> {
                 .unwrap_or("none");
             format!("no detail; probe category {category}, exit {status}")
         });
+    let block = value.as_ref().and_then(|v| {
+        let height = u32::try_from(v["height"].as_u64()?).ok()?;
+        let hash = v["hash"].as_str()?;
+        (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| (height, hash.to_owned()))
+    });
+    let recovery = config.service.starts_with("recovery_");
     let outcome = |category: &str| {
         Ok(Outcome {
+            block: if recovery && category.is_empty() {
+                block.clone()
+            } else {
+                None
+            },
             category: category.into(),
-            waited_seconds,
+            waited_seconds: if recovery { 0. } else { waited_seconds },
             detail: detail.clone(),
         })
     };
@@ -231,6 +278,9 @@ async fn run(config: &Config) -> Result<Outcome> {
                     && v["correct"].as_u64() == v["queries"].as_u64()
                     && v["correct"].as_u64().is_some_and(|n| n > 0)))
         {
+            if recovery && (block.is_none() || v["passed"] != true) {
+                return outcome("invalid_probe_output");
+            }
             return outcome("");
         }
     }
@@ -320,6 +370,66 @@ pub fn conditions(probes: &BTreeMap<String, Probe>, now: u64) -> Vec<Condition> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slow_and_missing_recovery_probes_use_the_existing_thresholds() {
+        let mut p = Probe::default();
+        let check = |p: &Probe, now, suffix: &str| {
+            conditions(&BTreeMap::from([("recovery_query".into(), p.clone())]), now)
+                .into_iter()
+                .find(|c| c.key.ends_with(suffix))
+                .unwrap()
+        };
+        for at in 1..=5 {
+            p.record(String::new(), 5.1, 0., at);
+            assert_eq!(check(&p, at, "latency").firing, Some(at == 5));
+        }
+        assert_eq!(check(&p, 95, "progress").firing, Some(false));
+        let missing = check(&p, 96, "progress");
+        assert_eq!(missing.firing, Some(true));
+        assert_eq!(missing.hold_seconds, 60);
+        assert_eq!(check(&p, 96, "correctness").firing, None);
+    }
+    #[test]
+    fn routes_have_independent_incidents() {
+        let mut bad = Probe::default();
+        for at in 1..=3 {
+            bad.record("request_failed".into(), 1., 0., at);
+        }
+        let mut good = Probe::default();
+        good.record(String::new(), 1., 0., 3);
+        let checks = conditions(
+            &BTreeMap::from([
+                ("recovery_query".into(), good),
+                ("recovery_wallet".into(), bad),
+            ]),
+            3,
+        );
+        assert_eq!(
+            checks
+                .iter()
+                .filter(|c| c.firing == Some(true))
+                .map(|c| c.key.as_str())
+                .collect::<Vec<_>>(),
+            ["service_canary_recovery_wallet_availability"]
+        );
+    }
+    #[tokio::test]
+    async fn recovery_requires_a_served_block() {
+        let mut config = Config {
+            service: "recovery_query".into(),
+            timeout_seconds: 1,
+            command: vec!["/bin/echo".into(), r#"{"passed":true}"#.into()],
+        };
+        assert_eq!(run(&config).await.unwrap().category, "invalid_probe_output");
+        config.command[1] =
+            serde_json::json!({"passed":true,"height":10,"hash":"a".repeat(64)}).to_string();
+        assert_eq!(
+            run(&config).await.unwrap().block,
+            Some((10, "a".repeat(64)))
+        );
+        config.command[1] = r#"{"passed":false,"category":"answer_mismatch"}"#.into();
+        assert_eq!(run(&config).await.unwrap().category, "answer_mismatch");
+    }
     #[test]
     fn log_detail_is_one_bounded_line() {
         assert_eq!(

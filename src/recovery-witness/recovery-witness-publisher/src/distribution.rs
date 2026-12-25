@@ -28,6 +28,7 @@ pub(super) struct Distribution {
     objects: Arc<PublishedObjectStore>,
     network: Network,
     rpc: NodeClient,
+    pub metrics: Arc<Mutex<recovery_witness_shared::metrics::Metrics>>,
     blocked: Arc<Mutex<Option<Subject>>>,
 }
 impl Distribution {
@@ -45,6 +46,7 @@ impl Distribution {
             network,
             rpc,
             blocked: Arc::default(),
+            metrics: Arc::default(),
         })
     }
     pub fn blocked_at(&self) -> Option<Subject> {
@@ -97,9 +99,18 @@ impl Distribution {
     pub fn withdraw(&self, sequence: Option<u64>) -> Result<(), Error> {
         let mut lock = self.authority.lock().unwrap();
         if sequence.is_none_or(|s| s == lock.current().sequence) {
+            let live = lock.current().eligible;
             lock.apply(AuthorityTransition::Withdraw)?;
+            if live {
+                self.metrics.lock().unwrap().withdrawals += 1;
+            }
         }
         Ok(())
+    }
+    pub fn operator(&self) -> Router {
+        Router::new()
+            .route("/operator/recovery-witness/v1/metrics", get(metrics))
+            .with_state(self.clone())
     }
     pub fn router(&self) -> Router {
         Router::new()
@@ -109,6 +120,18 @@ impl Distribution {
             .route("/authority/check", post(authority_check))
             .with_state(self.clone())
     }
+}
+async fn metrics(State(s): State<Distribution>) -> Json<serde_json::Value> {
+    let authority = s.authority.lock().unwrap();
+    let current = authority.current();
+    let block = current
+        .publication
+        .as_ref()
+        .filter(|_| current.eligible)
+        .map(|p| p.descriptor.block);
+    let blocked = s.blocked_at().map(|b| b.0);
+    let data = s.metrics.lock().unwrap().snapshot(block, blocked);
+    Json(data)
 }
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -244,6 +267,7 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
             .as_ref()
             .map_or(0, |(t, _)| t.table().manifest.groups);
         if covered != self.tree.tree().full_groups() {
+            let started = std::time::Instant::now();
             let rows = self.tree.rows().ok_or("missing recovery rows")?;
             let objects = self.distribution.objects.clone();
             *self.table = Some(
@@ -257,6 +281,12 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
                 })
                 .await??,
             );
+            self.distribution
+                .metrics
+                .lock()
+                .unwrap()
+                .build
+                .record(started.elapsed());
         }
         let (height, hash) = self.descriptor.block;
         let head = self
@@ -315,6 +345,10 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
                 r?;
             }
         }
+        self.distribution.metrics.lock().unwrap().advance(
+            self.tree.tree().notes(),
+            self.table.as_ref().map_or(0, |(_, r)| r.data.bytes),
+        );
         Ok(())
     }
 }
@@ -359,6 +393,9 @@ mod tests {
         d.observe_hash(height, [4; 32]);
         assert_eq!(d.target_height(tip), u64::from(last.height));
         assert_eq!(d.current_block(), Some(approved));
+        let sample = metrics(State(d.clone())).await.0;
+        assert_eq!(sample["height"], last.height);
+        assert_eq!(sample["capacity_exceeded_at"], height);
         let response = probe().await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = axum::body::to_bytes(response.into_body(), 1024).await?;

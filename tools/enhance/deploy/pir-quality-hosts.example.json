@@ -1,5 +1,5 @@
 {
-  "_comment": "Example /etc/pir-quality/hosts.json for quality-host-sampler.py. Addresses are placeholders; copy the private addresses from Terraform output or the roster. Only v12 history and the one-query txid display site are sampled.",
+  "_comment": "Example /etc/pir-quality/hosts.json for quality-host-sampler.py. Addresses are placeholders; copy the private addresses from Terraform output or the roster. Recovery uses the shared publisher and Query 02 loopback listeners.",
   "ssh": {
     "key": "/etc/pir-quality/ssh/id_ed25519",
     "known_hosts": "/etc/pir-quality/ssh/known_hosts"
@@ -17,6 +17,19 @@
     "size": "m-8vcpu-64gb"
   },
   "targets": [
+    {
+      "sources": ["recovery-publisher"],
+      "host_id": "wallet-pir-coordinator-01",
+      "unit": "pir-publisher.service",
+      "data_dir": "/srv/pir-publisher"
+    },
+    {
+      "sources": ["recovery-query"],
+      "host_id": "wallet-pir-query-02",
+      "host": "root@10.0.0.4",
+      "unit": "wallet-pir-query.service",
+      "data_dir": "/srv/wallet-pir-query"
+    },
     {
       "sources": ["transparent-publisher"],
       "host_id": "wallet-pir-coordinator-01",

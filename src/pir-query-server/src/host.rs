@@ -295,10 +295,16 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
     #[cfg(feature = "recovery-witness")]
     let routes = if active(&config.recovery_witness)?.is_some() {
         let health = recovery_witness_operator.clone();
-        routes.route(
-            "/recovery-witness/v1/health",
-            get(move |request: axum::extract::Request| health.clone().forward(request)),
-        )
+        let metrics = recovery_witness_operator.clone();
+        routes
+            .route(
+                "/recovery-witness/v1/health",
+                get(move |request: axum::extract::Request| health.clone().forward(request)),
+            )
+            .route(
+                "/recovery-witness/v1/metrics",
+                get(move |request: axum::extract::Request| metrics.clone().forward(request)),
+            )
     } else {
         routes
     };

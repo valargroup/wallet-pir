@@ -209,7 +209,7 @@ pub struct World {
     _node: JoinHandle<()>,
     pub data: tempfile::TempDir,
     pub origin: String,
-    provider: String,
+    pub provider: String,
     management: String,
     publisher: Option<Service>,
     pub query: Option<Replica>,

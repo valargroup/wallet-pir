@@ -2,6 +2,7 @@
 mod capacity;
 mod data;
 mod publication;
+pub(crate) mod recovery;
 mod rules;
 mod services;
 mod store;
@@ -109,6 +110,7 @@ pub struct ServiceView {
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct View {
+    pub recovery: Option<recovery::View>,
     pub services: Vec<ServiceView>,
     pub enabled: bool,
     pub collected_at: u64,
@@ -527,6 +529,13 @@ pub fn start(dashboard: SharedDashboard, config: &Config) -> Result<()> {
         .timeout(Duration::from_secs(4))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
+    recovery::start(
+        dashboard.clone(),
+        client.clone(),
+        path.clone(),
+        host_snapshot.clone(),
+        sender.clone(),
+    )?;
     for service in configured.clone() {
         let dashboard = dashboard.clone();
         let client = client.clone();

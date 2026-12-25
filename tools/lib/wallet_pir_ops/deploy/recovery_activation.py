@@ -212,6 +212,15 @@ class Activation:
         if self.service:
             self.run('pirctl', 'verify', self.component, '--cold', timeout=3630)
 
+    def record_stage(self, lock, generation):
+        """Keep the expected state on the coordinator even if verification fails."""
+        if self.phase == 'startup':
+            return
+        directory = '/var/lib/pir-apm/recovery'
+        lock.verify()
+        self.ex.mkdir('coord', directory, 0o755)
+        self.ex.write('coord', f'{directory}/{self.phase}', generation.encode(), 0o644)
+
     def apply(self, lock, expected, rollback):
         require(re.fullmatch('[a-f0-9]{64}', expected), 'invalid plan digest')
         backup = '/var/lib/wallet-pir-recovery/' + expected + '.json'
@@ -224,6 +233,7 @@ class Activation:
             require(all(value in (before[name], after[name]) for name, value in live.items()),
                     'live configuration changed after installation')
             self.install(live, before, lock)
+            self.record_stage(lock, 'off')
             return
         before, after, actual = self.plan()
         require(actual == expected, 'plan changed, run preflight again')
@@ -234,6 +244,7 @@ class Activation:
         if self.service:
             self.ex.mkdir(self.host, self.state, 0o700)
             require(self.run('realpath', self.state) == self.state, 'unexpected state symlink')
+        self.record_stage(lock, uuid4().hex)
         self.install(before, after, lock)
         if self.phase.endswith('-edge'):
             origin = recovery.QUERY if self.phase == 'query-edge' else coordinator_edge.UNIFIED_HOST
