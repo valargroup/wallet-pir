@@ -49,6 +49,7 @@ pub(super) struct Candidate {
 pub(super) struct Loaded {
     candidate: Candidate,
     view: View,
+    reusable: bool,
 }
 
 impl PublicationAdapter for Recovery {
@@ -175,19 +176,65 @@ impl PublicationAdapter for Recovery {
                 bytes: bytes.into(),
                 table,
             };
-            Ok(Loaded { candidate, view })
+            Ok(Loaded {
+                candidate,
+                view,
+                reusable: true,
+            })
         })
         .await?
     }
     async fn rebind(
         &mut self,
-        _: &Envelope<Self>,
-        loaded: Loaded,
-        _: &mut ObjectFetcher<'_>,
+        envelope: &Envelope<Self>,
+        mut loaded: Loaded,
+        objects: &mut ObjectFetcher<'_>,
     ) -> Result<Loaded, Error> {
-        // Only the exact publication may be installed. Revalidation below
-        // checks the latest envelope after table preparation.
+        if self.resumable_view(&loaded, envelope).is_none()
+            || self.revalidate(envelope, &loaded).is_ok()
+        {
+            return Ok(loaded);
+        }
+
+        // The publisher advanced while the evaluator was being built. Recheck
+        // the new inventory and fetch only the head if the rows are identical.
+        loaded.reusable = false;
+        let PublicationPlan::Candidate { candidate, .. } = self.plan(envelope, objects).await?
+        else {
+            return Ok(loaded);
+        };
+        let inventory = &candidate.inventory;
+        if inventory.rows != loaded.candidate.inventory.rows
+            || inventory.network != loaded.candidate.inventory.network
+        {
+            return Ok(loaded);
+        }
+        let bytes = objects
+            .fetch_metadata(&inventory.head, protocol::MAX_HEAD_BYTES as u64)
+            .await?;
+        let head = inventory.decode(&bytes, self.config.activation_height)?;
+        if protocol::expected_table(&head)? != loaded.view.table.as_ref().map(|t| t.server.id()) {
+            return Err("replacement recovery head names a different table".into());
+        }
+        loaded.view = View {
+            id: candidate.id,
+            block: inventory.descriptor.block,
+            notes: head.notes(),
+            bytes: bytes.into(),
+            table: loaded.view.table,
+        };
+        loaded.candidate = candidate;
+        loaded.reusable = true;
         Ok(loaded)
+    }
+    fn resumable_view(&self, loaded: &Loaded, envelope: &Envelope<Self>) -> Option<ViewIdentity> {
+        let previous = &loaded.candidate.inventory.descriptor;
+        (loaded.reusable
+            && envelope.eligible
+            && envelope.publication.is_some()
+            && previous.recovery_epoch == envelope.fence.recovery_epoch
+            && previous.history_revision == envelope.fence.latest_withdrawal)
+            .then_some(loaded.view.id)
     }
     fn revalidate(
         &self,
@@ -269,3 +316,6 @@ impl PublicationAdapter for Recovery {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

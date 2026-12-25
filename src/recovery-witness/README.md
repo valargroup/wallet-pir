@@ -64,7 +64,10 @@ Set the root `public_listen` and `management_listen` and enable
 
 Each replica needs a complete local table. It checks the publication scope,
 file lengths and digests, reconstructs the evaluator and verifies its table ID
-against the head. It installs the pair together after publisher approval.
+against the head. If the head advances during setup, a replica can keep the
+prepared evaluator when the verified rows and table ID are unchanged and
+there has been no withdrawal or publisher restart. It installs the pair
+together only after the publisher approves the new block.
 Replicas need no node access or shared directory. A running replica can keep
 serving its last approved view during an outage, so a disconnected replica
 can learn of a reorganization late. A restarted replica waits for fresh
