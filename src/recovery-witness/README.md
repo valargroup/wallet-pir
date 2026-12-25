@@ -46,6 +46,13 @@ the block again and rejects work that crossed a withdrawal. The private HTTPS
 origin must route service discovery and `/provider/recovery-witness/v1/` to the
 host. Keep these routes off the wallet listener.
 
+The publisher checks readiness at `/provider/recovery-witness/v1/health`.
+If a block would exceed the tree's 16,777,216 notes, the probe returns HTTP 503
+with `capacity_exceeded`, the rejected height and the note limit. The last
+canonical publication remains available. The writer checks the rejected
+block's hash on subsequent polls and resumes if a reorganization replaces it.
+If the block stays canonical, further growth requires a larger tree layout.
+
 ## Serving wallets
 
 Build [pir-query-server](../../docs/query-server.md) with `recovery-witness`.

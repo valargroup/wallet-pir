@@ -14,7 +14,7 @@ use pir_pipeline::{
     },
     service::Shutdown,
 };
-use recovery_witness_shared::{Current, PREFIX, Rows};
+use recovery_witness_shared::{PREFIX, Rows};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf};
 use store::{Store, StoredBlock};
@@ -55,10 +55,6 @@ pub struct Config {
     pub bind: SocketAddr,
 }
 
-fn ready(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<Current>(bytes).is_ok_and(|c| c.eligible && c.publication.is_some())
-}
-
 pub fn configure<E: PublisherExecutor + IngestionExecutor>(
     config: Config,
     chain: Option<&ChainSettings>,
@@ -75,8 +71,8 @@ pub fn configure<E: PublisherExecutor + IngestionExecutor>(
         writable_paths: vec![config.data_dir.clone()],
         probes: vec![ReadinessProbe {
             address: config.bind,
-            path: "/provider/recovery-witness/v1/current",
-            rule: ReadinessRule::Body(ready),
+            path: "/provider/recovery-witness/v1/health",
+            rule: ReadinessRule::HttpSuccess,
         }],
     };
     Ok(
@@ -200,6 +196,9 @@ fn check_size(notes: u64) -> Result<()> {
 
 impl<E: PublisherExecutor> Ingestion for Writer<E> {
     type Error = Error;
+    fn target_height(&self, tip: u64) -> u64 {
+        self.distribution.target_height(tip)
+    }
     fn start_height(&self, _: u64) -> u64 {
         self.first.into()
     }
@@ -218,7 +217,17 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         )
     }
     async fn observed(&mut self, o: &ChainObservation) -> Result<()> {
-        self.distribution.check_network(o)
+        self.distribution.check_network(o)?;
+        // Only a different block can make an oversized tree fit again. Keep
+        // following the chain and checking for reorgs without replaying the
+        // same rejected batch on every poll.
+        if let Some((height, _)) = self.distribution.blocked_at()
+            && u64::from(height) <= o.tip.height
+        {
+            let hash = self.rpc.block_hash(height.into()).await?;
+            self.distribution.observe_hash(height, hash);
+        }
+        Ok(())
     }
     async fn withdraw_above(&mut self, keep: Option<&BlockId>) -> Result<()> {
         if let Some((sequence, (height, _))) = self.distribution.current_block()
@@ -266,7 +275,8 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
                 )
                 .into());
             }
-            check_size(size)?;
+            self.distribution
+                .check_capacity((block.height, block.hash), size)?;
             for (position, action) in (start..).zip(&block.actions) {
                 hashes.push(
                     Leaf::ironwood(&action.cmx, &action.nullifier).hash(u32::try_from(position)?),
@@ -316,10 +326,4 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         tracing::warn!(%error, "recovery ingestion or publication deferred");
         pir_pipeline::FailurePolicy::NextPoll
     }
-}
-
-#[test]
-fn oversized_batch_is_refused_before_the_journal_write() {
-    assert!(check_size(LAYOUT.max_notes()).is_ok());
-    assert!(check_size(LAYOUT.max_notes() + 1).is_err());
 }

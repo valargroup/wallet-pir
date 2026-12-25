@@ -28,6 +28,7 @@ pub(super) struct Distribution {
     objects: Arc<PublishedObjectStore>,
     network: Network,
     rpc: NodeClient,
+    blocked: Arc<Mutex<Option<Subject>>>,
 }
 impl Distribution {
     pub fn open(dir: PathBuf, network: Network, rpc: NodeClient) -> Result<Self, Error> {
@@ -43,7 +44,32 @@ impl Distribution {
             objects: Arc::new(PublishedObjectStore::open(root.join("objects"))?),
             network,
             rpc,
+            blocked: Arc::default(),
         })
+    }
+    pub fn blocked_at(&self) -> Option<Subject> {
+        *self.blocked.lock().unwrap()
+    }
+    pub fn target_height(&self, tip: u64) -> u64 {
+        self.blocked_at().map_or(tip, |(height, _)| {
+            tip.min(u64::from(height).saturating_sub(1))
+        })
+    }
+    pub fn check_capacity(&self, block: Subject, notes: u64) -> Result<(), Error> {
+        crate::check_size(notes).inspect_err(|_| {
+            *self.blocked.lock().unwrap() = Some(block);
+            tracing::error!(
+                height = block.0,
+                notes,
+                "recovery ingestion stopped at tree capacity"
+            );
+        })
+    }
+    pub fn observe_hash(&self, height: u32, hash: [u8; 32]) {
+        let mut blocked = self.blocked.lock().unwrap();
+        if blocked.is_some_and(|(h, expected)| h == height && expected != hash) {
+            *blocked = None;
+        }
     }
     pub fn current_block(&self) -> Option<(u64, Subject)> {
         let lock = self.authority.lock().unwrap();
@@ -78,6 +104,7 @@ impl Distribution {
     pub fn router(&self) -> Router {
         Router::new()
             .route("/current", get(current))
+            .route("/health", get(health))
             .route("/objects/:id", get(object))
             .route("/authority/check", post(authority_check))
             .with_state(self.clone())
@@ -90,6 +117,25 @@ fn now_ms() -> u64 {
         .as_millis()
         .try_into()
         .unwrap_or(u64::MAX)
+}
+// A stalled writer must fail the host probe without revoking a canonical head.
+async fn health(State(s): State<Distribution>) -> Response {
+    if let Some((height, _)) = s.blocked_at() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "capacity_exceeded",
+                "height": height,
+                "max_notes": crate::LAYOUT.max_notes(),
+            })),
+        )
+            .into_response();
+    }
+    if s.current_block().is_some() {
+        StatusCode::OK.into_response()
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    }
 }
 async fn current(State(s): State<Distribution>, headers: HeaderMap) -> Response {
     let envelope = s.authority.lock().unwrap().current().clone();
@@ -276,6 +322,60 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_full_tree_stops_ingestion_but_preserves_the_approved_head() -> Result<(), Error> {
+        use pir_publication::{ObjectReference, PublicationReference};
+        let dir = tempfile::tempdir()?;
+        let d = Distribution::open(
+            dir.path().to_owned(),
+            Network::Mainnet,
+            NodeClient::new("http://127.0.0.1:1".into(), None)?,
+        )?;
+        let probe = || health(State(d.clone()));
+        assert_eq!(probe().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let limit = crate::LAYOUT.max_notes();
+        let last = StoredBlock {
+            height: 3_428_143,
+            hash: [3; 32],
+            notes: limit,
+        };
+        d.check_capacity((last.height, last.hash), limit)?;
+        let publication = PublicationReference::new(
+            [1; 32],
+            ObjectReference::for_bytes(b"inventory"),
+            d.descriptor(&last),
+        );
+        d.authority
+            .lock()
+            .unwrap()
+            .apply(AuthorityTransition::Publish(publication))?;
+        let approved = d.current_block().unwrap();
+        assert_eq!(probe().await.status(), StatusCode::OK);
+
+        let height = last.height + 1;
+        let tip = u64::from(height) + 10;
+        assert!(d.check_capacity((height, [4; 32]), limit + 1).is_err());
+        d.observe_hash(height, [4; 32]);
+        assert_eq!(d.target_height(tip), u64::from(last.height));
+        assert_eq!(d.current_block(), Some(approved));
+        let response = probe().await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 1024).await?;
+        let reason: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(reason["error"], "capacity_exceeded");
+        assert_eq!(reason["height"], height);
+        assert_eq!(reason["max_notes"], limit);
+
+        // A branch replacing the rejected block can fit, even at the same height.
+        d.observe_hash(height, [5; 32]);
+        assert_eq!(d.target_height(tip), tip);
+        d.check_capacity((height, [5; 32]), limit)?;
+        assert_eq!(probe().await.status(), StatusCode::OK);
+        d.withdraw(None)?;
+        assert_eq!(probe().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    }
 
     #[test]
     fn an_old_build_cannot_restore_a_withdrawn_or_restarted_publication() {
