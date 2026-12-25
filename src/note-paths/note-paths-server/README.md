@@ -1,7 +1,10 @@
 # note-paths-server
 
 A prototype service that gives a wallet the Merkle paths of its Ironwood notes
-without learning which notes they are.
+without learning which notes they are. This assumes an honest server, and the number
+of queries, their time and the wallet's network address stay visible; asking right
+after a table change can also show that a note is in the group that just filled (see
+`docs/note-paths-pir.md` in wallet-libraries).
 
 The formats, the table and the private queries come from wallet-libraries (the
 `note_paths` modules of its PIR packages). This package adds one process that
@@ -17,7 +20,9 @@ follows a Zakura node, keeps the note tree and answers wallets over HTTP.
 2. **Stores leaf hashes.** `leaves.bin` holds 32 bytes for each note and
    `blocks.bin` 44 bytes for each block: height, hash and note count. A restart
    continues from there. If the last write was cut short, the files are cut back
-   to the last whole block.
+   to the last whole block. A byte that changed in the middle of the files is not
+   noticed: wallets refuse the wrong heads, and deleting the directory makes the
+   service read everything again.
 3. **Builds a table.** Every 256 notes form a group, and the table has a row for
    each full group. When a group fills, the new table is built in the background
    while the previous head and table stay in service.
@@ -25,8 +30,10 @@ follows a Zakura node, keeps the note tree and answers wallets over HTTP.
    everything that is not in the table, including the newest notes. A head and the
    table it names are published in one step.
 5. **Leaves old branches.** After a reorg it goes back to the last common block.
-   If a full group changed, the tables that contain it are gone at once, and there
-   is no head until the new one is ready.
+   If a full group changed, it stops serving the tables that contain it, and there is
+   no head until the new one is ready. A reorg while a table is being built is noticed
+   only after the build, so the head of an abandoned block can be served until the
+   node is asked again, 2 seconds later.
 
 A table that a newer one replaced stays available for 10 minutes, so a wallet can
 finish what it started.
@@ -40,9 +47,10 @@ finish what it started.
 | `POST /note-paths/v1/query` | The encrypted answer to an encrypted query; 410 if its table is not served |
 | `GET /health` | The served height and note count; 503 while there is no head |
 
-After a 410 a wallet starts over with a new head. Queries have a size limit (413),
-four are answered at once, and 64 more wait for up to 5 seconds (429). The service
-logs neither queries nor client addresses.
+After a 410 a wallet starts over with a new head. A malformed query gets a 400, one
+that is too long a 413, and one that takes over 30 seconds to upload a 408. Four
+queries are answered at once, and 64 more wait for up to 5 seconds (429). The
+service's own messages contain neither queries nor client addresses.
 
 ## Run it locally
 
@@ -65,15 +73,22 @@ cargo run --locked --profile release-fast -p note-paths-server -- \
 | `--listen` | Address for wallets, by default `127.0.0.1:8480` |
 | `--start-height` | First block to read, by default the Ironwood activation. It must be at or after the activation, with no Ironwood notes before it |
 
-`RUST_LOG` sets the log level, by default `info`.
+`RUST_LOG` sets the log level, by default `info`. At `trace` the web framework and
+other libraries log too, and depending on their version that includes client addresses.
 
 ## What it does not do yet
 
+- It has not run against a real node yet.
+- It uses a wallet-libraries revision from a branch that is not merged. That revision
+  has to be replaced with a merged one.
 - No TLS, metrics, alerts, per-client limits or deployment files.
-- One process does everything, so it cannot be spread over several hosts. A restart
-  rebuilds the table before the first head is served.
+- One process does everything, so it cannot be spread over several hosts. Like a
+  reorg of a full group, a restart pauses the service: the table is rebuilt before
+  the first head is served.
 - The number of old tables is not limited. If many groups fill within 10 minutes,
   all their tables stay in memory for that time.
+- The rows of the current table are in memory twice, which costs 84 MB at 8,192 rows
+  and 671 MB at 65,536.
 - Every new table is built from scratch.
 - A private answer can fail to decrypt with a very small probability. Tables are not
   checked for this; the wallet detects a wrong row and can ask again.
@@ -83,4 +98,6 @@ cargo run --locked --profile release-fast -p note-paths-server -- \
 
 `cargo test --profile release-fast -p note-paths-server` runs the service against a
 node with made-up blocks. A real wallet client asks for paths after every block, and
-each path must lead to the root of a tree that the test hashes on its own.
+each path must lead to the root of a tree that the test hashes on its own. The tests in
+`tests/paths.rs` build several tables each, so CI runs them with the full checks and
+only `tests/follow.rs` with every change.
