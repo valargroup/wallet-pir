@@ -161,3 +161,15 @@ class RecoveryDeployment(unittest.TestCase):
         live['/etc/' + CONTROL] = recovery.probe_config(PROBE)
         step.apply(Mock(), checksum, True)
         self.assertEqual({k: v for k, v in live.items() if k.startswith('/etc/')}, original)
+
+    def test_pinned_publisher_failure_always_resumes_the_compatibility_writer(self):
+        from unittest.mock import Mock, call
+        ex = Mock()
+        step = activation.Activation(ex, 'publisher', '4' * 40)
+        binary = step.release + '/pir-publisher'
+        ex.read.return_value = 'ExecStartPre=/usr/bin/test /opt/wallet-pir/publisher/current/pir-publisher -ef ' + binary
+        step.run = Mock(side_effect=[binary, 'auto-restart', 'active'])
+        ex.systemctl.side_effect = [None, RuntimeError('start failed'), None]
+        with self.assertRaisesRegex(RuntimeError, 'start failed'):
+            step.restore_pinned(Mock())
+        self.assertEqual(ex.systemctl.call_args_list[-1], call('coord', 'start', 'pir-v12-compat-publisher.service'))

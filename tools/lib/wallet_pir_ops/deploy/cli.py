@@ -107,6 +107,11 @@ def parser():
         command.add_argument('--sha', required=True)
         if operation in ('deploy', 'rollback'):
             command.add_argument('--expect-plan-sha256', required=True)
+    for operation in ('preflight', 'deploy'):
+        command = commands.add_parser('recovery-restore-' + operation,
+                                      help='resume the pinned publisher with the compatibility writer')
+        command.add_argument('--sha', required=True)
+        command.set_defaults(phase='publisher', service='publisher')
     command = commands.add_parser('fleet', help='read configured hosts and roles; makes no host connections')
     command.add_argument('--complete', action='store_true',
                          help='also require every registered service, role, responsibility and ancillary kind')

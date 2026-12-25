@@ -79,6 +79,29 @@ class Activation:
     def read(self, name):
         return self.ex.read(self.host, '/etc/' + name)
 
+    def restore_pinned(self, lock=None):
+        guard = self.read('systemd/system/pir-publisher.service.d/v13-guard.conf')
+        current = '/opt/wallet-pir/publisher/current/pir-publisher'
+        binary = self.release + '/pir-publisher'
+        require(guard and f'ExecStartPre=/usr/bin/test {current} -ef {binary}' in guard.splitlines(),
+                'wrong pinned build')
+        require(self.run('readlink', '-f', current) == binary, 'rollback link is not pinned')
+        require(self.run('systemctl', 'show', self.unit, '-p', 'SubState', '--value') == 'auto-restart',
+                'publisher no longer awaiting restart')
+        compat = 'pir-v12-compat-publisher.service'
+        self.run('systemctl', 'is-active', compat)
+        if lock is None:
+            return
+        lock.verify()
+        try:
+            self.ex.systemctl(self.host, 'stop', compat)
+            lock.verify()
+            self.ex.systemctl(self.host, 'start', 'pir-publisher.service')
+        finally:
+            self.ex.systemctl(self.host, 'start', compat)
+        self.run('systemctl', 'is-active', compat)
+        self.run('pirctl', 'verify', 'publisher', timeout=160)
+
     def plan(self):
         captured = {}
 
@@ -184,6 +207,10 @@ def dispatch(args, executor):
     step = Activation(ex, args.phase, args.sha)
     for host in HOSTS:
         step.identify(host)
+    if args.command == 'recovery-restore-preflight':
+        mutation_fence(inventory, ex)
+        step.restore_pinned()
+        return {'pinned': step.sha}
     if args.command in ('recovery-plan', 'recovery-preflight'):
         mutation_fence(inventory, ex)
         before, after, checksum = step.plan()
@@ -195,7 +222,10 @@ def dispatch(args, executor):
         mutation_fence(inventory, ex, lock)
         step.run('pirctl', 'lease', 'take', owner, '4800', host='coord')
         try:
-            step.apply(lock, args.expect_plan_sha256, args.command == 'recovery-rollback')
+            if args.command == 'recovery-restore-deploy':
+                step.restore_pinned(lock)
+            else:
+                step.apply(lock, args.expect_plan_sha256, args.command == 'recovery-rollback')
         finally:
             step.run('pirctl', 'lease', 'drop', owner, host='coord')
     return {'host': step.host, 'operation': args.command, 'phase': step.phase}

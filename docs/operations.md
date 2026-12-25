@@ -553,6 +553,23 @@ Both binaries must advertise `recovery_witness` in `--contract-info`. Prepare
 the binaries against the existing five-product configurations first. A binary
 rollback cannot read a configuration for an unsupported product.
 
+### Publisher restart prerequisites
+
+Check the installed publisher unit and all drop-ins before switching a binary.
+On the coordinator, the Transparent v13 cutover pins the publisher executable.
+The pre-start revision check also needs both controller locks. The legacy
+compatibility writer can hold the old lock while the shared publisher runs.
+A successful binary dry run checks neither pre-start condition. Stop before
+switching if the new release is not accepted or startup cannot take the locks.
+
+If a rollback has already selected the original pinned executable but systemd
+is retrying the revision check because the legacy publisher holds the lock,
+run `recovery-restore-preflight` with the pinned release's full `--sha` through
+`wallet-pir-deploy.py`, then `recovery-restore-deploy` with the same arguments.
+This pauses the compatibility writer for the startup check, resumes it even
+if startup fails and verifies the shared publisher. Recheck both services and
+the public probes.
+
 ### First activation with the production lock
 
 Use the existing operations inventory with SSH entries for `coord` and
