@@ -101,6 +101,17 @@ def parser():
     top.add_argument('--state-dir', default=str(default_state_dir()))
     top.add_argument('--baseline', help='baseline file (default <state-dir>/baselines/<service>.json)')
     commands = top.add_subparsers(dest='command', required=True)
+    for operation in ('plan', 'preflight', 'deploy', 'rollback'):
+        command = commands.add_parser('recovery-' + operation, help='first activation on the coordinator and Query 02')
+        command.add_argument('--phase', choices=['startup', 'publisher', 'query', 'query-edge', 'wallet-edge'], required=True)
+        command.add_argument('--sha', required=True)
+        if operation in ('deploy', 'rollback'):
+            command.add_argument('--expect-plan-sha256', required=True)
+    for operation in ('preflight', 'deploy'):
+        command = commands.add_parser('recovery-restore-' + operation,
+                                      help='resume the pinned publisher with the compatibility writer')
+        command.add_argument('--sha', required=True)
+        command.set_defaults(phase='publisher', service='publisher')
     command = commands.add_parser('fleet', help='read configured hosts and roles; makes no host connections')
     command.add_argument('--complete', action='store_true',
                          help='also require every registered service, role, responsibility and ancillary kind')
@@ -235,7 +246,9 @@ def main(argv=None, executor=None, out=print, package_layout=None, package_githu
     if not deploying:
         return run(args, executor, out, package_layout, package_github, **options)
     try:
-        with Notifications(getattr(args, 'service', None)) as notifications:
+        cold = args.command == 'recovery-deploy' and args.phase in ('publisher', 'query')
+        service = args.phase if cold else getattr(args, 'service', None)
+        with Notifications(service, cold=cold) as notifications:
             code = run(args, executor, out, package_layout, package_github, **options)
             notifications.finish(failed=code != 0)
             return code
@@ -253,7 +266,7 @@ def run(args, executor, out, package_layout, package_github, **options):
             out('error: ' + message)
     try:
         from ..bundle import check_installed
-        product_command = args.command.startswith(('txid-display-', 'transparent-binary-', 'transparent-alerts-',
+        product_command = args.command.startswith(('recovery-', 'txid-display-', 'transparent-binary-', 'transparent-alerts-',
                                                    'transparent-load-repair-', 'transparent-provider-maintenance-',
                                                    'ops-package-', 'status-routing-',
                                                    'coordinator-edge-', 'cache-storage-', 'cache-volume-', 'cache-data-'))
@@ -263,6 +276,10 @@ def run(args, executor, out, package_layout, package_github, **options):
         # binary change still names the same source revision as the package.
         package_command = args.command.startswith('ops-package-')
         check_installed(mutation=mutation, revision=None if package_command else getattr(args, 'sha', None))
+        if args.command.startswith('recovery-'):
+            from . import recovery_activation
+            out(json.dumps(recovery_activation.dispatch(args, executor), sort_keys=True))
+            return 0
         if args.command.startswith('cache-data-'):
             from . import cache_data
             out(json.dumps(cache_data.dispatch(args, executor), sort_keys=True))

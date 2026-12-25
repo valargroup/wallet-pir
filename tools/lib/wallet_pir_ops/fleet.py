@@ -41,7 +41,7 @@ class Fleet:
         problems = []
         inventory = self.inventory
         managed = inventory.services.get('publisher', {}).get('managed_products', [])
-        unified_roles = {descriptors.PUBLISHER_PRODUCTS[p] for p in managed}
+        unified_roles = descriptors.adopted_roles(managed)
         names = {}
         for host in inventory.hosts:
             names.setdefault(host.lower(), []).append(host)
