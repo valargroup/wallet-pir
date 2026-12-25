@@ -224,7 +224,8 @@ CODEC = 'zakura-pir-protocol'
 CODEC_FEATURE = 'receiver-crypto'
 CODEC_PACKAGES = {CODEC, 'zakura-pir-publisher'}
 # The note tree hash, which the canonical PIR packages use with their `note-paths`
-# feature. Only `note-paths-server` selects that feature.
+# feature. Only `note-paths-server` selects that feature. Workspace metadata unifies
+# it into every package, so `main` checks the query host's own graph for it.
 NOTE_TREE = 'zakura-recovery-tree'
 # The canonical PIR primitive and protocol packages wallet-libraries owns. A pure
 # package may consume them; their own graphs are checked like the package's.
@@ -620,7 +621,8 @@ def resolved_violations(metadata, *, workspace_unified=False):
             # resolve without those features and receive no exemption.
             client_fixture = (library and target['name'] == 'zakura-pir-client'
                               and 'testing' in nodes[current].get('features', []))
-            # The same goes for the note tree hash of the note paths service.
+            # The same goes for the note tree hash of the note paths service, which the
+            # standalone query host is checked for with all its features.
             note_tree = library and workspace_unified and target['name'] == NOTE_TREE
             through_codec = through_codec or codec or client_fixture
             if current != root_id:
@@ -878,6 +880,9 @@ def main(argv=None):
         problems += common_family_violations(metadata['packages'], patches)
         problems += resolved_violations(metadata, workspace_unified=True)
         problems += resolved_violations(standalone_metadata(RECEIVER))
+        # The query host selects wallet-libraries packages through its product features.
+        host_features = next(p['features'] for p in packages if p['name'] == QUERY_HOST)
+        problems += resolved_violations(standalone_metadata({QUERY_HOST}, {QUERY_HOST: host_features}))
         for name in ('enhance-shared', 'pir-query-server'):
             problems += cpu_graph_violations(standalone_metadata({name}))
         problems += database_reader_violations(standalone_metadata(set(DATABASE_FREE)))
