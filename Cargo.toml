@@ -105,3 +105,16 @@ incremental = true
 opt-level = 1
 codegen-units = 256
 incremental = false
+
+# Same compile shape as the query host: the publisher harness is another large
+# link, and its unit tests do not need release optimization to stay inside the
+# case deadline.
+[profile.release-fast.package.pir-publisher]
+opt-level = 1
+codegen-units = 256
+incremental = false
+
+[profile.release-fast.package.pir-e2e-tests]
+opt-level = 1
+codegen-units = 256
+incremental = false

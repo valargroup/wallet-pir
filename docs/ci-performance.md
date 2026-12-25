@@ -93,7 +93,10 @@ The chain reader stays on that command with its Enhance and Transparent targets.
 Executables
 then run with at most three programs active and one case per program. The fast
 compile leaves out binaries that declare no unit tests; qualification still
-builds every binary. Test harnesses report a fixed process digest instead of
+builds every binary. Library harnesses with no unit tests set `test = false`,
+and library tests compile in a separate command that names only those
+libraries, because `--lib` still builds an empty harness. The publisher host
+and end-to-end test package use the query host's fast compile profile. Test harnesses report a fixed process digest instead of
 hashing the linked executable; deployed binaries still hash `/proc/self/exe`.
 The block-filter HTTP refusal campaign stays in qualification. Mutable service state is fresh; only immutable public
 runtime material is shared within

@@ -521,19 +521,29 @@ def query_server_bin_env(package, target_name, command_index, preserved):
     return {'WALLET_PIR_QUERY_SERVER_BIN': str(preserved)}
 
 
-def _compile_command(group, options):
-    """One cargo test --no-run for a feature-stable package group."""
-    if not group['names'] or (not group['kinds'] and not group['integrations']):
+def _compile_command(group, options, *, lib=False, bins=True, integrations=True):
+    """One cargo test --no-run for a feature-stable package group.
+
+    `--lib` builds a harness for every named library, including libraries with
+    `test = false`. Library tests therefore compile in a second command that
+    names only packages whose library still has `test = true`.
+    """
+    if not group['names']:
+        return None
+    wants_lib = lib and 'lib' in group['kinds']
+    wants_bins = bins and 'bin' in group['kinds']
+    wants_integrations = integrations and group['integrations']
+    if not wants_lib and not wants_bins and not wants_integrations:
         return None
     command = ['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options]
     for name in sorted(group['names']):
         command += ['-p', name]
-    if 'lib' in group['kinds']:
+    if wants_lib:
         command.append('--lib')
     # --bins also links harnesses for binaries that contain no tests. Name the
     # bins that declare one. With no skip, keep --bins so an unreadable target
     # stays fail-open.
-    if 'bin' in group['kinds']:
+    if wants_bins:
         skipped_any = any(skipped for skipped, _included in group['bins'])
         if skipped_any:
             included = sorted({bin_name for _skipped, names in group['bins'] for bin_name in names})
@@ -541,7 +551,22 @@ def _compile_command(group, options):
                 command += ['--bin', bin_name]
         else:
             command.append('--bins')
-    command += [arg for target in sorted(group['integrations']) for arg in ('--test', target)]
+    if wants_integrations:
+        command += [arg for target in sorted(group['integrations']) for arg in ('--test', target)]
+    if group['features']:
+        command += ['--features', ','.join(sorted(group['features']))]
+    return command
+
+
+def _lib_test_command(group, lib_packages, options):
+    """Compile library unit tests without naming libraries that set test = false."""
+    names = sorted(set(lib_packages) & set(group['names']))
+    if not names:
+        return None
+    command = ['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options]
+    for name in names:
+        command += ['-p', name]
+    command.append('--lib')
     if group['features']:
         command += ['--features', ','.join(sorted(group['features']))]
     return command
@@ -607,6 +632,7 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     if collisions:
         raise ValueError(f'fast target names also select campaign targets: {sorted(collisions)}')
     stable = dict(features=set(), kinds=set(), bins=[], integrations=set(), names=set())
+    lib_test_packages = set()
     expected_units = set()
     for package in packages.values():
         name = package['name']
@@ -636,6 +662,8 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                 skipped_bin = True
                 continue
             group['kinds'].update(set(target['kind']) & {'lib', 'bin'})
+            if 'lib' in target['kind']:
+                lib_test_packages.add(name)
             if name in run_packages:
                 expected_units.add((name, target['name']))
             if 'bin' in target['kind']:
@@ -653,9 +681,13 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         stable['features'].update(TRANSPARENT_QUERY_ROLES)
         stable['features'].add('pir-query-server/receiver')
     commands = []
-    command = _compile_command(stable, options)
+    command = _compile_command(stable, options, lib=False, bins=True, integrations=True)
     if command:
         commands.append(command)
+    lib_command = _lib_test_command(stable, lib_test_packages, options)
+    if lib_command:
+        commands.append(lib_command)
+    stable_commands = len(commands)
     if compile_hint:
         # Ungated extra features (the native correctness profile) stay visible
         # to this target. Fast feedback passes none, so the oracle stays on the
@@ -675,9 +707,16 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         # above keep the shared crates on the stable feature set.
         hint_packages = ['pir-e2e-tests', 'pir-query-server']
         commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options,
-                         *[arg for name in hint_packages for arg in ('-p', name)], '--lib',
+                         *[arg for name in hint_packages for arg in ('-p', name)],
                          '--test', 'ci_hint', '--test', 'operator',
                          '--features', ','.join(sorted(features))])
+        # Keep both hint packages named so the feature pins stay valid. `--lib`
+        # still builds the empty end-to-end harness; the stable command no longer
+        # does.
+        if any(name in lib_test_packages for name in hint_packages):
+            commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options,
+                             *[arg for name in hint_packages for arg in ('-p', name)], '--lib',
+                             '--features', ','.join(sorted(features))])
     if not commands:
         return
     # Qualification controls cannot expand a routine correctness fixture.
@@ -688,7 +727,7 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     try:
         for index, command in enumerate(commands):
             # Snapshot before the hint command replaces the shared executable.
-            if index and preserved is None and not compile_only:
+            if index == stable_commands and preserved is None and not compile_only:
                 preserved = preserve_query_server()
             batch = run(command, env=env, stage='compile:fast', collect_tests=not compile_only,
                         test_details=True) or []

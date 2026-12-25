@@ -7,6 +7,9 @@ description = "Regressions that run a publisher and a query server together"
 autotests = false
 autobins = false
 
+[lib]
+test = false
+
 [features]
 default = []
 # The copied query-host entrypoint selects its diagnostic subcommands with this feature.

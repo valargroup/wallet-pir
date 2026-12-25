@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 description = "Optional CUDA evaluator construction for Wallet PIR serving libraries"
 
+[lib]
+test = false
+
 [features]
 default = []
 cuda = ["dep:ipir-sp", "ipir-sp/cuda", "dep:simplepir-kernel", "simplepir-kernel/cuda"]

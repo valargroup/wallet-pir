@@ -310,6 +310,18 @@ class FastBuildTests(unittest.TestCase):
         with patch.object(fast_build, 'available_cpus', return_value=8):
             self.assertFalse(fast_build.runtime_runs_alone('enhance-shared', ['lib']))
 
+    def test_libs_without_unit_tests_are_omitted_from_the_fast_compile(self):
+        self.packages[1]['targets'][0]['test'] = False
+        self.artifacts = [artifact for artifact in self.artifacts
+                          if not (artifact['package_id'] == 'b' and artifact['target']['kind'] == ['lib'])]
+        self.execute()
+        lib_build = [command for command, _ in self.calls if command[:2] == ['cargo', 'test'] and '--lib' in command][0]
+        self.assertIn('a', lib_build)
+        self.assertNotIn('b', lib_build)
+        plan = self.plans[0]
+        self.assertFalse(any(program['package'] == 'b' and not program['integration'] for program in plan))
+        self.assertTrue(any(program['package'] == 'a' and not program['integration'] for program in plan))
+
     def test_bins_without_unit_tests_are_omitted_from_the_fast_compile(self):
         root = Path(self.directory.name) / 'sources'
         root.mkdir()
@@ -348,9 +360,10 @@ class FastBuildTests(unittest.TestCase):
     def test_one_build_preserves_units_binaries_fast_targets_and_package_specific_exclusions(self):
         self.execute()
         builds = [command for command, _ in self.calls if command[:2] == ['cargo', 'test']]
-        self.assertEqual(len(builds), 1)
-        build = builds[0]
-        self.assertIn('--lib', build)
+        self.assertEqual(len(builds), 2)
+        build, lib_build = builds
+        self.assertNotIn('--lib', build)
+        self.assertIn('--lib', lib_build)
         self.assertIn('--bins', build)
         self.assertIn('--offline', build)
         self.assertEqual(build[build.index('--features') + 1], 'a/cli,a/reqwest')
@@ -402,11 +415,12 @@ class FastBuildTests(unittest.TestCase):
 
     def test_priming_builds_the_same_units_without_running_any_program(self):
         self.execute()
-        baseline = next(command for command, _ in self.calls if command[:2] == ['cargo', 'test'])
+        baseline = [command for command, _ in self.calls if command[:2] == ['cargo', 'test']]
         self.calls.clear()
         self.execute(compile_only=True)
-        self.assertEqual(self.calls[-1][0], baseline)
-        self.assertEqual(len(self.calls), 2)
+        primed = [command for command, _ in self.calls if command[:2] == ['cargo', 'test']]
+        self.assertEqual(primed, baseline)
+        self.assertEqual(len(self.calls), 1 + len(baseline))
 
 
     def test_missing_library_cli_or_integration_artifacts_fail_before_execution(self):
@@ -492,16 +506,19 @@ class FastBuildTests(unittest.TestCase):
         # not fit in the fast runner. The hint command links only the query host
         # and the hint target; pinning the other roots' shared features keeps
         # those crates warm without relinking their test binaries.
-        self.assertEqual(len(builds), 2)
-        stable, hint = builds
+        self.assertEqual(len(builds), 4)
+        stable, stable_lib, hint, hint_lib = builds
         stable_packages, bins, stable_tests, stable_features = self._command_parts(stable)
         hint_packages, hint_bins, hint_tests, hint_features = self._command_parts(hint)
         # Hosts stay named on the stable command. Taking them off for an Enhance
         # diff and putting them back afterwards rebuilds the closure.
         self.assertEqual(stable_packages, sorted(fast_build.FAST_FEATURE_ROOTS))
         self.assertEqual(hint_packages, ['pir-e2e-tests', 'pir-query-server'])
-        self.assertIn('--lib', stable)
-        self.assertIn('--lib', hint)
+        self.assertNotIn('--lib', stable)
+        self.assertIn('--lib', stable_lib)
+        self.assertNotIn('--lib', hint)
+        self.assertIn('--lib', hint_lib)
+        self.assertEqual(self._command_parts(hint_lib)[0], ['pir-e2e-tests', 'pir-query-server'])
         self.assertNotIn('--bins', stable)
         self.assertEqual(bins, [
             'enhance-pir-load-test',
@@ -535,15 +552,13 @@ class FastBuildTests(unittest.TestCase):
             'object_access_http', 'operator', 'receiver_ci_smoke', 'transparent'])
         self.assertEqual(hint_tests, ['ci_hint', 'operator'])
         transparent = self._cargo_tests(['transparent-publisher'])
-        self.assertEqual(len(transparent), 1)
-        self.assertEqual(transparent[0], stable)
+        self.assertEqual(transparent, [stable, stable_lib])
         # A status-only diff and a reader diff must name the same roots and
         # features. Dropping the reader on the smaller diff rebuilds the closure.
         status = self._cargo_tests(['status-publisher'])
         reader = self._cargo_tests(['zakura-server-chain', 'pir-node-rpc', 'pir-pipeline'])
-        self.assertEqual(len(status), 1)
         self.assertEqual(status, reader)
-        self.assertEqual(status[0], stable)
+        self.assertEqual(status, [stable, stable_lib])
 
     def test_each_product_compiles_only_its_own_host_features(self):
         # History and detail reach the query host through the stable command.
@@ -551,7 +566,7 @@ class FastBuildTests(unittest.TestCase):
         # feature would compile it a third time. The host dev-dependency does
         # not force those roles, so the Enhance command can leave them off.
         builds = self._cargo_tests(['transparent-publisher'])
-        self.assertEqual(len(builds), 1)
+        self.assertEqual(len(builds), 2)
         packages, _bins, tests, features = self._command_parts(builds[0])
         self.assertIn('pir-publisher', packages)
         self.assertIn('pir-query-server', packages)
@@ -582,7 +597,7 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(support['features'], ['test-support'])
         self.assertIn('operator', tests)
         status_builds = self._cargo_tests(['status-publisher'])
-        self.assertEqual(len(status_builds), 1)
+        self.assertEqual(len(status_builds), 2)
         _packages, _bins, tests, features = self._command_parts(status_builds[0])
         self.assertNotIn('pir-publisher/status-tests', features)
         self.assertNotIn('ci_hint', tests)
@@ -594,7 +609,7 @@ class FastBuildTests(unittest.TestCase):
             'zakura-server-chain/testing-node',
             'zakura-server-chain/transparent',
         }))
-        _packages, _bins, tests, features = self._command_parts(builds[1])
+        _packages, _bins, tests, features = self._command_parts(builds[2])
         self.assertEqual(tests, ['ci_hint', 'operator'])
         self.assertEqual(features, sorted({
             'pir-e2e-tests/enhance-fast', *fast_build.HINT_HOST_ROLES,
@@ -602,8 +617,10 @@ class FastBuildTests(unittest.TestCase):
             *(set(self._command_parts(builds[0])[3]) - set(fast_build.TRANSPARENT_QUERY_ROLES)),
         }))
         self.assertTrue(set(fast_build.TRANSPARENT_QUERY_ROLES).isdisjoint(features))
-        self.assertEqual(self._command_parts(builds[1])[0], ['pir-e2e-tests', 'pir-query-server'])
-        self.assertIn('--lib', builds[1])
+        self.assertEqual(self._command_parts(builds[2])[0], ['pir-e2e-tests', 'pir-query-server'])
+        self.assertNotIn('--lib', builds[2])
+        self.assertIn('--lib', builds[3])
+        self.assertEqual(self._command_parts(builds[3])[0], ['pir-e2e-tests', 'pir-query-server'])
 
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.

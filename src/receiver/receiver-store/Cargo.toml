@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT"
 description = "The receiver indexer's SQLite coverage store and provider store"
 
+[lib]
+test = false
+
 [dependencies]
 # Receiver payment, record and block hint types.
 zakura-pir-publisher = { version = "=0.2.0-rc.3", default-features = false, features = ["receiver"] }

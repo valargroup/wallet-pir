@@ -79,7 +79,11 @@ The stable feature set does not change with the diff. Moving the hosts onto
 another command rebuilds the closure. Publisher chain-node fixtures stay in
 qualification, as do the reader's receiver, status, and RocksDB targets. A
 binary with no unit tests is left out of that compile; qualification still
-builds every binary.
+builds every binary. Library harnesses with no unit tests set `test = false`,
+and the fast compile links library tests in a separate command that names only
+those libraries. `--lib` would otherwise still build the empty harnesses. The
+publisher host and the end-to-end test package use the same fast compile
+profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,
 identity and fault matrices exercise one native column instance with the real
