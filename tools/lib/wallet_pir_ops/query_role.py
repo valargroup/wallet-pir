@@ -8,6 +8,7 @@ import ipaddress
 import json
 from pathlib import PurePosixPath
 
+from .deploy import recovery_witness
 from .paths import ROOT
 from .role_config import directory, disjoint, settings_of, worker
 from tools.enhance.lib.roles import combined as enhance
@@ -51,7 +52,7 @@ def combined(settings, *, release, template=None):
     non-HTTPS publishers and inconsistent public listeners. Configurations for
     products absent from the binary fail its returned `--check` before install.
     """
-    s = settings_of(settings, ('listen', 'management_listen', *PRODUCTS), ('config_path', 'receiver'))
+    s = settings_of(settings, ('listen', 'management_listen', *PRODUCTS), ('config_path', 'receiver', 'recovery_witness'))
     public, management = listener(s['listen']), listener(s['management_listen'])
     sockets = {public, management}
     if public == management:
@@ -86,6 +87,12 @@ def combined(settings, *, release, template=None):
                 disjoint([root], [previous])
             writable.append(root)
         document[name] = child[name]
+    if 'recovery_witness' in s:
+        if s['recovery_witness'] is not True:
+            raise ValueError('set recovery_witness to true on Query 02 or omit it')
+        document['recovery_witness'] = recovery_witness.query_product(document.get('receiver', {}))
+        disjoint([recovery_witness.QUERY_STATE], writable)
+        writable.append(recovery_witness.QUERY_STATE)
     readonly = [config, *ca_files(s)]
     return worker(TEMPLATE.read_text() if template is None else template,
                   directory(release) + '/pir-query-server', ['--config', config],

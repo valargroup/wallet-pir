@@ -273,6 +273,7 @@ class Inventory:
     retired_hosts: dict = field(default_factory=dict)
 
 
+# Older services whose standalone publishing role must be absent on adoption.
 PUBLISHER_PRODUCTS = {
     'enhance': ('enhance', 'coordinator'),
     'status': ('status', 'controller'),
@@ -282,19 +283,24 @@ PUBLISHER_PRODUCTS = {
 }
 
 
+def adopted_roles(products):
+    """Recovery has always belonged to the shared publisher and has no old role."""
+    return {PUBLISHER_PRODUCTS[name] for name in products if name in PUBLISHER_PRODUCTS}
+
+
 def publisher_ownership(services):
     """A unified process owns the configured products once, across all hosts."""
     if 'publisher' not in services:
         return
     publisher = services['publisher']
     products = publisher.get('managed_products')
+    supported = PUBLISHER_PRODUCTS.keys() | {'recovery_witness'}
     require(isinstance(products, list) and products and all(isinstance(p, str) for p in products)
-            and len(products) == len(set(products)) and set(products) <= PUBLISHER_PRODUCTS.keys(),
+            and len(products) == len(set(products)) and set(products) <= supported,
             'publisher: managed_products must name distinct supported products')
     require(isinstance(publisher.get('exact_check'), dict),
             'publisher: an independent exact_check covering every managed product is required')
-    for product in products:
-        name, role = PUBLISHER_PRODUCTS[product]
+    for name, role in sorted(adopted_roles(products)):
         require(not services.get(name, {}).get('roles', {}).get(role),
                 'publisher and standalone %s both own publishing; remove the old owner before cutover' % name)
     servers = publisher.get('roles', {}).get('server', [])
@@ -408,7 +414,7 @@ def targets(service, inventory):
             result.append(Target(role, host, unit, values, expected, kind, tuple(duties),
                                  settings=settings, install=install))
     managed = inventory.services.get('publisher', {}).get('managed_products', [])
-    unified = {PUBLISHER_PRODUCTS[name] for name in managed}
+    unified = adopted_roles(managed)
     required = {(service.name, role.name) for role in service.roles.values() if not role.optional}
     require(result or (required and required <= unified), 'inventory lists no %s hosts' % service.name)
     repeated = {(t.role.name, t.host) for t in result
@@ -441,9 +447,9 @@ def exact_check(service, inventory):
             from ..query_role import PRODUCTS
             products = set(PRODUCTS)
             roles = inventory.services['query-server'].get('roles', {})
-            if any('receiver' in entry.get('settings', {})
-                   for entries in roles.values() for entry in entries):
-                products.add('receiver')
+            for entries in roles.values():
+                for entry in entries:
+                    products.update({'receiver', 'recovery_witness'} & entry.get('settings', {}).keys())
         else:
             products = inventory.services['publisher']['managed_products']
         require(set(check) == {'products'} and isinstance(check['products'], dict)

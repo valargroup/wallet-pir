@@ -18,7 +18,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from . import coordinator_edge
+from . import coordinator_edge, recovery_witness
 from .engine import DeployError, mutation_fence
 from .remote import production_lock
 from .transaction import FINAL, Journal
@@ -67,6 +67,9 @@ def candidate(live, template, enhance_url, transparent_phase='current'):
     require(host in found, 'live Caddyfile does not serve the Enhance host ' + str(host))
     if HOST in found:
         previous = live[slice(*found[HOST])]
+        # Preserve the opt-in wallet route across unrelated edge updates.
+        if recovery_witness.WALLET_MATCHER in previous:
+            block = recovery_witness.wallet_site(block)
         require('/transparent/v2/' not in previous or transparent_phase != 'current',
                 'refusing to remove the candidate route')
         require('handle /transparent/v1/* {\n\t\trespond 410' not in previous or transparent_phase == 'retired',

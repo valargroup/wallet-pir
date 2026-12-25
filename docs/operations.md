@@ -4,7 +4,7 @@ Start here for the shared operating model. Product runbooks own their publicatio
 authority, resource and encrypted-answer checks. Source and release preparation do
 not establish what is running; inspect the fleet and retained deployment evidence.
 
-The standard deployment uses [one shared publisher](publisher.md) for all five
+The standard deployment uses [one shared publisher](publisher.md) for all five existing
 products and [shared query hosts](query-server.md) for serving. Product-specific
 roles also support distributed workers and isolated qualification. Packaging an
 executable alone does not establish what is running.
@@ -20,12 +20,14 @@ Each host runs [`pirctl`](../tools/deploy/pirctl). It downloads its asset from t
 release, checks it with `--check`, points the unit's `current` link at it and restarts
 the unit. Verification is the process running the new file, `/health` ready, and
 [`pir-probe`](../tools/deploy/pir-probe) passing within 15 s on components that serve
-wallets. `pir-probe` sends one encrypted query per product to the local listener, all at
+wallets. `pir-probe` sends one encrypted query per enabled product to the local listener, all at
 once, and needs no chain node:
 
 - Enhance, Transparent history and transaction details must return the answers pinned
   in [`tools/deploy/probe/`](../tools/deploy/probe).
 - Receiver must return the payment built into `receiver-probe`.
+- On Query 02, optional recovery witness serving must return a valid path for
+  the same payment. See [first activation](#recovery-on-the-shared-publisher-and-query-02).
 - Status covers only recent blocks, so it has no fixed answer: a random txid must decode
   as not found under the service's own fresh manifest.
 
@@ -516,3 +518,75 @@ disk after a reboot. `cache-data-status` reads the retained transaction. Failure
 hold their recorded state; activation never automatically rolls back. Verify
 readiness, fresh publication advancement and the independent encrypted-answer
 probe before retiring the original cache with the same guarded cleanup command.
+
+## Recovery on the shared publisher and Query 02
+
+The fleet release includes `recovery-witness` in the publisher and query
+binaries. Enabling it is a separate configuration change. Only the coordinator
+and `wallet-pir-query-02` participate. The installer, smaller workers, inventory
+waves, DNS, volumes, and host limits stay unchanged. Query 02 is the only
+wallet replica. Its outage makes recovery unavailable.
+
+### Prepare the first activation offline
+
+Use the operations bundle or a checkout of the release. On each host, use a
+private snapshot of its existing `/etc` tree with the files below. Keep the
+snapshot and generated files out of Git and logs. They can contain private
+configuration. The renderer creates a new directory, does not contact the
+fleet and cannot install files.
+
+| Host | Required files relative to the snapshot |
+| --- | --- |
+| `coord` | `wallet-pir/publisher.json`, `caddy/Caddyfile` |
+| `query02` | `wallet-pir-query/query-server.json`, `wallet-pir/pirctl.conf`, `caddy/Caddyfile` |
+
+```sh
+PYTHONPATH=tools/lib:. python3 -m wallet_pir_ops.deploy.recovery_witness coord "$COORD_SNAPSHOT" "$COORD_CANDIDATE"
+PYTHONPATH=tools/lib:. python3 -m wallet_pir_ops.deploy.recovery_witness query02 "$QUERY_SNAPSHOT" "$QUERY_CANDIDATE"
+pir-publisher --config "$COORD_CANDIDATE/wallet-pir/publisher.json" --check
+pir-query-server --config "$QUERY_CANDIDATE/wallet-pir-query/query-server.json" --check
+```
+
+Review the diff against fresh inputs. Validate both Caddyfiles with the host
+Caddy version and verify the private listener `127.0.0.1:18381` is unused.
+Both binaries must advertise `recovery_witness` in `--contract-info`. Prepare
+the binaries against the existing five-product configurations first. A binary
+rollback cannot read a configuration for an unsupported product.
+
+### Order for rehearsal and an approved activation
+
+1. Keep the existing deployment lease and alert procedure. Create the publisher
+   directory `/srv/pir-publisher/recovery-witness` and the Query 02 directory
+   `/srv/wallet-pir-query/recovery-witness` on their respective hosts with
+   service-owner access. The generated systemd drop-ins add one writable path
+   apiece. Apply the service configuration and corresponding drop-in together.
+2. Enable the shared publisher first. Route `/provider/recovery-witness/v1/*`
+   through the existing Enhance HTTPS origin with publisher discovery.
+   Wait for the first complete publication at the node tip. Allow for replay
+   from Ironwood activation before the ordinary short restart budget applies.
+3. Enable recovery on Query 02. The candidate adds `recovery_witness` to the
+   existing query component's local `pirctl` probe list. Keep the wallet edge
+   closed until all six local probes pass. Check the management-only
+   `/recovery-witness/v1/health` height and count against the node.
+4. Apply the Query 02 wallet routes, then the coordinator's unified wallet
+   routes. Use the coordinator’s generated `caddy/Caddyfile.provider` for the
+   publisher-only stage and its `caddy/Caddyfile` for the final wallet stage. Keep all other live sites. Check the encrypted probe on both HTTPS
+   origins and confirm that neither exposes recovery health or provider data.
+
+```sh
+pir-probe --server https://wallet-pir-query-02.valargroup.dev --products recovery_witness
+pir-probe --server https://wallet-pir.valargroup.dev --products recovery_witness
+```
+
+The probe checks the [known Mainnet action](../src/receiver/receiver-indexer/fixtures/mainnet-probe.json)
+against the served root. Independently compare the head to a trusted chain
+source for freshness and canonicality. Measure memory and latency across
+a table replacement, including the ten-minute overlap. Recheck the original
+five products after the change. If reverting, withdraw the wallet routes and
+restore the captured configurations, probe list and unit settings before
+returning to a five-product release. Preserve the journal.
+
+For inventory-based rendering, include `recovery_witness` in the shared
+publisher's `managed_products` and set `recovery_witness` to `true` only on
+Query 02's combined role. Include the encrypted probe in both exact-check maps.
+Subsequent binary updates use the existing publisher and unified modes.
