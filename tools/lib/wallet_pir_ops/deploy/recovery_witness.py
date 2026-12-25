@@ -94,7 +94,13 @@ def probe_config(text):
 def candidate(role, source):
     """Prepare only this host's config, Caddy site, writable path and local probe."""
     def read(path):
-        return (source / path).read_text()
+        return (source / path).read_text() if (source / path).exists() else None
+
+    return render(role, read)
+
+
+def render(role, read):
+    """Read relative /etc paths, without persisting private input on the runner."""
 
     edge = 'caddy/Caddyfile'
     if role == 'coord':
@@ -124,7 +130,7 @@ def candidate(role, source):
         document[PRODUCT] = query_product(document['receiver'])
     files[config] = json.dumps(document, indent=2) + '\n'
     drop_in = f'systemd/system/{unit}.service.d/recovery-witness.conf'
-    if (source / drop_in).exists():
+    if read(drop_in) is not None:
         raise ValueError('recovery systemd configuration already exists')
     files[drop_in] = f'[Service]\nReadWritePaths={state}\n'
     return files

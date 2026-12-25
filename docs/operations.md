@@ -553,6 +553,35 @@ Both binaries must advertise `recovery_witness` in `--contract-info`. Prepare
 the binaries against the existing five-product configurations first. A binary
 rollback cannot read a configuration for an unsupported product.
 
+### First activation with the production lock
+
+Use the existing operations inventory with SSH entries for `coord` and
+`query02` and the remote production lock on `coord`. Run `pir-deploy --dry-run`
+for the publisher and unified groups first. It unpacks the release against
+the installed configuration. Then run these steps separately for each phase,
+in order: `publisher`, `query`, `query-edge`, `wallet-edge`. Substitute the
+full commit of the binary release and review each plan and preflight.
+
+```sh
+ops() {
+    operation=$1
+    shift
+    python3 tools/scripts/wallet-pir-deploy.py --inventory "$INVENTORY" "recovery-$operation" \
+        --phase "$PHASE" --sha "$RELEASE_SHA" "$@"
+}
+ops plan
+ops preflight
+# After deploying the matching binary with pir-deploy and checking readiness
+ops deploy --expect-plan-sha256 "$PLAN_SHA256"
+```
+
+The operation rechecks the inputs under the production lock and fleet lease.
+It keeps a private copy of the changed files on the host. Keep the plan hash
+for each phase. To undo these configuration changes, reverse the applied phases
+with `ops rollback --expect-plan-sha256 "$PLAN_SHA256"` before rolling back the
+binaries. An intervening edit stops restoration for operator review. The data
+directories remain intact.
+
 ### Order for rehearsal and an approved activation
 
 1. Keep the existing deployment lease and alert procedure. Create the publisher

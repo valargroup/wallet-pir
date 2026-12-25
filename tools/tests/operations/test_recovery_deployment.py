@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 from wallet_pir_ops.deploy import coordinator_edge, descriptors, recovery_witness as recovery, unified_edge
+from wallet_pir_ops.deploy import recovery_activation as activation
 from wallet_pir_ops.query_role import combined, CONFIG
 
 DEPLOY = ROOT / 'tools/deploy'
@@ -118,3 +119,45 @@ class RecoveryDeployment(unittest.TestCase):
             recovery.query_product({'enabled': True, 'settings': {'genesis': [0] * 32}})
         with self.assertRaises(ValueError):
             recovery.candidate('status', self.source)
+
+    def test_first_activation_keeps_both_wallet_edges_closed_until_separate_cutovers(self):
+        coord = {EDGE: coordinator(), PUBLISHER: (DEPLOY / 'publisher/publisher.example.json').read_text()}
+        query = {EDGE: QUERY_EDGE, CONTROL: PROBE, QUERY: (DEPLOY / 'query-server/query-server.example.json').read_text()}
+        coord.update(activation.files('publisher', coord.get))
+        self.assertIn('/provider/recovery-witness/v1/', coord[EDGE])
+        self.assertNotIn(recovery.WALLET_MATCHER, coord[EDGE])
+        query.update(activation.files('query', query.get))
+        self.assertEqual(query[EDGE], QUERY_EDGE)
+        self.assertIn('recovery_witness', query[CONTROL])
+        query.update(activation.files('query-edge', query.get))
+        self.assertIn(recovery.WALLET_PATHS, query[EDGE])
+        coord.update(activation.files('wallet-edge', coord.get))
+        self.assertEqual(coord[EDGE].count(recovery.WALLET_MATCHER), 1)
+
+    def test_disallow_drift_and_restore_only_the_reviewed_files(self):
+        from unittest.mock import Mock
+        from wallet_pir_ops.deploy.engine import DeployError
+        live = {'/etc/' + EDGE: QUERY_EDGE, '/etc/' + CONTROL: PROBE,
+                '/etc/' + QUERY: (DEPLOY / 'query-server/query-server.example.json').read_text()}
+        original = live.copy()
+        ex = Mock()
+        ex.read.side_effect = lambda host, name: live.get(name)
+        ex.write.side_effect = lambda host, name, data, mode: live.update({name: data.decode()})
+        ex.remove.side_effect = lambda host, name: live.pop(name, None)
+        step = activation.Activation(ex, 'query', '1' * 40)
+        step.validate = Mock()
+        step.run = Mock(return_value=recovery.QUERY_STATE)
+        _, _, checksum = step.plan()
+        live['/etc/' + CONTROL] += '# changed\n'
+        with self.assertRaisesRegex(DeployError, 'plan changed'):
+            step.apply(Mock(), checksum, False)
+        ex.write.assert_not_called()
+        live.update(original)
+        step.apply(Mock(), checksum, False)
+        self.assertIn(recovery.PRODUCT, live['/etc/' + QUERY])
+        live['/etc/' + CONTROL] += '# edited after activation\n'
+        with self.assertRaisesRegex(DeployError, 'changed after'):
+            step.apply(Mock(), checksum, True)
+        live['/etc/' + CONTROL] = recovery.probe_config(PROBE)
+        step.apply(Mock(), checksum, True)
+        self.assertEqual({k: v for k, v in live.items() if k.startswith('/etc/')}, original)
