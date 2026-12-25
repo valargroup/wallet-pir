@@ -15,7 +15,11 @@ and pins the shared features the other roots contribute, instead of relinking
 every root under the swapped host features. Transparent history and detail
 stay on the first command, so one rustc does not build both stacks. That second
 command replaces the shared query-server executable, so operator tests built by
-the first command keep the binary it produced. Receiver, status, and
+the first command keep the binary it produced. Recovery-witness packages stay
+off that stable command: they enable the chain reader's recovery adapter and
+would rebuild the shared graph. The recovery follow target and those packages
+compile in a separate target directory so the next stable compile stays warm.
+Receiver, status, and
 RocksDB chain-node targets stay in qualification.
 The Enhance and Transparent reader targets stay on this command: dropping
 `testing-node` rebuilds every consumer. Campaign targets are never
@@ -293,6 +297,13 @@ PRODUCT_FEATURE_GATES = {
 }
 
 PACKAGE_PRODUCTS = ('enhance', 'status', 'transparent', 'receiver', 'recovery-witness')
+# These packages enable the chain reader's recovery adapter. Naming them on the
+# stable command unifies that feature into every consumer and rebuilds the
+# warm closure on the next diff that leaves them out.
+RECOVERY_PACKAGES = frozenset({
+    'recovery-witness-publisher',
+    'recovery-witness-shared',
+})
 
 
 def product_of_package(package):
@@ -510,6 +521,39 @@ def bounded_programs(program, names):
                  case_count=len(cases)) for cases in partitions]
 
 
+def recovery_target_dir(environment=None):
+    """Cargo target that holds recovery-witness feature unification.
+
+    The stable fast target must keep one feature set. Recovery enables the
+    chain reader, wallet client and both hosts with recovery-witness, which
+    would otherwise rebuild that closure on the following run.
+    """
+    env = os.environ if environment is None else environment
+    base = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target'))
+    return base.parent / f'{base.name}-recovery-witness'
+
+
+def prepare_recovery_target(environment=None):
+    """Create the recovery target, seeding it from the warm stable target once."""
+    env = os.environ if environment is None else environment
+    destination = recovery_target_dir(env)
+    if destination.is_symlink():
+        raise ValueError(f'recovery target must be a real directory: {destination}')
+    fingerprints = destination / 'release-fast' / '.fingerprint'
+    if fingerprints.is_dir():
+        return destination
+    source = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target'))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir() and not source.is_symlink():
+        shutil.copytree(source, destination, dirs_exist_ok=True, symlinks=True)
+    else:
+        destination.mkdir(parents=True, exist_ok=True)
+    incremental = destination / 'release-fast' / 'incremental'
+    if incremental.is_dir() and not incremental.is_symlink():
+        shutil.rmtree(incremental)
+    return destination
+
+
 def preserve_query_server():
     """Copy the stable query host before a later command replaces it.
 
@@ -650,8 +694,10 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     expected_units = set()
     for package in packages.values():
         name = package['name']
+        recovery_package = name in RECOVERY_PACKAGES
         group = stable
-        group['names'].add(name)
+        if not recovery_package:
+            group['names'].add(name)
         # Chain-node fixture features stay off this command. An Enhance diff
         # and a Transparent diff must compile the same roots and features.
         allowed = frozenset()
@@ -666,8 +712,9 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                                if feature_serves(feature, allowed))
         if any(f.rsplit('/', 1)[-1] in {'native-reinspiring', 'cuda'} for f in enabled):
             raise ValueError(f'{name}: CPU fast builds must keep reference arithmetic separate from native/CUDA features')
-        group['features'].update(f if '/' in f else f'{name}/{f}' for f in enabled
-                                if feature_serves(f, allowed))
+        if not recovery_package:
+            group['features'].update(f if '/' in f else f'{name}/{f}' for f in enabled
+                                    if feature_serves(f, allowed))
         included_bins, skipped_bin = [], False
         for target in units:
             if not set(target.get('required-features', [])) <= enabled:
@@ -675,15 +722,17 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
             if 'bin' in target['kind'] and not target_declares_tests(target):
                 skipped_bin = True
                 continue
-            group['kinds'].update(set(target['kind']) & {'lib', 'bin'})
-            if 'lib' in target['kind']:
-                lib_test_packages.add(name)
+            if not recovery_package:
+                group['kinds'].update(set(target['kind']) & {'lib', 'bin'})
+                if 'lib' in target['kind']:
+                    lib_test_packages.add(name)
             if name in run_packages:
                 expected_units.add((name, target['name']))
             if 'bin' in target['kind']:
                 included_bins.append(target['name'])
-        group['bins'].append((skipped_bin, included_bins))
-        group['integrations'].update(target for pkg, target in compile_integrations if pkg == name)
+        if not recovery_package:
+            group['bins'].append((skipped_bin, included_bins))
+            group['integrations'].update(target for pkg, target in compile_integrations if pkg == name)
     for feature in additional_features:
         if feature.rsplit('/', 1)[-1] == 'enhance-fast':
             continue
@@ -736,11 +785,20 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                          *[arg for name in hint_packages for arg in ('-p', name)],
                          '--lib', '--test', 'ci_hint', '--test', 'operator',
                          '--features', ','.join(sorted(features))])
-    if compile_recovery:
+    recovery_libs = sorted(RECOVERY_PACKAGES & run_packages)
+    recovery_command_index = None
+    if compile_recovery or recovery_libs:
         # Keep the simulated node and the two recovery hosts out of other products' builds.
-        commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options,
-                         '-p', 'pir-e2e-tests', '--test', 'recovery_follow',
-                         '--features', PRODUCT_HOST_FEATURES['recovery-witness']])
+        recovery_command_index = len(commands)
+        command = ['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options]
+        for name in (['pir-e2e-tests'] if compile_recovery else []) + recovery_libs:
+            command += ['-p', name]
+        if recovery_libs:
+            command.append('--lib')
+        if compile_recovery:
+            command += ['--test', 'recovery_follow',
+                        '--features', PRODUCT_HOST_FEATURES['recovery-witness']]
+        commands.append(command)
     if not commands:
         return
     # Qualification controls cannot expand a routine correctness fixture.
@@ -749,11 +807,17 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     artifacts = []
     preserved = None
     try:
+        recovery_env = None
         for index, command in enumerate(commands):
             # Snapshot before the hint command replaces the shared executable.
             if index == hint_command_index and compile_hint and preserved is None and not compile_only:
                 preserved = preserve_query_server()
-            batch = run(command, env=env, stage='compile:fast', collect_tests=not compile_only,
+            command_env = env
+            if index == recovery_command_index:
+                recovery_dir = prepare_recovery_target(env)
+                recovery_env = dict(env, CARGO_TARGET_DIR=str(recovery_dir))
+                command_env = recovery_env
+            batch = run(command, env=command_env, stage='compile:fast', collect_tests=not compile_only,
                         test_details=True) or []
             for artifact in batch:
                 artifact['command_index'] = index

@@ -91,7 +91,10 @@ builds every binary. Library harnesses with no unit tests set `test = false`,
 and the stable fast compile links library tests in a separate command that names
 only those libraries. `--lib` would otherwise still build the empty harnesses.
 The hint command keeps `--lib` beside its own targets so the wallet client stays
-warm. The fixtures command names only the Transparent publisher library. The publisher host and the end-to-end test package use the same fast
+warm. The fixtures command names only the Transparent publisher library. Recovery
+witness packages stay off the stable command, and the recovery follow target
+compiles in a separate target directory so their chain-reader features cannot
+rebuild the warm closure. The publisher host and the end-to-end test package use the same fast
 compile profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,

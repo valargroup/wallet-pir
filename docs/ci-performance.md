@@ -233,6 +233,9 @@ are not linked again and shared crates are not compiled again. The hint
 command replaces the shared query-server executable; operator tests from the
 stable command run the binary that command produced. Publisher fixture tests
 compile after the stable library tests and before that hint relink.
+Recovery-witness packages stay off the stable command. The recovery follow
+target and those packages compile in a separate target directory, so enabling
+the chain reader's recovery adapter cannot rebuild the warm closure.
 Publisher chain-node fixtures stay
 in qualification. The reader's receiver, status, and RocksDB targets stay in
 full qualification; the reader's Enhance and Transparent targets stay on the

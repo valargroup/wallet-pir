@@ -635,6 +635,23 @@ class FastBuildTests(unittest.TestCase):
         selected = [self._command_parts(build)[2:] for build in builds
                     if 'recovery_follow' in build]
         self.assertEqual(selected, [(['recovery_follow'], ['pir-e2e-tests/recovery-witness'])])
+        stable_packages = self._command_parts(builds[0])[0]
+        self.assertEqual(stable_packages, sorted(fast_build.FAST_FEATURE_ROOTS))
+        self.assertNotIn('recovery-witness-publisher', stable_packages)
+        self.assertNotIn('recovery-witness-shared', stable_packages)
+
+    def test_recovery_packages_stay_off_the_stable_command(self):
+        builds = self._cargo_tests(['recovery-witness-publisher', 'recovery-witness-shared'])
+        stable_packages = self._command_parts(builds[0])[0]
+        self.assertEqual(stable_packages, sorted(fast_build.FAST_FEATURE_ROOTS))
+        recovery = [build for build in builds if 'recovery_follow' in build]
+        self.assertEqual(len(recovery), 1)
+        packages, _bins, tests, features = self._command_parts(recovery[0])
+        self.assertEqual(packages, ['pir-e2e-tests', 'recovery-witness-publisher',
+                                    'recovery-witness-shared'])
+        self.assertIn('--lib', recovery[0])
+        self.assertEqual(tests, ['recovery_follow'])
+        self.assertEqual(features, ['pir-e2e-tests/recovery-witness'])
 
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.
