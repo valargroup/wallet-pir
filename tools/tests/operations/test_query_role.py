@@ -42,6 +42,11 @@ class QueryRole(unittest.TestCase):
             descriptors.exact_check(service, inventory)
         checks['receiver'] = {'host': 'probe', 'argv': ['/bin/receiver-probe'], 'timeout': 20}
         self.assertEqual(set(descriptors.exact_check(service, inventory)['products']), {*PRODUCTS, 'receiver'})
+        spec['roles']['combined'][0]['settings']['recovery_witness'] = True
+        with self.assertRaisesRegex(ValueError, 'every configured product'):
+            descriptors.exact_check(service, inventory)
+        checks['recovery_witness'] = {'host': 'probe', 'argv': ['/bin/recovery-witness-probe'], 'timeout': 20}
+        self.assertEqual(descriptors.exact_check(service, inventory)['products'], checks)
 
     @classmethod
     def setUpClass(cls):
