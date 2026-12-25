@@ -111,6 +111,7 @@
       "transparent"
     ],
     "full": [
+      "note_paths",
       "receiver",
       "state",
       "status"

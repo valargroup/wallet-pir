@@ -37,6 +37,9 @@ and tools that read a node add `rpc`.
   sizes, every Action's note position (coinbase included), the payments
   recoverable with the zero outgoing viewing key, and completed Ironwood subtree
   roots.
+- `note_paths` (feature `note-paths`): the note commitment and nullifier of every
+  Ironwood Action of a block, coinbase included, and the node's Ironwood tree size
+  after that block.
 - `enhance`: each Ironwood Action's Enhance fields with its transaction's exact fee,
   resolving spent outputs from the same block, a bounded cache, then batched reads;
   an unresolved output fails the block.
@@ -87,11 +90,11 @@ node dependencies (`tools/ci/boundary.py`), and query-serving packages never rea
 ## Product selection
 
 Default features enable only shared transport, hashes and network helpers. Select
-`transparent`, `enhance`, `status` or `receiver` explicitly on each consumer's
+`transparent`, `enhance`, `status`, `receiver` or `note-paths` explicitly on each consumer's
 `zakura-server-chain` dependency, with `default-features = false`. Only `receiver`
 enables receiver recovery. `rocksdb` implies `transparent` and adds the node's
 database reader. `testing` adds shared synthetic fixtures without selecting an
-adapter; the receiver and status fixture modules follow their product features.
+adapter; the receiver, status and note paths fixture modules follow their product features.
 For example, Transparent service tests select `["transparent", "testing"]`.
 
 This separates adapter compilation, not the shared transaction parser or its

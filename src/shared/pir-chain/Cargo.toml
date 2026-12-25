@@ -18,6 +18,8 @@ enhance = []
 status = []
 ## Receiver indexing; it checks Ironwood tree roots with Orchard's field encoding.
 receiver = ["dep:zakura-pir-protocol", "dep:orchard"]
+## Every Ironwood Action's note commitment and nullifier, for the note paths service.
+note-paths = []
 ## The node JSON-RPC client and its asynchronous reads, for service hosts and tools.
 rpc = ["dep:pir-node-rpc", "dep:reqwest", "dep:tokio"]
 ## Synthetic chain fixtures for service tests: raw blocks and transactions built
@@ -76,6 +78,10 @@ zakura-test = { git = "https://github.com/zakura-core/zakura.git", rev = "45ceb9
 [[test]]
 name = "enhance"
 required-features = ["testing-node", "enhance"]
+
+[[test]]
+name = "note_paths"
+required-features = ["testing-node", "note-paths"]
 
 [[test]]
 name = "receiver"

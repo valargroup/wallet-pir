@@ -25,7 +25,7 @@ class IntegrationTests(unittest.TestCase):
         # enable them rebuild every consumer of the cached reader library.
         reader = registry['zakura-server-chain']
         self.assertEqual(reader['fast'], ['enhance', 'transparent'])
-        self.assertEqual(reader['full'], ['receiver', 'state', 'status'])
+        self.assertEqual(reader['full'], ['note_paths', 'receiver', 'state', 'status'])
         manifest = tomllib.loads((ROOT / 'src/shared/pir-chain/Cargo.toml').read_text())
         required = {target['name']: set(target.get('required-features', []))
                     for target in manifest['test']}

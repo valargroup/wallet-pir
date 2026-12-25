@@ -44,8 +44,8 @@ CHAIN_READER = 'zakura-server-chain'
 # only the library and `state`: `rocksdb` implies `transparent`, whose RPC target
 # also uses receiver fixtures and runs in the all-product RPC selection.
 CHAIN_READER_SELECTIONS = (
-    (('transparent', 'enhance', 'status', 'receiver', 'testing'), ()),
-    (('testing-node', 'transparent', 'enhance', 'status', 'receiver'), ()),
+    (('transparent', 'enhance', 'status', 'receiver', 'note-paths', 'testing'), ()),
+    (('testing-node', 'transparent', 'enhance', 'status', 'receiver', 'note-paths'), ()),
     (('testing-node', 'rocksdb'), ('--lib', '--test', 'state')),
 )
 

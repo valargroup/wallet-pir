@@ -11,8 +11,8 @@ member unifies features into the reader, prove that:
 - each product feature activates only its own adapter, and only `receiver`
   resolves receiver recovery;
 - the RocksDB reader's public surface needs no node type;
-- the production RPC reader and the Transparent, Enhance and Status readers
-  compile no typed transaction decoder (`zakura-primitives`) or shielded
+- the production RPC reader and the Transparent, Enhance, Status and note paths
+  readers compile no typed transaction decoder (`zakura-primitives`) or shielded
   proving backend: they read transactions with the borrowed wire reader. The
   Receiver reader keeps Orchard to check Ironwood tree roots, and the node
   fixtures (`testing`) and RocksDB reader keep the node's own decoder.
@@ -25,7 +25,7 @@ as the workspace. The query-serving boundary is tools/ci/boundary.py.
 
 Running `python3 tools/ci/chain_graph.py` type-checks every consumer after those
 resolve rules. Fast feedback sets `WALLET_PIR_FAST_TESTS` and stops once the
-rules pass: the twelve consumer compiles repeat the node, fixture and RocksDB
+rules pass: the fourteen consumer compiles repeat the node, fixture and RocksDB
 graphs already covered by full qualification, and they do not fit the fast job.
 """
 import argparse
@@ -40,7 +40,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 READER = 'zakura-server-chain'
 READER_DIR = ROOT / 'src/shared/pir-chain'
-PRODUCTS = ('transparent', 'enhance', 'status', 'receiver')
+PRODUCTS = ('transparent', 'enhance', 'status', 'receiver', 'note-paths')
 # The Zakura node's crates and its database.
 NODE = {
     'zakura-chain', 'zakura-consensus', 'zakura-header-chain', 'zakura-mmr-tree',
@@ -160,7 +160,7 @@ fn main() {
 '''
 
 PUBLIC_TYPES = {'transparent': 'TransparentBlock', 'enhance': 'EnhanceBlock',
-                'status': 'StatusBlock', 'receiver': 'ReceiverBlock'}
+                'status': 'StatusBlock', 'receiver': 'ReceiverBlock', 'note-paths': 'NoteBlock'}
 
 
 def consumers():
@@ -178,7 +178,7 @@ def consumers():
     for product, public_type in PUBLIC_TYPES.items():
         for testing in (False, True):
             features = [product, *(['testing'] if testing else [])]
-            source = f'fn main() {{ let _: Option<zakura_server_chain::{product}::{public_type}> = None;'
+            source = f'fn main() {{ let _: Option<zakura_server_chain::{product.replace("-", "_")}::{public_type}> = None;'
             if testing:
                 source += ' let _ = zakura_server_chain::testing::Tx::from_bytes;'
             result.append(('product-' + product + ('-testing' if testing else ''),
