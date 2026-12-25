@@ -98,7 +98,9 @@ and the stable library tests compile in a separate command that names only those
 libraries, because `--lib` still builds an empty harness. The hint command keeps
 `--lib` with its own targets so that split does not rebuild the wallet client.
 History and detail distribution tests compile on a separate publisher library
-command with `fixtures`.
+command with `fixtures`. Fast keeps one history restart, one display restart,
+damage rejection and the interrupted-activation check; repeated store rebuilds
+stay behind `qualification-tests`.
 The publisher host
 and end-to-end test package use the query host's fast compile profile. Test harnesses report a fixed process digest instead of
 hashing the linked executable; deployed binaries still hash `/proc/self/exe`.

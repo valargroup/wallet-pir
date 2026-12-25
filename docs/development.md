@@ -68,8 +68,9 @@ off. Publisher fixtures stay off that stable command. History and detail
 distribution cases compile on a separate `transparent-publisher` library
 command with `fixtures`, so the stable closure stays warm. Fast keeps one
 interrupted or superseded activation, one history restart, one display
-restart and the history HTTP smoke; repeated publication campaigns stay
-behind `qualification-tests`, which enables those fixtures. The publisher
+restart, damage rejection and the history HTTP smoke; repeated publication
+and store-rebuild campaigns stay behind `qualification-tests`, which
+enables those fixtures. The publisher
 and query hosts stay on the stable command for every diff. The in-process Enhance hint target stays
 on a second command with the query host's Enhance and Status roles only. That
 command links those two harnesses, including their library tests, and pins the

@@ -146,6 +146,7 @@ fn links(directory: &Path) -> (BTreeMap<String, Object>, BTreeMap<String, Object
 
 /// Every link of `directory` resolves to a stored object holding exactly
 /// the bytes its name, the SHA-256 of its bytes, promises.
+#[cfg(feature = "qualification-tests")]
 fn assert_complete(directory: &Path) {
     let (tables, runtimes) = links(directory);
     assert!(!tables.is_empty() && !runtimes.is_empty());
@@ -381,6 +382,7 @@ fn config_store(config: &Config) -> BTreeMap<String, u64> {
 }
 
 /// The candidate directories under the publication root.
+#[cfg(feature = "qualification-tests")]
 fn candidates(config: &Config) -> std::collections::BTreeSet<PathBuf> {
     std::fs::read_dir(&config.publication_root)
         .unwrap()
@@ -397,6 +399,7 @@ fn candidates(config: &Config) -> std::collections::BTreeSet<PathBuf> {
 
 /// Where a test interrupts the publication of the next height, standing in
 /// for a process that dies there.
+#[cfg(feature = "qualification-tests")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Interrupt {
     /// While storing the candidate, just before its first new object is
@@ -422,6 +425,7 @@ enum Interrupt {
 /// of them. The restarted process publishes the same height again, finding
 /// the interrupted cycle's objects already stored. Only the completed active
 /// predecessor supplies reusable preparation; incomplete candidates do not.
+#[cfg(feature = "qualification-tests")]
 async fn interrupted_publication_restarts_from_complete_state(interrupt: Interrupt) {
     let follow = follow_fixture().await;
     let config = &follow.config;
@@ -615,11 +619,13 @@ async fn interrupted_publication_restarts_from_complete_state(interrupt: Interru
     follow.server.abort();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_publication_interrupted_before_an_object_install_restarts_complete() {
     interrupted_publication_restarts_from_complete_state(Interrupt::BeforeInstall).await;
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_publication_interrupted_before_completion_restarts_complete() {
     interrupted_publication_restarts_from_complete_state(Interrupt::BeforeCompletion).await;
@@ -644,6 +650,7 @@ async fn a_failed_preparation_record_write_preserves_the_completed_predecessor()
     interrupted_publication_restarts_from_complete_state(Interrupt::PreparationWrite).await;
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_completion_record_write_preserves_the_completed_predecessor() {
     interrupted_publication_restarts_from_complete_state(Interrupt::CompletionWrite).await;
@@ -882,6 +889,7 @@ async fn bootstrap_reuses_completed_objects_before_background_validation() {
     restart_with_pending_validation(true).await;
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_preparation_records_do_not_bootstrap_over_their_errors() {
     let follow = follow_fixture().await;
@@ -1278,6 +1286,7 @@ async fn an_external_initial_publication_activates_at_the_current_journal_height
     follow.server.abort();
 }
 
+#[cfg(feature = "qualification-tests")]
 async fn external_prepared_file_change_is_refused(kind: Kind, replace: bool) {
     let follow = follow_fixture_with_rows(true).await;
     follow.chain.write().unwrap().truncate(3);
@@ -1334,6 +1343,7 @@ async fn external_prepared_file_change_is_refused(kind: Kind, replace: bool) {
     follow.server.abort();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_external_table_changed_after_preparation_cannot_activate() {
     external_prepared_file_change_is_refused(Kind::RecentTable, false).await;
@@ -1357,6 +1367,7 @@ async fn an_external_runtime_replaced_after_preparation_cannot_activate() {
     external_prepared_file_change_is_refused(Kind::RecentRuntime, true).await;
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn bootstrap_corruption_withdraws_until_a_verified_replacement_is_published() {
     use crate::history::validator::{Event, Identity};
@@ -1594,6 +1605,7 @@ async fn an_inherited_candidate_cannot_clear_an_unrecorded_integrity_failure() {
     follow.server.abort();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn preparation_refuses_truncation_and_retargeted_store_links() {
     use transparent_shared::publication::{RestoreRecord, PREPARATION_FILE, RESTORE_FILE};

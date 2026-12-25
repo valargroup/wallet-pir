@@ -212,7 +212,7 @@ async fn publish_candidate(
     }
     Ok(())
 }
-#[cfg(all(test, feature = "fixtures"))]
+#[cfg(all(test, feature = "fixtures", feature = "qualification-tests"))]
 async fn prepare_candidate<'a>(
     config: &'a Config,
     rpc: &'a NodeClient,
@@ -372,6 +372,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "qualification-tests")]
     async fn prepare_follow<'a>(
         config: &'a Config,
         rpc: &'a NodeClient,
@@ -381,24 +382,16 @@ mod tests {
         Input<crate::host_engine::PreparedPublication<preparation::HistoryPreparation<'a>>>,
         BoxError,
     > {
-        #[cfg(not(feature = "qualification-tests"))]
-        {
-            return prepare_candidate(config, rpc, authority, work, two_script_seal, None, None)
-                .await;
-        }
-        #[cfg(feature = "qualification-tests")]
-        {
-            prepare_candidate(
-                config,
-                rpc,
-                authority,
-                work,
-                DecoupledPolicy::for_geometry,
-                Some(config.archive_geometry.clone()),
-                Some(config.recent_from),
-            )
-            .await
-        }
+        prepare_candidate(
+            config,
+            rpc,
+            authority,
+            work,
+            DecoupledPolicy::for_geometry,
+            Some(config.archive_geometry.clone()),
+            Some(config.recent_from),
+        )
+        .await
     }
     type Chain = Arc<RwLock<Vec<Vec<u8>>>>;
     struct MockNode {
@@ -1139,6 +1132,7 @@ mod tests {
         #[cfg_attr(not(feature = "qualification-tests"), allow(dead_code))]
         node: Arc<MockNode>,
     }
+    #[cfg(feature = "qualification-tests")]
     async fn follow_fixture() -> Follow {
         follow_fixture_with_rows(false).await
     }

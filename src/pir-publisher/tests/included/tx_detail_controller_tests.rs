@@ -6,9 +6,11 @@ use super::*;
 use crate::tx_detail::fixture::{self, chain_records};
 #[cfg(feature = "qualification-tests")]
 use crate::tx_detail::fixture::{block_hash, chain_sources};
+use crate::tx_detail::offline::plan_start;
+#[cfg(feature = "qualification-tests")]
+use crate::tx_detail::offline::verify;
 #[cfg(feature = "qualification-tests")]
 use crate::tx_detail::offline::{bench_recent, synthetic_records};
-use crate::tx_detail::offline::{plan_start, verify};
 use crate::tx_detail::publisher::{bootstrap, SEALED_DIR};
 #[cfg(feature = "qualification-tests")]
 use crate::tx_detail::publisher::{verify_dir, CANDIDATE_PREFIX};
@@ -112,6 +114,7 @@ fn identities(seals: &[SealRecord]) -> Vec<SealIdentity> {
         .collect()
 }
 
+#[cfg(feature = "qualification-tests")]
 fn listing(dir: &Path) -> BTreeSet<String> {
     std::fs::read_dir(dir)
         .unwrap()
@@ -844,6 +847,7 @@ fn plan_start_leaves_room_for_bootstrap_and_replay_seals() {
     assert!(plan_start(&store, &params, 50, 50, 6).is_err());
 }
 
+#[cfg(feature = "qualification-tests")]
 #[test]
 fn verify_reproduces_a_running_root() {
     let through = if cfg!(feature = "qualification-tests") {
@@ -982,6 +986,7 @@ async fn prepare_active(
         .await
 }
 
+#[cfg(feature = "qualification-tests")]
 fn preparation_file(root: &Path) -> PathBuf {
     root.join(transparent_shared::tx_detail::distribution::PREPARATION_FILE)
 }
@@ -1024,6 +1029,7 @@ async fn a_restarted_display_publisher_adopts_its_saved_preparation() {
     .unwrap();
 }
 
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_checks_whatever_its_saved_preparation_does_not_vouch_for() {
     let temp = tempfile::tempdir().unwrap();
@@ -1075,6 +1081,7 @@ async fn a_restart_checks_whatever_its_saved_preparation_does_not_vouch_for() {
 
 /// A fresh process restoring `root`: it adopts any saved preparation, then
 /// prepares the active publication. Returns it and that preparation's checks.
+#[cfg(feature = "qualification-tests")]
 async fn restart(
     root: &Path,
     temp: &Path,
