@@ -275,6 +275,7 @@ HINT_GRAPH_PINS = (
 )
 
 PRODUCT_HOST_FEATURES = {
+    'recovery-witness': 'pir-e2e-tests/recovery-witness',
     'enhance': 'pir-e2e-tests/enhance-fast',
     'transparent': 'pir-e2e-tests/transparent-tests',
     'status': 'pir-publisher/status-tests',
@@ -283,6 +284,7 @@ PRODUCT_HOST_FEATURES = {
 # A fast target that requires one of these is compiled only for a diff that
 # touches that product. Shared crates never receive them.
 PRODUCT_FEATURE_GATES = {
+    'recovery-witness': 'recovery-witness',
     'enhance-fast': 'enhance',
     'enhance-tests': 'enhance',
     'transparent-tests': 'transparent',
@@ -290,7 +292,7 @@ PRODUCT_FEATURE_GATES = {
     'wallet-recovery-tests': 'transparent',
 }
 
-PACKAGE_PRODUCTS = ('enhance', 'status', 'transparent', 'receiver')
+PACKAGE_PRODUCTS = ('enhance', 'status', 'transparent', 'receiver', 'recovery-witness')
 
 
 def product_of_package(package):
@@ -373,6 +375,8 @@ def products_for_host_path(package, path):
         stem = repo_path[:-3] if repo_path.endswith('.rs') else repo_path
         if path == repo_path or path.startswith(stem + '/'):
             matched.append(gates)
+    if path.startswith(root + '/src/recovery_witness/'):
+        return {'recovery-witness'}
     if matched:
         return set().union(*matched)
     if path.startswith(root + '/tests/'):
@@ -589,16 +593,13 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     # ci_hint enables enhance-fast. That feature stays on its own command so
     # the stable command can keep a feature set that does not change with the
     # diff. History and detail are not on this command.
-    hint_identity = ('pir-e2e-tests', 'ci_hint')
-    compile_hint = hint_identity in compile_integrations
-    if compile_hint:
-        compile_integrations.remove(hint_identity)
     expected_integrations = {item for item in compile_integrations if item[0] in run_packages}
-    if compile_hint and hint_identity[0] in run_packages:
-        expected_integrations.add(hint_identity)
     integration_names = {target for _, target in compile_integrations}
-    if compile_hint:
-        integration_names.add(hint_identity[1])
+    hint = ('pir-e2e-tests', 'ci_hint')
+    recovery = ('pir-e2e-tests', 'recovery_follow')
+    compile_hint = hint in compile_integrations
+    compile_recovery = recovery in compile_integrations
+    compile_integrations.difference_update({hint, recovery})
     # Name collisions are checked for every compiled root. Campaign targets of
     # an anchor must not be pulled in by another package's fast name.
     collisions = {(name, target) for name in compile_packages
@@ -678,6 +679,11 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                          *[arg for name in hint_packages for arg in ('-p', name)], '--lib',
                          '--test', 'ci_hint', '--test', 'operator',
                          '--features', ','.join(sorted(features))])
+    if compile_recovery:
+        # Keep the simulated node and the two recovery hosts out of other products' builds.
+        commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options,
+                         '-p', 'pir-e2e-tests', '--test', 'recovery_follow',
+                         '--features', PRODUCT_HOST_FEATURES['recovery-witness']])
     if not commands:
         return
     # Qualification controls cannot expand a routine correctness fixture.

@@ -104,6 +104,7 @@ CHAIN_READER_EDGES = {
 }
 # Protocol framing packages that must not acquire chain or wallet behaviour.
 PURE = {
+    'recovery-witness-shared',
     'receiver-pir-server',
     'pir-observability', 'pir-control', 'pir-runtime',
     'transparent-shared', 'pir-query-server',
@@ -113,11 +114,11 @@ PURE = {
 # Serving libraries and the chain reading, ingestion and application packages
 # they must never reach. Each product's applications compose its serving library;
 # the shared raw PIR runtime they call is held to the same rule.
-SERVING = {'enhance-shared', 'status-shared', 'transparent-shared',
+SERVING = {'recovery-witness-shared', 'enhance-shared', 'status-shared', 'transparent-shared',
            'pir-runtime', 'pir-serving', 'pir-cuda'}
 INGESTION = {
     'pir-publisher', 'pir-pipeline', 'pir-node-rpc', 'zakura-server-chain', 'enhance-publisher',
-    'receiver-indexer', 'recovery-witness-server',
+    'receiver-indexer', 'recovery-witness-publisher',
     'transparent-publisher', 'status-publisher',
     # Optional publisher diagnostics make the tools package node-capable.
     'transparent-tools',
@@ -131,7 +132,7 @@ TOOLS = 'tools/'
 APPLICATIONS = {
     'pir-publisher', 'enhance-publisher', 'status-publisher', 'pir-query-server', 'pir-apm', 'enhance-pir-load-test', 'pir-monitor',
     'enhance-pir-client', 'native-certificate', 'transparent-publisher',
-    'transparent-tools', 'receiver-indexer', 'receiver-pir-server', 'recovery-witness-server',
+    'transparent-tools', 'receiver-indexer', 'receiver-pir-server', 'recovery-witness-publisher',
 }
 # The query-server host composes every product's serving code (its `transparent`
 # module serves Transparent directly). Through no dependency of any kind may it
@@ -139,7 +140,7 @@ APPLICATIONS = {
 QUERY_HOST = 'pir-query-server'
 QUERY_HOST_FORBIDDEN = {
     'pir-publisher', 'enhance-publisher', 'status-publisher', 'transparent-publisher',
-    'receiver-indexer', 'recovery-witness-server', 'zakura-server-chain', 'transparent-tools',
+    'receiver-indexer', 'recovery-witness-publisher', 'zakura-server-chain', 'transparent-tools',
 }
 # Shared packages consumed by a subset of products. A serving library of any other
 # product reaching one still crosses a product boundary.
@@ -205,6 +206,7 @@ TRANSPORT = {'tokio', 'tokio-stream', 'tokio-util', 'axum', 'axum-core', 'hyper'
 # Shared foundations and the host-only features that alone may reach TRANSPORT.
 HOST_FEATURES = {'pir-observability': {'http'}, 'pir-control': {'admission'}}
 RUNTIME_FREE = {
+    'recovery-witness-shared',
     'pir-publication', 'pir-runtime', 'pir-serving', 'pir-cuda', 'receiver-store', 'status-shared',
     'enhance-shared', 'enhance-publisher', 'status-publisher',
     'transparent-publisher', 'transparent-shared',
@@ -224,8 +226,7 @@ CODEC = 'zakura-pir-protocol'
 CODEC_FEATURE = 'receiver-crypto'
 CODEC_PACKAGES = {CODEC, 'zakura-pir-publisher'}
 # The note tree hash, which the canonical PIR packages use with their `recovery-witness`
-# feature. Only `recovery-witness-server` selects that feature. Workspace metadata unifies
-# it into every package, so `main` checks the query host's own graph for it.
+# feature. Workspace metadata unifies the feature across consumers.
 NOTE_TREE = 'zakura-recovery-tree'
 # The canonical PIR primitive and protocol packages wallet-libraries owns. A pure
 # package may consume them; their own graphs are checked like the package's.
@@ -350,7 +351,7 @@ def manifests(root=ROOT):
 
 
 # Serving libraries; `pir-query-server` is their only executable entrypoint.
-SERVING_LIBRARIES = ('receiver-pir-server',
+SERVING_LIBRARIES = ('receiver-pir-server', 'recovery-witness-shared', 'recovery-witness-publisher',
                      'enhance-publisher', 'status-publisher', 'transparent-publisher')
 
 
@@ -555,6 +556,11 @@ def resolved_violations(metadata, *, workspace_unified=False):
     """
     packages = {p['id']: p for p in metadata['packages']}
     nodes = {n['id']: n for n in metadata['resolve']['nodes']}
+    # Cargo also unifies the protocol features of products in one query host.
+    # Check the other products again without recovery below.
+    recovery_host = any(p['name'] == QUERY_HOST and p['source'] is None
+                        and 'recovery-witness' in nodes[key].get('features', [])
+                        for key, p in packages.items())
     problems = set()
     for root_id, package in packages.items():
         if package['name'] == SYNC_MANAGER and package['source'] is None:
@@ -621,9 +627,8 @@ def resolved_violations(metadata, *, workspace_unified=False):
             # resolve without those features and receive no exemption.
             client_fixture = (library and target['name'] == 'zakura-pir-client'
                               and 'testing' in nodes[current].get('features', []))
-            # The same goes for the note tree hash of the recovery witness service, which the
-            # standalone query host is checked for with all its features.
-            note_tree = library and workspace_unified and target['name'] == NOTE_TREE
+            note_tree = (library and target['name'] == NOTE_TREE
+                         and (workspace_unified or recovery_host or package['name'] == 'recovery-witness-shared'))
             through_codec = through_codec or codec or client_fixture
             if current != root_id:
                 if (target['name'] in NODE
@@ -882,7 +887,9 @@ def main(argv=None):
         problems += resolved_violations(standalone_metadata(RECEIVER))
         # The query host selects wallet-libraries packages through its product features.
         host_features = next(p['features'] for p in packages if p['name'] == QUERY_HOST)
-        problems += resolved_violations(standalone_metadata({QUERY_HOST}, {QUERY_HOST: host_features}))
+        other_features = [f for f in host_features if f != 'recovery-witness']
+        for selected in (host_features, other_features):
+            problems += resolved_violations(standalone_metadata({QUERY_HOST}, {QUERY_HOST: selected}))
         for name in ('enhance-shared', 'pir-query-server'):
             problems += cpu_graph_violations(standalone_metadata({name}))
         problems += database_reader_violations(standalone_metadata(set(DATABASE_FREE)))

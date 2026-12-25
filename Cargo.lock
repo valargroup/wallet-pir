@@ -2778,30 +2778,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "recovery-witness-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "blake2s_simd",
- "clap",
- "futures-util",
- "hex",
- "pir-control",
- "reqwest",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "zakura-pir-client",
- "zakura-pir-publisher",
- "zakura-pir-query-server",
- "zakura-server-chain",
-]
-
-[[package]]
 name = "recovery-witness-shared"
 version = "0.1.0"
 dependencies = [

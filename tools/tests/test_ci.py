@@ -317,7 +317,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(boundary.resolved_violations(metadata, workspace_unified=True),
                          ['receiver-pir-server: resolves zakura-orchard'])
 
-    def test_the_note_tree_is_excused_only_where_the_workspace_unifies_features(self):
+    def test_only_recovery_or_workspace_unification_allows_the_note_tree(self):
         def node(name, deps=()):
             return {'id': name, 'deps': [{'pkg': d, 'dep_kinds': [{'kind': None}]} for d in deps]}
         library = 'git+https://github.com/zakura-core/wallet-libraries'
@@ -332,6 +332,11 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(boundary.resolved_violations(metadata, workspace_unified=True), [])
         self.assertEqual(boundary.resolved_violations(metadata),
                          ['pir-query-server: resolves zakura-recovery-tree'])
+        metadata['resolve']['nodes'][0]['features'] = ['recovery-witness']
+        self.assertEqual(boundary.resolved_violations(metadata), [])
+        metadata['packages'][0]['name'] = 'pir-control'
+        self.assertEqual(boundary.resolved_violations(metadata),
+                         ['pir-control: resolves zakura-recovery-tree'])
 
     def test_client_fixture_unification_still_rejects_production_crypto_and_nodes(self):
         def node(name, deps=(), features=()):

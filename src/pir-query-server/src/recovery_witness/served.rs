@@ -68,3 +68,54 @@ impl Served {
         self.state().retain(|(v, _)| !ids.contains(&v.id));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pir_publication::ObjectReference;
+    use recovery_witness_shared::protocol::{self, Pool};
+    use std::time::Duration;
+    use zakura_pir_publisher::recovery_witness::NoteTree;
+
+    #[tokio::test(start_paused = true)]
+    async fn replacement_expires_once_and_withdrawal_fences_in_flight_work() {
+        let mut tree = NoteTree::new("Mainnet", Pool::Ironwood).unwrap();
+        tree.append(0, &[[7; 32]; 256]).unwrap();
+        let built = tree.rows().unwrap().build().unwrap();
+        let table = built.table();
+        let active = Arc::new(Table {
+            rows: Rows {
+                manifest: table.manifest.encode().unwrap(),
+                data: ObjectReference::for_bytes(&table.data),
+            },
+            server: Server::new(protocol::Table {
+                manifest: table.manifest.clone(),
+                data: table.data.clone(),
+            })
+            .unwrap(),
+        });
+        let view = |n, table| View {
+            id: ViewIdentity([n; 32]),
+            block: (u32::from(n), [n; 32]),
+            notes: 256,
+            bytes: Bytes::new(),
+            table,
+        };
+        let served = Served::default();
+        served.publish(view(1, Some(active.clone())));
+        served.publish(view(2, Some(active.clone())));
+        assert_eq!(served.subjects().len(), 1);
+        let in_flight = served.table(&active.server.id()).unwrap();
+        served.publish(view(3, None));
+        tokio::time::advance(Duration::from_secs(599)).await;
+        assert!(served.live(&in_flight));
+        served.publish(view(4, None));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!served.live(&in_flight));
+
+        served.publish(view(5, Some(active.clone())));
+        served.invalidate(&[ViewIdentity([5; 32])]);
+        assert!(served.head().is_none());
+        assert!(!served.live(&active));
+    }
+}

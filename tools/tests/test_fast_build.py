@@ -605,6 +605,12 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(self._command_parts(builds[1])[0], ['pir-e2e-tests', 'pir-query-server'])
         self.assertIn('--lib', builds[1])
 
+    def test_recovery_node_fixture_is_compiled_separately(self):
+        builds = self._cargo_tests(['pir-e2e-tests'], products={'recovery-witness'})
+        stable, recovery = builds
+        self.assertNotIn('recovery_follow', self._command_parts(stable)[2])
+        self.assertEqual(self._command_parts(recovery)[2:], (['recovery_follow'], ['pir-e2e-tests/recovery-witness']))
+
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.
         builds = self._cargo_tests(
@@ -684,16 +690,18 @@ class DiffProductTests(unittest.TestCase):
         self.assertEqual(diff_products(packages, ['src/transparent/transparent-publisher/Cargo.toml']),
                          frozenset({'transparent'}))
         self.assertEqual(diff_products(packages, ['crates/deleted/Cargo.toml']),
-                         frozenset({'enhance', 'status', 'transparent'}))
+                         frozenset({'enhance', 'status', 'transparent', 'recovery-witness'}))
         self.assertEqual(diff_products(packages, ['tools/pir-e2e-tests/tests/ci_hint.rs']),
                          frozenset({'enhance'}))
         self.assertEqual(diff_products(packages, ['tools/pir-e2e-tests/tests/shard_filters.rs']),
                          frozenset({'transparent'}))
         self.assertEqual(diff_products(packages, ['tools/pir-e2e-tests/tests/support/mod.rs']),
-                         frozenset({'enhance', 'transparent'}))
+                         frozenset({'enhance', 'transparent', 'recovery-witness'}))
+        self.assertEqual(diff_products(packages, ['src/pir-query-server/src/recovery_witness/sync.rs']),
+                         frozenset({'recovery-witness'}))
         self.assertEqual(diff_products(packages, ['tools/ci/fast_build.py']), frozenset())
         self.assertEqual(diff_products(packages, ['Cargo.toml']),
-                         frozenset({'enhance', 'status', 'transparent'}))
+                         frozenset({'enhance', 'status', 'transparent', 'recovery-witness'}))
         self.assertEqual(diff_products(packages, ['src/receiver/receiver-store/src/lib.rs']), frozenset())
 
 

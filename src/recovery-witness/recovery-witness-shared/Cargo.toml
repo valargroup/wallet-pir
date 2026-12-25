@@ -3,6 +3,7 @@ name = "recovery-witness-shared"
 version = "0.1.0"
 edition = "2024"
 publish = false
+autobins = false
 license = "MIT OR Apache-2.0"
 
 [dependencies]

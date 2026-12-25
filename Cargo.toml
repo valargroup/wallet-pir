@@ -7,7 +7,6 @@ members = [
     "src/receiver/receiver-store",
     "src/receiver/receiver-indexer",
     "src/receiver/receiver-pir-server",
-    "src/recovery-witness/recovery-witness-server",
     "src/recovery-witness/recovery-witness-shared",
     "src/recovery-witness/recovery-witness-publisher",
     "src/shared/pir-observability",

@@ -272,3 +272,59 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_build_cannot_restore_a_withdrawn_or_restarted_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            Distribution::open(
+                dir.path().to_owned(),
+                Network::Mainnet,
+                NodeClient::new("http://127.0.0.1:1".into(), None).unwrap(),
+            )
+            .unwrap()
+        };
+        let distribution = open();
+        let last = StoredBlock {
+            height: 3_428_143,
+            hash: [3; 32],
+            notes: 0,
+        };
+        let descriptor = distribution.descriptor(&last);
+        let tree = NoteTree::new("Mainnet", crate::Pool::Ironwood).unwrap();
+        let mut table = None;
+        let build = Export {
+            distribution: distribution.clone(),
+            descriptor,
+            tree: &tree,
+            table: &mut table,
+            stop: Shutdown::default(),
+        };
+        assert!(
+            build
+                .check_current(distribution.authority.lock().unwrap().current())
+                .is_ok()
+        );
+        let wrong = ChainObservation {
+            genesis: hash::display(&Network::Testnet.chain().genesis_hash()),
+            tip: crate::block(&last),
+            pass: 1,
+        };
+        assert!(distribution.check_network(&wrong).is_err());
+        assert!(
+            build
+                .check_current(distribution.authority.lock().unwrap().current())
+                .is_err()
+        );
+        let restarted = open();
+        assert!(
+            build
+                .check_current(restarted.authority.lock().unwrap().current())
+                .is_err()
+        );
+    }
+}

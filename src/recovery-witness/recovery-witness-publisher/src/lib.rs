@@ -79,49 +79,80 @@ pub fn configure<E: PublisherExecutor + IngestionExecutor>(
             rule: ReadinessRule::Body(ready),
         }],
     };
-    Ok(PublisherDefinition::new("recovery_witness",resources,move |context|async move{
-        let feed=context.chain.ok_or("missing recovery chain feed")?;
-        pir_pipeline::publisher::dedicated_runtime("recovery-witness",move ||async move {
-            let _lock=pir_pipeline::service::lock(&config.data_dir)?;
-            let network=config.network;
-            let first=network.chain().ironwood_activation();
-            let dir=config.data_dir.join(network.name());
-            let (store,leaves)=Store::open(&dir,first)?;
-            let mut tree=NoteTree::new(network.name(),Pool::Ironwood)?;
-            tree.append(0,&leaves)?;
-            drop(leaves);
-            let rpc=NodeClient::new(chain.rpc_url,chain.rpc_cookie.as_deref())?.with_request_id("recovery-witness");
-            let distribution=Distribution::open(dir,network,rpc.clone())?;
-            let stop=context.shutdown;
-            let writer=Writer{rpc,tree,store,first,table:None,distribution:distribution.clone(),executor:executor.clone(),stop:stop.clone()};
-            let router=axum::Router::new().nest(PREFIX.trim_end_matches('/'),distribution.router());
-            let serving=async {
-                let result=tokio::select!{r=context.http.serve(config.bind,router)=>r, _=stop.cancelled()=>Ok(())};
-                stop.request();
-                result
-            };
-            let guarding=async {
-                let result=guard(distribution,feed.clone(),stop.clone()).await;
-                stop.request();
-                result
-            };
-            let writing=async {
-                let result=executor.ingest(writer,feed.clone(),stop.clone()).await;
-                stop.request();
-                result
-            };
-            let (http,guard,write)=tokio::join!(serving,guarding,writing);
-            http?;
-            guard?;
-            write
-        }).await
-    }).following_chain())
+    Ok(
+        PublisherDefinition::new("recovery_witness", resources, move |context| {
+            pir_pipeline::publisher::dedicated_runtime("recovery-witness", move || {
+                run(config, chain, executor, context)
+            })
+        })
+        .following_chain(),
+    )
+}
+
+async fn run<E: PublisherExecutor + IngestionExecutor>(
+    config: Config,
+    chain: ChainSettings,
+    executor: E,
+    context: pir_pipeline::publisher::ServiceContext<axum::Router>,
+) -> Result<()> {
+    let feed = context.chain.ok_or("missing recovery chain feed")?;
+    let _lock = pir_pipeline::service::lock(&config.data_dir)?;
+    let network = config.network;
+    let first = network.chain().ironwood_activation();
+    let dir = config.data_dir.join(network.name());
+    let (store, leaves) = Store::open(&dir, first)?;
+    let mut tree = NoteTree::new(network.name(), Pool::Ironwood)?;
+    check_size(store.notes())?;
+    tree.append(0, &leaves)?;
+    drop(leaves);
+
+    let rpc = NodeClient::new(chain.rpc_url, chain.rpc_cookie.as_deref())?
+        .with_request_id("recovery-witness");
+    let distribution = Distribution::open(dir, network, rpc.clone())?;
+    let stop = context.shutdown;
+    let writer = Writer {
+        rpc,
+        tree,
+        store,
+        first,
+        table: None,
+        journal_dirty: false,
+        distribution: distribution.clone(),
+        executor: executor.clone(),
+        stop: stop.clone(),
+    };
+    let router = axum::Router::new().nest(PREFIX.trim_end_matches('/'), distribution.router());
+    let serving = async {
+        let result = tokio::select! {
+            r = context.http.serve(config.bind, router) => r,
+            _ = stop.cancelled() => Ok(()),
+        };
+        stop.request();
+        result
+    };
+    let guarding = async {
+        let result = guard(distribution, feed.clone(), stop.clone()).await;
+        stop.request();
+        result
+    };
+    let writing = async {
+        let result = executor.ingest(writer, feed.clone(), stop.clone()).await;
+        stop.request();
+        result
+    };
+    let (http, guard, write) = tokio::join!(serving, guarding, writing);
+    http?;
+    guard?;
+    write
 }
 
 /// Keep checking the active block during slow table builds or backfill.
 async fn guard(distribution: Distribution, mut feed: ChainFeed, stop: Shutdown) -> Result<()> {
     loop {
-        tokio::select! {_=stop.cancelled()=>return Ok(()),r=feed.observations.changed()=>r?}
+        tokio::select! {
+            _ = stop.cancelled() => return Ok(()),
+            changed = feed.observations.changed() => changed?,
+        }
         let Some(observation) = feed.observations.borrow_and_update().clone() else {
             continue;
         };
@@ -146,6 +177,9 @@ struct Writer<E> {
     tree: NoteTree,
     store: Store,
     first: u32,
+    // A failed mutation may leave the files and the tree at different heights.
+    // Only reopening the store can establish the last complete block again.
+    journal_dirty: bool,
     table: Option<(BuiltTable, Rows)>,
     distribution: Distribution,
     executor: E,
@@ -187,10 +221,10 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         self.distribution.check_network(o)
     }
     async fn withdraw_above(&mut self, keep: Option<&BlockId>) -> Result<()> {
-        if let Some((sequence, (height, _))) = self.distribution.current_block() {
-            if keep.is_none_or(|k| k.height < u64::from(height)) {
-                self.distribution.withdraw(Some(sequence))?;
-            }
+        if let Some((sequence, (height, _))) = self.distribution.current_block()
+            && keep.is_none_or(|k| k.height < u64::from(height))
+        {
+            self.distribution.withdraw(Some(sequence))?;
         }
         Ok(())
     }
@@ -200,8 +234,10 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
             None => self.first,
         };
         let groups = self.tree.tree().full_groups();
+        self.journal_dirty = true;
         self.store.cut_from(from)?;
         self.tree.truncate(self.store.notes())?;
+        self.journal_dirty = false;
         if self.tree.tree().full_groups() != groups {
             self.table = None;
         }
@@ -244,8 +280,10 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
             blocks.push(stored);
             previous = Some(stored);
         }
+        self.journal_dirty = true;
         self.store.append(&blocks, &hashes)?;
         self.tree.append(first, &hashes)?;
+        self.journal_dirty = false;
         Ok(())
     }
     async fn caught_up(&mut self, observation: &ChainObservation) -> Result<()> {
@@ -272,7 +310,10 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
             .await
     }
     fn failed(&mut self, error: &Error) -> pir_pipeline::FailurePolicy {
-        tracing::warn!(%error,"recovery ingestion or publication deferred");
+        if self.journal_dirty {
+            return pir_pipeline::FailurePolicy::Stop;
+        }
+        tracing::warn!(%error, "recovery ingestion or publication deferred");
         pir_pipeline::FailurePolicy::NextPoll
     }
 }

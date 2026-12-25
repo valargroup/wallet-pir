@@ -102,9 +102,16 @@ mod tests {
     use serde_json::json;
     #[test]
     fn a_replica_uses_only_the_publisher_and_its_own_cache() {
-        let mut value = json!({"management_listen":"127.0.0.1:8812","public_listen":"127.0.0.1:8813",
-            "recovery_witness":{"enabled":true,"settings":{"state_dir":"/cache/recovery","genesis":vec![1u8;32],
-            "activation_height":3428143,"publisher":"https://publisher.test"}}});
+        let mut value = json!({
+            "management_listen": "127.0.0.1:8812",
+            "public_listen": "127.0.0.1:8813",
+            "recovery_witness": {"enabled": true, "settings": {
+                "state_dir": "/cache/recovery",
+                "genesis": vec![1u8; 32],
+                "activation_height": 3_428_143,
+                "publisher": "https://publisher.test"
+            }}
+        });
         let config: Config = serde_json::from_value(value.clone()).unwrap();
         config.validate().unwrap();
         value["recovery_witness"]["settings"]["rpc_url"] = json!("http://localhost");
