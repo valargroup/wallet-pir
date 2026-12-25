@@ -1,0 +1,64 @@
+//! Check that the wallet endpoint can answer an encrypted lookup of a known note.
+//! A deployment probe has no independent chain source and cannot prove tip freshness.
+use std::time::Duration;
+use zakura_pir_client::recovery_witness::{transport, Error, Leaf, Pool};
+
+struct Http(reqwest::Client);
+
+fn failure(error: reqwest::Error) -> Error {
+    Error::Transport(error.without_url().to_string())
+}
+
+async fn read(request: reqwest::RequestBuilder, limit: usize) -> Result<Vec<u8>, Error> {
+    let mut response = request.send().await.map_err(failure)?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(Error::Transport(response.status().to_string()));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failure)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(Error::Malformed);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+impl transport::Transport for Http {
+    async fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+        read(self.0.get(url), limit).await
+    }
+
+    async fn post(&self, url: &str, body: Vec<u8>, limit: usize) -> Result<Vec<u8>, Error> {
+        read(self.0.post(url).body(body), limit).await
+    }
+}
+
+pub async fn verify(
+    origin: &str,
+    position: u32,
+    leaf: &Leaf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let http = Http(
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()?,
+    );
+    let head = transport::head(origin, &http, "Mainnet", Pool::Ironwood).await?;
+    let client = transport::open(origin, &http, &head, "Mainnet")
+        .await?
+        .ok_or("no recovery table")?;
+    let group = head.layout().group_of(position);
+    let rows = transport::fetch(origin, &http, &client, [group]).await?;
+    let siblings = head.check_row(
+        position,
+        leaf,
+        rows.get(&group).ok_or("missing recovery row")?,
+    )?;
+    let path = head.path(position, leaf, Some(&siblings))?;
+    if Some(path.root(leaf)?) != head.root() {
+        return Err("recovery path differs from the served root".into());
+    }
+    Ok(())
+}

@@ -486,7 +486,7 @@ impl Wallet {
         transport::open(&self.origin, &self.http, head, NETWORK).await
     }
 
-    fn leaf(&self, position: u32) -> Leaf {
+    pub fn leaf(&self, position: u32) -> Leaf {
         let note = self.chain.lock().unwrap().notes[position as usize];
         Leaf::ironwood(&note.cmx, &note.nullifier)
     }
