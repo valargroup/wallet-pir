@@ -13,8 +13,8 @@ their serving code runs in the root host. Transparent serving primitives live
 in `transparent-shared`. Product publisher crates are libraries only. Run their services through
 `pir-publisher` and `pir-query-server`; maintenance uses `pir-publisher`
 subcommands, and product features are selected independently.
-The note paths prototype is the exception: `note-paths-server` under
-`src/note-paths/` follows the chain and serves wallets in one process of its own.
+The recovery witness prototype is the exception: `recovery-witness-server` under
+`src/recovery-witness/` follows the chain and serves wallets in one process of its own.
 
 ## Toolchain, build and run
 

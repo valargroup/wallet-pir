@@ -11,7 +11,7 @@ member unifies features into the reader, prove that:
 - each product feature activates only its own adapter, and only `receiver`
   resolves receiver recovery;
 - the RocksDB reader's public surface needs no node type;
-- the production RPC reader and the Transparent, Enhance, Status and note paths
+- the production RPC reader and the Transparent, Enhance, Status and recovery witness
   readers compile no typed transaction decoder (`zakura-primitives`) or shielded
   proving backend: they read transactions with the borrowed wire reader. The
   Receiver reader keeps Orchard to check Ironwood tree roots, and the node
@@ -40,7 +40,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 READER = 'zakura-server-chain'
 READER_DIR = ROOT / 'src/shared/pir-chain'
-PRODUCTS = ('transparent', 'enhance', 'status', 'receiver', 'note-paths')
+PRODUCTS = ('transparent', 'enhance', 'status', 'receiver', 'recovery-witness')
 # The Zakura node's crates and its database.
 NODE = {
     'zakura-chain', 'zakura-consensus', 'zakura-header-chain', 'zakura-mmr-tree',
@@ -160,7 +160,7 @@ fn main() {
 '''
 
 PUBLIC_TYPES = {'transparent': 'TransparentBlock', 'enhance': 'EnhanceBlock',
-                'status': 'StatusBlock', 'receiver': 'ReceiverBlock', 'note-paths': 'NoteBlock'}
+                'status': 'StatusBlock', 'receiver': 'ReceiverBlock', 'recovery-witness': 'NoteBlock'}
 
 
 def consumers():

@@ -117,12 +117,12 @@ SERVING = {'enhance-shared', 'status-shared', 'transparent-shared',
            'pir-runtime', 'pir-serving', 'pir-cuda'}
 INGESTION = {
     'pir-publisher', 'pir-pipeline', 'pir-node-rpc', 'zakura-server-chain', 'enhance-publisher',
-    'receiver-indexer', 'note-paths-server',
+    'receiver-indexer', 'recovery-witness-server',
     'transparent-publisher', 'status-publisher',
     # Optional publisher diagnostics make the tools package node-capable.
     'transparent-tools',
 }
-PRODUCTS = ('src/enhance/', 'src/status/', 'src/transparent/', 'src/receiver/', 'src/note-paths/')
+PRODUCTS = ('src/enhance/', 'src/status/', 'src/transparent/', 'src/receiver/', 'src/recovery-witness/')
 SHARED = 'src/shared/'
 # Development and operations tools consume product libraries, never the reverse.
 TOOLS = 'tools/'
@@ -131,7 +131,7 @@ TOOLS = 'tools/'
 APPLICATIONS = {
     'pir-publisher', 'enhance-publisher', 'status-publisher', 'pir-query-server', 'pir-apm', 'enhance-pir-load-test', 'pir-monitor',
     'enhance-pir-client', 'native-certificate', 'transparent-publisher',
-    'transparent-tools', 'receiver-indexer', 'receiver-pir-server', 'note-paths-server',
+    'transparent-tools', 'receiver-indexer', 'receiver-pir-server', 'recovery-witness-server',
 }
 # The query-server host composes every product's serving code (its `transparent`
 # module serves Transparent directly). Through no dependency of any kind may it
@@ -139,7 +139,7 @@ APPLICATIONS = {
 QUERY_HOST = 'pir-query-server'
 QUERY_HOST_FORBIDDEN = {
     'pir-publisher', 'enhance-publisher', 'status-publisher', 'transparent-publisher',
-    'receiver-indexer', 'note-paths-server', 'zakura-server-chain', 'transparent-tools',
+    'receiver-indexer', 'recovery-witness-server', 'zakura-server-chain', 'transparent-tools',
 }
 # Shared packages consumed by a subset of products. A serving library of any other
 # product reaching one still crosses a product boundary.
@@ -223,8 +223,8 @@ RECEIVER = {'receiver-pir-server'}
 CODEC = 'zakura-pir-protocol'
 CODEC_FEATURE = 'receiver-crypto'
 CODEC_PACKAGES = {CODEC, 'zakura-pir-publisher'}
-# The note tree hash, which the canonical PIR packages use with their `note-paths`
-# feature. Only `note-paths-server` selects that feature. Workspace metadata unifies
+# The note tree hash, which the canonical PIR packages use with their `recovery-witness`
+# feature. Only `recovery-witness-server` selects that feature. Workspace metadata unifies
 # it into every package, so `main` checks the query host's own graph for it.
 NOTE_TREE = 'zakura-recovery-tree'
 # The canonical PIR primitive and protocol packages wallet-libraries owns. A pure
@@ -621,7 +621,7 @@ def resolved_violations(metadata, *, workspace_unified=False):
             # resolve without those features and receive no exemption.
             client_fixture = (library and target['name'] == 'zakura-pir-client'
                               and 'testing' in nodes[current].get('features', []))
-            # The same goes for the note tree hash of the note paths service, which the
+            # The same goes for the note tree hash of the recovery witness service, which the
             # standalone query host is checked for with all its features.
             note_tree = library and workspace_unified and target['name'] == NOTE_TREE
             through_codec = through_codec or codec or client_fixture

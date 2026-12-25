@@ -1,12 +1,12 @@
-//! Runs the note paths service. See the package README.
+//! Runs the recovery witness service. See the package README.
 use anyhow::Context;
 use clap::Parser;
-use note_paths_server::{Config, Network, POLL, run};
+use recovery_witness_server::{Config, Network, POLL, run};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use zakura_server_chain::NodeClient;
 
-/// Follows the chain and serves Ironwood note paths with private queries.
+/// Follows the chain and serves Ironwood recovery witnesses with private queries.
 #[derive(Parser)]
 struct Args {
     /// Address for the wallets' requests. The service speaks plain HTTP.
@@ -40,7 +40,7 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let config = Config {
         node: NodeClient::new(args.node_url, args.node_cookie.as_deref())?
-            .with_request_id("note-paths"),
+            .with_request_id("recovery-witness"),
         data_dir: args.data_dir,
         network: args.network,
         start_height: args
@@ -69,7 +69,7 @@ mod tests {
     fn an_unknown_network_is_refused() {
         let parse = |network| {
             Args::try_parse_from([
-                "note-paths-server",
+                "recovery-witness-server",
                 "--node-url=http://127.0.0.1:1",
                 "--data-dir=data",
                 "--network",

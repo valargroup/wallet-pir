@@ -11,7 +11,7 @@ use axum::{
 use pir_control::admission::{BodyError, Queue, read_body, spawn_admitted};
 use std::sync::Arc;
 use std::time::Duration;
-use zakura_pir_publisher::note_paths::{Error, HEADER_BYTES, MAGIC, MAX_ROWS, query_bytes};
+use zakura_pir_publisher::recovery_witness::{Error, HEADER_BYTES, MAGIC, MAX_ROWS, query_bytes};
 
 /// Queries answered at once. Each uses every core for a few milliseconds.
 const ANSWERING: usize = 4;
@@ -31,9 +31,9 @@ struct Service {
 
 pub fn router(served: Arc<Served>) -> Router {
     Router::new()
-        .route("/note-paths/v1/head", get(head))
-        .route("/note-paths/v1/public/:table", get(public))
-        .route("/note-paths/v1/query", post(query))
+        .route("/recovery-witness/v1/head", get(head))
+        .route("/recovery-witness/v1/public/:table", get(public))
+        .route("/recovery-witness/v1/query", post(query))
         .route("/health", get(health))
         .with_state(Service {
             served,

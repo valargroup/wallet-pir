@@ -1,4 +1,4 @@
-//! The note paths service's chain reads: what each Ironwood Action of a block adds to
+//! The recovery witness service's chain reads: what each Ironwood Action of a block adds to
 //! the note tree, in position order.
 use crate::NodeError;
 use crate::chain::Block;

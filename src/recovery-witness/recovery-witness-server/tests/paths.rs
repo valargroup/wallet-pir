@@ -5,7 +5,7 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use support::World;
-use zakura_pir_client::note_paths::Error;
+use zakura_pir_client::recovery_witness::Error;
 
 /// At every block, a new wallet gets the paths of old, recent and the newest notes, and a
 /// wallet that never stops asking gets every answer, also while a table is built.

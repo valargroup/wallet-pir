@@ -7,8 +7,8 @@ use futures_util::stream::{self, StreamExt};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
-use zakura_pir_publisher::note_paths::{BuiltTable, Leaf, NodeHash, NoteTree, TableRows};
-use zakura_pir_query_server::note_paths::server::Server;
+use zakura_pir_publisher::recovery_witness::{BuiltTable, Leaf, NodeHash, NoteTree, TableRows};
+use zakura_pir_query_server::recovery_witness::server::Server;
 use zakura_server_chain::{NodeClient, NodeError};
 
 /// Blocks read from the node at once, and written to disk together.

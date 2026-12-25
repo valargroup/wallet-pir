@@ -1,7 +1,7 @@
-//! A prototype service for Ironwood note paths: one process that follows the chain, keeps the
-//! note tree, and answers private queries for its rows from memory.
+//! A prototype service for Ironwood recovery witnesses: one process that follows the
+//! chain, keeps the note tree, and answers private queries for its rows from memory.
 //!
-//! The formats, the table and the query answers are wallet-libraries' note paths PIR. This
+//! The formats, the table and the query answers are wallet-libraries' recovery witness PIR. This
 //! package adds what it leaves to a service: reading blocks ([`follower`]), keeping the leaf
 //! hashes over a restart ([`store`]), deciding what is served ([`served`]), and HTTP
 //! ([`routes`]). See the README for how to run it.
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use zakura_pir_publisher::note_paths::{NoteTree, Pool};
+use zakura_pir_publisher::recovery_witness::{NoteTree, Pool};
 use zakura_server_chain::NodeClient;
 
 /// How often the node is asked for new blocks.

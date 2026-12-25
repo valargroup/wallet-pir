@@ -691,10 +691,10 @@ mod node {
 }
 
 /// Blocks with as many Ironwood Actions as a test asks for.
-#[cfg(feature = "note-paths")]
-pub mod note_paths {
+#[cfg(feature = "recovery-witness")]
+pub mod recovery_witness {
     use super::*;
-    use crate::note_paths::NoteAction;
+    use crate::recovery_witness::NoteAction;
     use std::sync::Arc;
     use zakura_chain::orchard::Action;
 

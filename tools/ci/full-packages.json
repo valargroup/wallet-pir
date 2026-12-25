@@ -11,7 +11,7 @@
     "pir-serving",
     "pir-cuda",
     "zakura-server-chain",
-    "note-paths-server"
+    "recovery-witness-server"
   ],
   "enhance": [
     "enhance-shared",

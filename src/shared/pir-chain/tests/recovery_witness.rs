@@ -3,8 +3,8 @@ use axum::{Json, Router, routing::post};
 use serde_json::{Value, json};
 use zakura_server_chain::{
     NodeClient, NodeError, hash,
-    note_paths::{NoteAction, NoteBlock, read_block},
-    testing::{note_paths::note_block, serve},
+    recovery_witness::{NoteAction, NoteBlock, read_block},
+    testing::{recovery_witness::note_block, serve},
 };
 
 const HEIGHT: u32 = 3_428_143;

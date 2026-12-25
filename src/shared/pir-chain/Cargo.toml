@@ -18,8 +18,8 @@ enhance = []
 status = []
 ## Receiver indexing; it checks Ironwood tree roots with Orchard's field encoding.
 receiver = ["dep:zakura-pir-protocol", "dep:orchard"]
-## Every Ironwood Action's note commitment and nullifier, for the note paths service.
-note-paths = []
+## Every Ironwood Action's note commitment and nullifier, for the recovery witness service.
+recovery-witness = []
 ## The node JSON-RPC client and its asynchronous reads, for service hosts and tools.
 rpc = ["dep:pir-node-rpc", "dep:reqwest", "dep:tokio"]
 ## Synthetic chain fixtures for service tests: raw blocks and transactions built
@@ -54,7 +54,7 @@ zcash_protocol = { package = "zakura-protocol", version = "7.0.0" }
 # It depends only on zakura-protocol and two hash crates, so reading transactions does
 # not compile the Sapling, Orchard or Halo2 stack. It checks framing, not curve points
 # or proofs.
-zcash_transaction_wire = { package = "zakura-transaction-wire", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "02a551fd1ff4e25df27b16ed9fe3eef0e326b95b" }
+zcash_transaction_wire = { package = "zakura-transaction-wire", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "629a14131c269da9e0599321d18a398d9c9b1ce9" }
 orchard = { package = "zakura-orchard", version = "7.0.0", default-features = false, features = ["std", "backend-halo2"], optional = true }
 # Pinned to the same revision as `zakura-chain`, and it must stay that way: the
 # `rocksdb` reader opens the node's database directly, so its format must match
@@ -80,8 +80,8 @@ name = "enhance"
 required-features = ["testing-node", "enhance"]
 
 [[test]]
-name = "note_paths"
-required-features = ["testing-node", "note-paths"]
+name = "recovery_witness"
+required-features = ["testing-node", "recovery-witness"]
 
 [[test]]
 name = "receiver"

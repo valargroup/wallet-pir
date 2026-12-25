@@ -1,13 +1,13 @@
-# note-paths-server
+# recovery-witness-server
 
-A prototype service that gives a wallet the Merkle paths of its Ironwood notes
-without learning which notes they are. This assumes an honest server, and the number
+A prototype service that gives a wallet the recovery witnesses of its Ironwood notes
+(each note's Merkle path in the recovery tree) without learning which notes they are. This assumes an honest server, and the number
 of queries, their time and the wallet's network address stay visible; asking right
 after a table change can also show that a note is in the group that just filled (see
-`docs/note-paths-pir.md` in wallet-libraries).
+`docs/recovery-witness-pir.md` in wallet-libraries).
 
 The formats, the table and the private queries come from wallet-libraries (the
-`note_paths` modules of its PIR packages). This package adds one process that
+`recovery_witness` modules of its PIR packages). This package adds one process that
 follows a Zakura node, keeps the note tree and answers wallets over HTTP.
 
 ## What it does
@@ -42,9 +42,9 @@ finish what it started.
 
 | Route | Answer |
 |---|---|
-| `GET /note-paths/v1/head` | The present head; 503 while there is none |
-| `GET /note-paths/v1/public/{table}` | What a wallet needs to query this table (ID in hex); 410 if it is not served |
-| `POST /note-paths/v1/query` | The encrypted answer to an encrypted query; 410 if its table is not served |
+| `GET /recovery-witness/v1/head` | The present head; 503 while there is none |
+| `GET /recovery-witness/v1/public/{table}` | What a wallet needs to query this table (ID in hex); 410 if it is not served |
+| `POST /recovery-witness/v1/query` | The encrypted answer to an encrypted query; 410 if its table is not served |
 | `GET /health` | The served height and note count; 503 while there is no head |
 
 After a 410 a wallet starts over with a new head. A malformed query gets a 400, one
@@ -57,7 +57,7 @@ service's own messages contain neither queries nor client addresses.
 Against a node with JSON-RPC enabled:
 
 ```sh
-cargo run --locked --profile release-fast -p note-paths-server -- \
+cargo run --locked --profile release-fast -p recovery-witness-server -- \
   --network testnet \
   --node-url http://127.0.0.1:18232 \
   --node-cookie /path/to/node/.cookie \
@@ -96,7 +96,7 @@ other libraries log too, and depending on their version that includes client add
 
 ## Tests
 
-`cargo test --profile release-fast -p note-paths-server` runs the service against a
+`cargo test --profile release-fast -p recovery-witness-server` runs the service against a
 node with made-up blocks. A real wallet client asks for paths after every block, and
 each path must lead to the root of a tree that the test hashes on its own. The tests in
 `tests/paths.rs` build several tables each, so CI runs them with the full checks and

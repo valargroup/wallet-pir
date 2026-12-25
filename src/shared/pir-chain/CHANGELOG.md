@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `note_paths`, behind the `note-paths` feature: every Ironwood Action's note
+- `recovery_witness`, behind the `recovery-witness` feature: every Ironwood Action's note
   commitment and nullifier in block order, coinbase included, with the node's tree
   size after the block.
 

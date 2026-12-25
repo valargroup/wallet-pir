@@ -2,19 +2,19 @@
 //! and a tree hashed apart from the library to check every path against.
 #![allow(dead_code, reason = "each test program uses its own part of this")]
 use axum::{Json, Router, extract::State, routing::post};
-use note_paths_server::{Config, Network, run, store::*};
+use recovery_witness_server::{Config, Network, run, store::*};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
-use zakura_pir_client::note_paths::{
+use zakura_pir_client::recovery_witness::{
     Client, Error, Head, Leaf, LowerSiblings, Pool, TreeState, transport,
 };
 use zakura_server_chain::{
     NodeClient, hash,
-    note_paths::NoteAction,
-    testing::{note_paths::note_block, serve},
+    recovery_witness::NoteAction,
+    testing::{recovery_witness::note_block, serve},
 };
 
 /// The height of the first block.

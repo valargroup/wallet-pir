@@ -2,13 +2,13 @@
 //! one of them has the 256 notes that need a table.
 mod support;
 
-use note_paths_server::{Network, run};
+use recovery_witness_server::{Network, run};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::TcpStream;
 use support::{FIRST, World};
 use tokio::net::TcpListener;
-use zakura_pir_client::note_paths::{HEADER_BYTES, MAGIC, MAX_ROWS, query_bytes};
+use zakura_pir_client::recovery_witness::{HEADER_BYTES, MAGIC, MAX_ROWS, query_bytes};
 
 /// A restart reads only the blocks that are not stored whole. An unfinished request does not
 /// delay the stop.
@@ -20,7 +20,9 @@ async fn a_restart_continues_from_the_last_whole_block() {
     }
     let mut request = TcpStream::connect(world.origin.trim_start_matches("http://")).unwrap();
     request
-        .write_all(b"POST /note-paths/v1/query HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n")
+        .write_all(
+            b"POST /recovery-witness/v1/query HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n",
+        )
         .unwrap();
     let before = world.check_newest().await;
     let resize = |world: &World, name: &str, change: i64| {
@@ -83,11 +85,11 @@ async fn requests_that_cannot_be_answered_are_refused() {
     let url = |path: &str| format!("{}{path}", world.origin);
     let get = async |path: &str| http.get(url(path)).send().await.unwrap().status().as_u16();
     let query = async |body: Vec<u8>| {
-        let request = http.post(url("/note-paths/v1/query")).body(body);
+        let request = http.post(url("/recovery-witness/v1/query")).body(body);
         request.send().await.unwrap().status().as_u16()
     };
     // The node has not reached Ironwood yet.
-    assert_eq!(get("/note-paths/v1/head").await, 503);
+    assert_eq!(get("/recovery-witness/v1/head").await, 503);
     assert_eq!(get("/health").await, 503);
 
     world.chain().push(300, 0);
@@ -99,9 +101,15 @@ async fn requests_that_cannot_be_answered_are_refused() {
     );
 
     let table = hex::encode(head.block().table_id);
-    assert_eq!(get(&format!("/note-paths/v1/public/{table}")).await, 200);
+    assert_eq!(
+        get(&format!("/recovery-witness/v1/public/{table}")).await,
+        200
+    );
     for unknown in ["00".repeat(32), "xyz".into()] {
-        assert_eq!(get(&format!("/note-paths/v1/public/{unknown}")).await, 410);
+        assert_eq!(
+            get(&format!("/recovery-witness/v1/public/{unknown}")).await,
+            410
+        );
     }
     let named = |id: [u8; 32], length: usize| {
         let mut body = [MAGIC.as_slice(), &id].concat();
@@ -118,7 +126,10 @@ async fn requests_that_cannot_be_answered_are_refused() {
     // A reorg replaces the notes in the table.
     world.chain().reorg(0, &[10], 1);
     world.check_newest().await;
-    assert_eq!(get(&format!("/note-paths/v1/public/{table}")).await, 410);
+    assert_eq!(
+        get(&format!("/recovery-witness/v1/public/{table}")).await,
+        410
+    );
 }
 
 #[tokio::test]

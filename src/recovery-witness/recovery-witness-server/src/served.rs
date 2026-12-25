@@ -3,8 +3,8 @@ use axum::body::Bytes;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::Instant;
-use zakura_pir_publisher::note_paths::BlockHash;
-use zakura_pir_query_server::note_paths::server::Server;
+use zakura_pir_publisher::recovery_witness::BlockHash;
+use zakura_pir_query_server::recovery_witness::server::Server;
 
 /// How long a table stays available after a newer one replaced it, for wallets in the middle of
 /// a download.

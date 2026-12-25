@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use zakura_pir_publisher::note_paths::{BlockHash, NodeHash};
+use zakura_pir_publisher::recovery_witness::{BlockHash, NodeHash};
 
 const LEAF_BYTES: u64 = 32;
 const BLOCK_BYTES: usize = 44;

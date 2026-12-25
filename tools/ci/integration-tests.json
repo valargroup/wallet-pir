@@ -111,13 +111,13 @@
       "transparent"
     ],
     "full": [
-      "note_paths",
+      "recovery_witness",
       "receiver",
       "state",
       "status"
     ]
   },
-  "note-paths-server": {
+  "recovery-witness-server": {
     "fast": [
       "follow"
     ],
