@@ -101,5 +101,5 @@ other libraries log too, and depending on their version that includes client add
 `cargo test --profile release-fast -p recovery-witness-server` runs the service against a
 node with made-up blocks. A real wallet client asks for paths after every block, and
 each path must lead to the root of a tree that the test hashes on its own. The tests in
-`tests/paths.rs` build several tables each, so CI runs them with the full checks and
-only `tests/follow.rs` with every change.
+`tests/paths.rs` build tables, which keeps every core busy, so CI runs them with the full
+checks. With every change it only runs `tests/follow.rs`, which has no table.

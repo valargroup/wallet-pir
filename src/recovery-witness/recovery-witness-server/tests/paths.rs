@@ -5,7 +5,7 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use support::World;
-use zakura_pir_client::recovery_witness::Error;
+use zakura_pir_client::recovery_witness::{Error, MAGIC, MAX_ROWS, query_bytes};
 
 /// At every block, a new wallet gets the paths of old, recent and the newest notes, and a
 /// wallet that never stops asking gets every answer, also while a table is built.
@@ -87,4 +87,11 @@ async fn a_reorg_replaces_the_notes_of_the_old_chain() {
     let mut wallet = world.wallet();
     let asked = wallet.paths_with(&third, Some(&old_table), [0].into());
     assert!(matches!(asked.await, Err(Error::Revision)));
+
+    // This query names a table that is served, but has the size of a query for a larger one.
+    let mut query = [MAGIC.as_slice(), &third.block().table_id].concat();
+    query.resize(query_bytes(MAX_ROWS), 0);
+    let url = format!("{}/recovery-witness/v1/query", world.origin);
+    let request = reqwest::Client::new().post(url).body(query);
+    assert_eq!(request.send().await.unwrap().status(), 400);
 }

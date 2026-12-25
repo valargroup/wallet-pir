@@ -1,5 +1,6 @@
-//! The service follows a node with made-up blocks. These tests run with every change, so only
-//! one of them has the 256 notes that need a table.
+//! The service follows a node with made-up blocks. These tests run with every change, next to
+//! those of other packages, so none has the 256 notes that need a table: building one keeps
+//! every core busy.
 mod support;
 
 use recovery_witness_server::{Network, run};
@@ -92,19 +93,14 @@ async fn requests_that_cannot_be_answered_are_refused() {
     assert_eq!(get("/recovery-witness/v1/head").await, 503);
     assert_eq!(get("/health").await, 503);
 
-    world.chain().push(300, 0);
-    let head = world.check_newest().await;
+    world.chain().push(200, 0);
+    world.check_newest().await;
     let health = http.get(url("/health")).send().await.unwrap();
     assert_eq!(
         health.text().await.unwrap(),
-        format!(r#"{{"height":{FIRST},"notes":300}}"#)
+        format!(r#"{{"height":{FIRST},"notes":200}}"#)
     );
 
-    let table = hex::encode(head.block().table_id);
-    assert_eq!(
-        get(&format!("/recovery-witness/v1/public/{table}")).await,
-        200
-    );
     for unknown in ["00".repeat(32), "xyz".into()] {
         assert_eq!(
             get(&format!("/recovery-witness/v1/public/{unknown}")).await,
@@ -119,17 +115,8 @@ async fn requests_that_cannot_be_answered_are_refused() {
     let longest = query_bytes(MAX_ROWS);
     assert_eq!(query(named([1; 32], longest)).await, 410);
     assert_eq!(query(named([1; 32], longest + 1)).await, 413);
-    assert_eq!(query(named(head.block().table_id, longest)).await, 400);
     assert_eq!(query(vec![0; HEADER_BYTES]).await, 400);
     assert_eq!(query(vec![]).await, 400);
-
-    // A reorg replaces the notes in the table.
-    world.chain().reorg(0, &[10], 1);
-    world.check_newest().await;
-    assert_eq!(
-        get(&format!("/recovery-witness/v1/public/{table}")).await,
-        410
-    );
 }
 
 #[tokio::test]
