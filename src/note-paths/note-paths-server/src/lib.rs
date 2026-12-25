@@ -60,8 +60,8 @@ pub struct Config {
 }
 
 /// Follows the chain and serves wallets on `listener` until `stop` completes, or until the
-/// service cannot go on. It ends at once: open requests are cut off, and the files can be left
-/// at any moment.
+/// service cannot go on. It returns at once: open requests are cut off, and the files can be left
+/// at any moment. A table build that is under way still runs to its end in the background.
 pub async fn run(
     config: Config,
     listener: TcpListener,

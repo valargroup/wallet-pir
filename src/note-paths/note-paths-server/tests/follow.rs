@@ -114,6 +114,11 @@ async fn requests_that_cannot_be_answered_are_refused() {
     assert_eq!(query(named(head.block().table_id, longest)).await, 400);
     assert_eq!(query(vec![0; HEADER_BYTES]).await, 400);
     assert_eq!(query(vec![]).await, 400);
+
+    // A reorg replaces the notes in the table.
+    world.chain().reorg(0, &[10], 1);
+    world.check_newest().await;
+    assert_eq!(get(&format!("/note-paths/v1/public/{table}")).await, 410);
 }
 
 #[tokio::test]
