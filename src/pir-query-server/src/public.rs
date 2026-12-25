@@ -129,6 +129,17 @@ pub fn status() -> Mount {
     }
 }
 
+#[cfg(feature = "recovery-witness")]
+pub fn recovery_witness() -> Mount {
+    Mount {
+        product: "recovery_witness",
+        paths: ["head", "public/*operation", "query"]
+            .map(|s| format!("/recovery-witness/v1/{s}"))
+            .to_vec(),
+        slot: Slot::default(),
+    }
+}
+
 /// Only wallet operations join the public listener; Receiver health stays private.
 #[cfg(feature = "receiver")]
 pub fn receiver() -> Mount {

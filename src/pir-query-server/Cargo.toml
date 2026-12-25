@@ -103,6 +103,14 @@ status = [
     "dep:rand",
     "dep:url",
 ]
+recovery-witness = [
+    "dep:hex",
+    "dep:pir-control",
+    "dep:pir-publication",
+    "dep:recovery-witness-shared",
+    "dep:zakura-pir-query-server",
+    "zakura-pir-query-server/recovery-witness",
+]
 receiver = [
     "dep:hex",
     "dep:pir-observability",
@@ -152,6 +160,7 @@ native-reinspiring = [
 cuda = ["enhance-shared?/cuda"]
 
 [dependencies]
+recovery-witness-shared = { path = "../recovery-witness/recovery-witness-shared", optional = true }
 receiver-pir-server = { path = "../receiver/receiver-pir-server", optional = true }
 pir-sync-manager = { path = "../shared/pir-sync-manager" }
 # Transparent roles: verified shard sets, display publications and prepared
@@ -213,7 +222,7 @@ status-shared = { path = "../status/status-shared", features = ["client"] }
 zakura-pir-client = { version = "=0.2.0-rc.3", default-features = false, features = ["native", "status", "transparent", "engine-store", "reqwest", "testing", "receiver"] }
 # Synthetic shard sets and display publications for the Transparent regressions.
 transparent-shared = { path = "../transparent/transparent-shared", features = ["test-support"] }
-zakura-pir-publisher = { version = "=0.2.0-rc.3", default-features = false, features = ["transparent", "receiver"] }
+zakura-pir-publisher = { version = "=0.2.0-rc.3", default-features = false, features = ["transparent", "receiver", "recovery-witness"] }
 base64 = "0.22"
 hex = "0.4"
 ipir-sp = "=0.1.0-rc.7"

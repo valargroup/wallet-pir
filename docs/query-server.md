@@ -1,7 +1,7 @@
 # Query server host
 
 `pir-query-server` is one process that serves any compiled subset of Enhance,
-Status, Transparent history, transaction details and Receiver. The host crate is
+Status, Transparent history, transaction details, Receiver and [recovery witness](../src/recovery-witness/README.md). The host crate is
 `src/pir-query-server`. Its management server
 reserves listeners and owns process shutdown. The host owns Status roles
 directly: role configuration, HTTP routes, admission, telemetry, the generation

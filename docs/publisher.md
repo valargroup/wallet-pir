@@ -1,7 +1,7 @@
 # Unified publisher
 
 `pir-publisher` is one process that runs any configured subset of Enhance,
-Status, Transparent history, transaction-detail and Receiver publishing. Its
+Status, Transparent history, transaction-detail, Receiver and [recovery witness](../src/recovery-witness/README.md) publishing. Its
 management server owns listener binding and process shutdown. For Status, Enhance,
 History and transaction details, the host also owns the preparation sequence and
 publication scheduler. Product libraries supply chain acquisition, journals,
@@ -11,8 +11,8 @@ material construction, semantic checks and guarded authority updates. Products d
 
 The publisher host lives at `src/pir-publisher`. Each product publisher lives
 beside that product's query server: `src/enhance/enhance-publisher`,
-`src/status/status-publisher`, `src/transparent/transparent-publisher`, and
-`src/receiver/receiver-indexer`. Those packages keep their existing names.
+`src/status/status-publisher`, `src/transparent/transparent-publisher`,
+`src/receiver/receiver-indexer` and `src/recovery-witness/recovery-witness-publisher`. Those packages keep their existing names.
 `src/shared/pir-pipeline` is the shared lifecycle library: it also owns the
 publication engine, the transport-free chain follower and the live and backfill
 ingestion schedulers, so products and fast tests use them without the host or a

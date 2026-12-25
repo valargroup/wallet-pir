@@ -690,6 +690,88 @@ mod node {
     }
 }
 
+/// Blocks with as many Ironwood Actions as a test asks for.
+#[cfg(feature = "recovery-witness")]
+pub mod recovery_witness {
+    use super::*;
+    use crate::recovery_witness::NoteAction;
+    use std::sync::Arc;
+    use zakura_chain::orchard::Action;
+
+    /// Where an encoded Action holds its nullifier and its note commitment.
+    const NULLIFIER: std::ops::Range<usize> = 32..64;
+    const CMX: std::ops::Range<usize> = 96..128;
+
+    /// The serialized block at `height` after `parent`, and its hash, both in protocol
+    /// byte order. The coinbase transaction carries the first of `actions` and a second
+    /// transaction the rest. About 600 Actions fit in a block.
+    ///
+    /// The commitments and nullifiers have to be canonical field elements, which every
+    /// 32 bytes with a last byte below `0x40` are.
+    pub fn note_block(
+        height: u32,
+        parent: [u8; 32],
+        actions: &[NoteAction],
+    ) -> (Vec<u8>, [u8; 32]) {
+        let mut transactions = Vec::new();
+        match actions.split_first() {
+            None => transactions.push(coinbase(height, &[(100_000, &[0x51])])),
+            Some((first, rest)) => {
+                transactions.push(with_actions(ironwood_coinbase(height), &[*first]));
+                if !rest.is_empty() {
+                    transactions.push(with_actions(ironwood_fixture(), rest));
+                }
+            }
+        }
+        let (raw, _) = block(&transactions, 0);
+        let mut block = Block::zcash_deserialize(hex::decode(raw).unwrap().as_slice()).unwrap();
+        Arc::make_mut(&mut block.header).previous_block_hash = zakura_chain::block::Hash(parent);
+        (block.zcash_serialize_to_vec().unwrap(), block.hash().0)
+    }
+
+    /// `tx` with its Ironwood Actions replaced by copies of its first one that have the
+    /// commitments and nullifiers of `actions`.
+    fn with_actions(tx: Tx, actions: &[NoteAction]) -> Tx {
+        let Transaction::V6 {
+            network_upgrade,
+            lock_time,
+            expiry_height,
+            inputs,
+            outputs,
+            sapling_shielded_data,
+            orchard_shielded_data,
+            ironwood_shielded_data: Some(mut shielded),
+        } = tx.0
+        else {
+            panic!("the fixture is V6 with Ironwood Actions");
+        };
+        let mut template = shielded.actions.first().clone();
+        let mut encoded = template.action.zcash_serialize_to_vec().unwrap();
+        let copies: Vec<_> = actions
+            .iter()
+            .map(|action| {
+                encoded[NULLIFIER].copy_from_slice(&action.nullifier);
+                encoded[CMX].copy_from_slice(&action.cmx);
+                template.action = Action::zcash_deserialize(encoded.as_slice()).unwrap();
+                template.clone()
+            })
+            .collect();
+        // A proof is 2,720 bytes and 2,272 more for each Action.
+        shielded.proof.0.resize(2_720 + 2_272 * copies.len(), 0);
+        shielded.actions = copies.try_into().unwrap();
+        reparse(Transaction::V6 {
+            network_upgrade,
+            lock_time,
+            expiry_height,
+            inputs,
+            outputs,
+            sapling_shielded_data,
+            orchard_shielded_data,
+            ironwood_shielded_data: Some(shielded),
+        })
+    }
+}
+
 /// Receiver directory blocks around the public zero-OVK refund.
 #[cfg(feature = "receiver")]
 pub mod receiver {

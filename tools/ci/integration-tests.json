@@ -83,7 +83,8 @@
   },
   "pir-e2e-tests": {
     "fast": [
-      "ci_hint"
+      "ci_hint",
+      "recovery_follow"
     ],
     "full": [
       "canonical_record",
@@ -102,7 +103,8 @@
       "unified_http_sync_campaign",
       "wallet_revision_reuse",
       "publication_renewal",
-      "reorg_recovery"
+      "reorg_recovery",
+      "recovery_paths"
     ]
   },
   "zakura-server-chain": {
@@ -111,6 +113,7 @@
       "transparent"
     ],
     "full": [
+      "recovery_witness",
       "receiver",
       "state",
       "status"

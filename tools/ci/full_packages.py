@@ -44,8 +44,8 @@ CHAIN_READER = 'zakura-server-chain'
 # only the library and `state`: `rocksdb` implies `transparent`, whose RPC target
 # also uses receiver fixtures and runs in the all-product RPC selection.
 CHAIN_READER_SELECTIONS = (
-    (('transparent', 'enhance', 'status', 'receiver', 'testing'), ()),
-    (('testing-node', 'transparent', 'enhance', 'status', 'receiver'), ()),
+    (('transparent', 'enhance', 'status', 'receiver', 'recovery-witness', 'testing'), ()),
+    (('testing-node', 'transparent', 'enhance', 'status', 'receiver', 'recovery-witness'), ()),
     (('testing-node', 'rocksdb'), ('--lib', '--test', 'state')),
 )
 
@@ -69,7 +69,7 @@ def commands(group, groups, lint=False, compile_only=False):
     features = {
         'enhance': NATIVE + [
             'pir-publisher/enhance', 'pir-publisher/status', 'pir-publisher/transparent-history', 'pir-publisher/transparent-detail',
-            'pir-publisher/receiver', 'pir-e2e-tests/receiver-tests', 'pir-publisher/native-reinspiring',
+            'pir-publisher/receiver', 'pir-e2e-tests/receiver-tests', 'pir-e2e-tests/recovery-witness', 'pir-publisher/native-reinspiring',
             'pir-publisher/status-tests', 'pir-e2e-tests/enhance-tests',
             'pir-e2e-tests/native-reinspiring',
             'pir-query-server/enhance', 'pir-query-server/status', 'pir-query-server/receiver',

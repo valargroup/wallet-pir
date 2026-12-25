@@ -1,0 +1,25 @@
+[package]
+name = "recovery-witness-publisher"
+version = "0.1.0"
+edition = "2024"
+publish = false
+autobins = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+axum = "0.7"
+futures-util = "0.3"
+pir-pipeline = { path = "../../shared/pir-pipeline" }
+pir-publication = { path = "../../shared/pir-publication" }
+recovery-witness-shared = { path = "../recovery-witness-shared" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+zakura-pir-publisher = { version = "=0.2.0-rc.3", default-features = false, features = ["recovery-witness"] }
+zakura-server-chain = { path = "../../shared/pir-chain", default-features = false, features = ["recovery-witness", "rpc"] }
+
+[dev-dependencies]
+tempfile = "3"

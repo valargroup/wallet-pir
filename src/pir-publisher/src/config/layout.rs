@@ -53,7 +53,8 @@ impl PublisherLayout {
             feature = "status",
             feature = "transparent-history",
             feature = "transparent-detail",
-            feature = "receiver"
+            feature = "receiver",
+            feature = "recovery-witness"
         )),
         allow(dead_code)
     )]
@@ -97,7 +98,8 @@ impl PublisherLayout {
         feature = "status",
         feature = "transparent-history",
         feature = "transparent-detail",
-        feature = "receiver"
+        feature = "receiver",
+        feature = "recovery-witness"
     )),
     allow(dead_code)
 )]

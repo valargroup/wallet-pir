@@ -16,11 +16,13 @@ transparent-detail = ["dep:transparent-publisher", "chain"]
 # only, never chain decoding.
 chain = ["dep:pir-node-rpc"]
 rocksdb-reader = ["transparent-history", "transparent-publisher/rocksdb-reader"]
+recovery-witness = ["dep:recovery-witness-publisher", "chain"]
 receiver = ["dep:receiver-indexer", "chain"]
 native-reinspiring = ["enhance-publisher?/native-reinspiring", "status-publisher?/native-reinspiring"]
 status-tests = ["status", "status-publisher/fixtures"]
 
 [dependencies]
+recovery-witness-publisher = { path = "../recovery-witness/recovery-witness-publisher", optional = true }
 enhance-publisher = { path = "../enhance/enhance-publisher", optional = true }
 status-publisher = { path = "../status/status-publisher", optional = true }
 transparent-publisher = { path = "../transparent/transparent-publisher", optional = true }

@@ -10,7 +10,9 @@
     "pir-service-discovery",
     "pir-serving",
     "pir-cuda",
-    "zakura-server-chain"
+    "zakura-server-chain",
+    "recovery-witness-shared",
+    "recovery-witness-publisher"
   ],
   "enhance": [
     "enhance-shared",

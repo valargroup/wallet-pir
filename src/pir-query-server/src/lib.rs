@@ -11,6 +11,8 @@ pub mod public;
 pub mod readiness;
 #[cfg(feature = "receiver")]
 pub mod receiver;
+#[cfg(feature = "recovery-witness")]
+pub mod recovery_witness;
 #[cfg(feature = "status")]
 pub mod status;
 #[cfg(any(

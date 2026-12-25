@@ -31,6 +31,8 @@ mod fee;
 pub mod hash;
 #[cfg(feature = "receiver")]
 pub mod receiver;
+#[cfg(feature = "recovery-witness")]
+pub mod recovery_witness;
 #[cfg(feature = "rpc")]
 pub mod rpc;
 #[cfg(feature = "status")]

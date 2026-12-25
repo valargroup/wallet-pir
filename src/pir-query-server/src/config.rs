@@ -34,6 +34,8 @@ pub struct Config {
     /// external HTTPS edge. Required when an enabled role answers wallets.
     #[serde(default)]
     pub public_listen: Option<SocketAddr>,
+    #[cfg(feature = "recovery-witness")]
+    pub recovery_witness: Option<Product<crate::recovery_witness::Config>>,
     #[cfg(feature = "receiver")]
     pub receiver: Option<Product<crate::receiver::Config>>,
     #[cfg(feature = "enhance")]
@@ -113,7 +115,8 @@ impl Layout {
         feature = "status",
         feature = "transparent-history",
         feature = "transparent-detail",
-        feature = "receiver"
+        feature = "receiver",
+        feature = "recovery-witness"
     ))]
     fn wallets(
         &mut self,
@@ -137,7 +140,8 @@ impl Layout {
             feature = "status",
             feature = "transparent-history",
             feature = "transparent-detail",
-            feature = "receiver"
+            feature = "receiver",
+            feature = "recovery-witness"
         )),
         allow(dead_code)
     )]
@@ -160,7 +164,8 @@ impl Layout {
         feature = "status",
         feature = "transparent-history",
         feature = "transparent-detail",
-        feature = "receiver"
+        feature = "receiver",
+        feature = "recovery-witness"
     ))]
     fn product(&mut self, name: &'static str) {
         self.products.push(name);
@@ -173,7 +178,8 @@ impl Layout {
         feature = "status",
         feature = "transparent-history",
         feature = "transparent-detail",
-        feature = "receiver"
+        feature = "receiver",
+        feature = "recovery-witness"
     )),
     allow(dead_code)
 )]
@@ -207,6 +213,12 @@ impl Config {
         if self.receiver.as_ref().is_some_and(|p| p.enabled) {
             return Err(
                 "--verify-only accepts only a Transparent section; disable receiver".into(),
+            );
+        }
+        #[cfg(feature = "recovery-witness")]
+        if self.recovery_witness.as_ref().is_some_and(|p| p.enabled) {
+            return Err(
+                "--verify-only accepts only a Transparent section; disable recovery_witness".into(),
             );
         }
         #[cfg(feature = "enhance")]
@@ -249,6 +261,13 @@ impl Config {
             layout.wallets("receiver", self.public_listen, true)?;
             layout.root("receiver", &role.state_dir)?;
             layout.product("receiver");
+        }
+        #[cfg(feature = "recovery-witness")]
+        if let Some(role) = active(&self.recovery_witness)? {
+            role.validate()?;
+            layout.wallets("recovery_witness", self.public_listen, true)?;
+            layout.root("recovery_witness", &role.state_dir)?;
+            layout.product("recovery_witness");
         }
         #[cfg(feature = "enhance")]
         if let Some(role) = active(&self.enhance)? {
