@@ -132,9 +132,13 @@ async fn full_replicas_serve_independently_across_a_publisher_outage() {
     use tokio::time::{sleep, timeout, Duration};
 
     let world = World::new().await;
-    world.chain().reorg(0, &[180, 100], 0);
-    let first = world.check_newest().await;
-    let second = world.replica("other-cache").await;
+    world.chain().reorg(0, &[180, 76], 0);
+    let original = world.check_newest().await;
+    let second = world.paused_replica("other-cache").await;
+    world.chain().push(1, 0);
+    let first = world.newest_head().await;
+    assert_eq!(original.block().table_id, first.block().table_id);
+    std::fs::write(&second.tls.control, "").unwrap();
     let mut wallet = world.wallet();
     wallet.origin = second.origin.clone();
     let wait = async |wallet: &support::Wallet,
@@ -148,6 +152,10 @@ async fn full_replicas_serve_independently_across_a_publisher_outage() {
         .expect("second replica catches up")
     };
     wait(&wallet, &first).await;
+    // Approval must happen in the same pass, without starting another load.
+    let log = std::fs::read_to_string(second.tls.control.with_extension("requests")).unwrap();
+    let before_approval = log.split_once("/authority/check").unwrap().0;
+    assert_eq!(before_approval.matches("/current").count(), 2);
     let old = wallet.open(&first).await.unwrap().unwrap();
     std::fs::write(&second.tls.control, "refused-body").unwrap();
     // While the connected replica advances, both still answer encrypted queries

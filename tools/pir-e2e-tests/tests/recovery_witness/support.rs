@@ -315,6 +315,21 @@ impl World {
         let tls = tls::Tls::with_discovery(&self.provider, &self.management).await;
         self.start_replica(name, tls).await
     }
+    /// Pause the second observation, between preparing the table and approving it.
+    pub async fn paused_replica(&self, name: &str) -> Replica {
+        let tls = tls::Tls::with_discovery(&self.provider, &self.management).await;
+        std::fs::write(&tls.control, "pause-activation").unwrap();
+        let replica = self.start_replica(name, tls).await;
+        let entered = replica.tls.control.with_extension("entered");
+        timeout(Duration::from_secs(60), async {
+            while !entered.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("replica reached the post-load check");
+        replica
+    }
     pub async fn start_replica(&self, name: &str, tls: tls::Tls) -> Replica {
         let public = address();
         let management = address();
