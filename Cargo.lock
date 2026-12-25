@@ -2778,6 +2778,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "recovery-witness-shared"
+version = "0.1.0"
+dependencies = [
+ "pir-publication",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "zakura-pir-protocol",
+ "zakura-pir-publisher",
+ "zakura-pir-query-server",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

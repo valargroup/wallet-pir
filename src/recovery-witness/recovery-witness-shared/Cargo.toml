@@ -1,0 +1,17 @@
+[package]
+name = "recovery-witness-shared"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+pir-publication = { path = "../../shared/pir-publication" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zakura-pir-protocol = { version = "=0.2.0-rc.3", default-features = false, features = ["recovery-witness"] }
+
+[dev-dependencies]
+zakura-pir-publisher = { version = "=0.2.0-rc.3", default-features = false, features = ["recovery-witness"] }
+zakura-pir-query-server = { version = "=0.2.0-rc.3", default-features = false, features = ["recovery-witness"] }
