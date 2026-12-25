@@ -9,12 +9,13 @@ autobins = false
 
 [features]
 default = []
+recovery-witness-probe = ["dep:hex", "dep:zakura-pir-client", "zakura-pir-client/recovery-witness"]
 recovery-witness = [
+    "recovery-witness-probe",
     "dep:pir-publisher", "pir-publisher/recovery-witness",
     "dep:pir-query-server", "pir-query-server/recovery-witness",
     "dep:recovery-witness-publisher", "dep:zakura-server-chain",
     "zakura-server-chain/recovery-witness", "zakura-server-chain/testing-node",
-    "dep:zakura-pir-client", "zakura-pir-client/recovery-witness",
 ]
 # The copied query-host entrypoint selects its diagnostic subcommands with this feature.
 enhance = ["dep:enhance-publisher", "dep:enhance-shared", "dep:pir-query-server", "pir-query-server/enhance"]
@@ -154,6 +155,12 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[[bin]]
+name = "recovery-witness-probe"
+path = "src/recovery_witness_probe.rs"
+required-features = ["recovery-witness-probe"]
+test = false
 
 # The tests start these processes beside the in-process publishers.
 [[bin]]

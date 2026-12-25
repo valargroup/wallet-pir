@@ -99,6 +99,10 @@ async fn a_reorg_replaces_the_notes_of_the_old_chain() {
     let world = World::new().await;
     world.chain().reorg(0, &[200, 100, 50, 40], 0);
     let first = world.check_newest().await;
+    let leaf = world.wallet().leaf(1);
+    let probe = pir_e2e_tests::recovery_probe::verify;
+    probe(&world.origin, 1, &leaf).await.unwrap();
+    assert!(probe(&world.origin, 2, &leaf).await.is_err());
 
     world.chain().reorg(2, &[60, 10, 20], 1);
     let second = world.check_newest().await;
