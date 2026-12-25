@@ -1,12 +1,13 @@
 //! A node with made-up blocks, the service following it, a wallet using the library's client,
 //! and a tree hashed apart from the library to check every path against.
+#![allow(dead_code, reason = "each test program uses its own part of this")]
 use axum::{Json, Router, extract::State, routing::post};
-use note_paths_server::{Config, KEEP_OLD_TABLES, Network, run, store::*};
+use note_paths_server::{Config, Network, run, store::*};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 use zakura_pir_client::note_paths::{
     Client, Error, Head, Leaf, LowerSiblings, Pool, TreeState, transport,
 };
@@ -37,6 +38,8 @@ pub struct Chain {
     leaf_hashes: Vec<[u8; 32]>,
     /// Heights of the blocks the service has read.
     pub read: Vec<u32>,
+    /// The node reports a tree with this many notes more than its blocks have.
+    pub extra_notes: usize,
 }
 
 impl Chain {
@@ -47,10 +50,15 @@ impl Chain {
 
     /// Adds a block with `count` notes that differ for each `branch`.
     pub fn push(&mut self, count: usize, branch: u8) {
+        let parent = self.blocks.last().map_or([7; 32], |block| block.hash);
+        self.push_after(parent, count, branch);
+    }
+
+    /// [`push`](Self::push) with a block that names `parent` as the one before it.
+    pub fn push_after(&mut self, parent: [u8; 32], count: usize, branch: u8) {
         let start = self.notes.len();
         self.grow(count, branch);
         let height = self.tip() + 1;
-        let parent = self.blocks.last().map_or([7; 32], |block| block.hash);
         let (raw, hash) = note_block(height, parent, &self.notes[start..]);
         self.end_block(height, hash, raw);
     }
@@ -170,7 +178,9 @@ async fn answer(State(chain): State<Arc<Mutex<Chain>>>, Json(call): Json<Value>)
             });
             match (block, params[1].as_u64().unwrap()) {
                 (None, _) => Value::Null,
-                (Some(block), 1) => json!({"trees": {"ironwood": {"size": block.notes}}}),
+                (Some(block), 1) => {
+                    json!({"trees": {"ironwood": {"size": block.notes + chain.extra_notes}}})
+                }
                 (Some(block), _) => {
                     let (height, raw) = (block.height, hex::encode(&block.raw));
                     chain.read.push(height);
@@ -197,7 +207,7 @@ pub struct World {
     _node: JoinHandle<()>,
     pub data: tempfile::TempDir,
     pub origin: String,
-    service: Option<JoinHandle<anyhow::Result<()>>>,
+    service: Option<(oneshot::Sender<()>, JoinHandle<anyhow::Result<()>>)>,
 }
 
 impl World {
@@ -236,7 +246,7 @@ impl World {
             origin: String::new(),
             service: None,
         };
-        world.start(KEEP_OLD_TABLES).await;
+        world.start().await;
         world
     }
 
@@ -244,29 +254,32 @@ impl World {
         self.chain.lock().unwrap()
     }
 
-    pub async fn start(&mut self, keep_old_tables: Duration) {
+    pub async fn start(&mut self) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         self.origin = format!("http://{}", listener.local_addr().unwrap());
-        let config = self.config(Network::Mainnet, keep_old_tables);
-        self.service = Some(tokio::spawn(run(config, listener, std::future::pending())));
+        let (stop, stopped) = oneshot::channel();
+        let service = run(self.config(Network::Mainnet), listener, async {
+            let _ = stopped.await;
+        });
+        self.service = Some((stop, tokio::spawn(service)));
     }
 
-    pub fn config(&self, network: Network, keep_old_tables: Duration) -> Config {
+    pub fn config(&self, network: Network) -> Config {
         Config {
             node: NodeClient::new(self.node_url.clone(), None).unwrap(),
             data_dir: self.data.path().to_owned(),
             network,
             start_height: FIRST,
-            keep_old_tables,
             poll: Duration::from_millis(20),
         }
     }
 
     /// Stops the service at once, wherever it is.
     pub async fn stop(&mut self) {
-        let service = self.service.take().unwrap();
-        service.abort();
-        assert!(service.await.unwrap_err().is_cancelled());
+        let (stop, service) = self.service.take().unwrap();
+        stop.send(()).unwrap();
+        let ended = timeout(Duration::from_secs(5), service).await;
+        ended.expect("nothing keeps it running").unwrap().unwrap();
     }
 
     pub fn wallet(&self) -> Wallet {
@@ -290,9 +303,24 @@ impl World {
                 }
             }
         };
-        tokio::time::timeout(Duration::from_secs(60), wait)
+        timeout(Duration::from_secs(60), wait)
             .await
             .expect("the newest head is served")
+    }
+
+    /// Waits until the service has read the block at `height` a second time, which it does only
+    /// if it did not add it the first time. Returns the head it serves then.
+    pub async fn head_without(&self, height: u32) -> Head {
+        let read = || self.chain().read.iter().filter(|h| **h == height).count();
+        let wait = async {
+            while read() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("the block is read again");
+        self.wallet().head().await.unwrap()
     }
 
     /// A new wallet gets the paths of the interesting notes at the newest block.

@@ -121,6 +121,8 @@
     "fast": [
       "follow"
     ],
-    "full": []
+    "full": [
+      "paths"
+    ]
   }
 }

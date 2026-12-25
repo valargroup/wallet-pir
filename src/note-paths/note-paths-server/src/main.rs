@@ -1,7 +1,7 @@
 //! Runs the note paths service. See the package README.
 use anyhow::Context;
 use clap::Parser;
-use note_paths_server::{Config, KEEP_OLD_TABLES, Network, POLL, run};
+use note_paths_server::{Config, Network, POLL, run};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use zakura_server_chain::NodeClient;
@@ -46,7 +46,6 @@ async fn main() -> anyhow::Result<()> {
         start_height: args
             .start_height
             .unwrap_or_else(|| args.network.chain().ironwood_activation()),
-        keep_old_tables: KEEP_OLD_TABLES,
         poll: POLL,
     };
     let listener = tokio::net::TcpListener::bind(args.listen)

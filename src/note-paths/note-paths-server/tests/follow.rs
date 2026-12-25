@@ -1,73 +1,27 @@
-//! The service follows a node with made-up blocks while a real client asks for paths.
+//! The service follows a node with made-up blocks. These tests run with every change, so only
+//! one of them has the 256 notes that need a table.
 mod support;
 
 use note_paths_server::{Network, run};
 use std::fs::OpenOptions;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::io::Write;
+use std::net::TcpStream;
 use support::{FIRST, World};
 use tokio::net::TcpListener;
-use zakura_pir_client::note_paths::{Error, HEADER_BYTES, MAGIC, MAX_ROWS, query_bytes};
+use zakura_pir_client::note_paths::{HEADER_BYTES, MAGIC, MAX_ROWS, query_bytes};
 
-/// At every block, a new wallet gets the paths of old, recent and the newest notes, and a
-/// wallet that never stops asking gets every answer, also while a table is built.
-#[tokio::test(flavor = "multi_thread")]
-async fn every_note_has_a_path_at_every_block() {
-    let world = World::new().await;
-    world.chain().push(5, 0);
-    world.newest_head().await;
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut busy = world.wallet();
-    let busy = tokio::spawn({
-        let stop = stop.clone();
-        async move {
-            let mut asked = 0;
-            while !stop.load(Ordering::Relaxed) {
-                let head = busy.head().await.unwrap();
-                let notes = head.notes() as u32;
-                let positions = [asked * 97 % notes, notes - 1].into();
-                busy.paths(&head, positions).await.unwrap();
-                asked += 1;
-            }
-            asked
-        }
-    });
-    // 256 and 768 notes are exact group ends. One block has no note, and one fills two groups.
-    for count in [200, 51, 0, 1, 300, 211, 450] {
-        world.chain().push(count, 0);
-        world.check_newest().await;
-    }
-    assert_eq!(world.chain().notes(), 1_218);
-    stop.store(true, Ordering::Relaxed);
-    assert!(busy.await.unwrap() > 7);
-}
-
-/// A note needs its row when its group fills and once more when its section fills. Every other
-/// block needs only a new head.
-#[tokio::test(flavor = "multi_thread")]
-async fn paths_stay_complete_across_a_section_end() {
-    let world = World::with_old_notes(65_536 - 150).await;
-    let mut wallet = world.wallet();
-    let head = world.check_newest().await;
-    assert_eq!(wallet.paths(&head, [40_000].into()).await.unwrap(), 1);
-    for (count, rows) in [(100, 0), (50, 1), (1, 0), (300, 0)] {
-        world.chain().push(count, 0);
-        let head = world.check_newest().await;
-        let needed = wallet.paths(&head, [40_000].into()).await.unwrap();
-        assert_eq!(needed, rows, "after {} notes", head.notes());
-    }
-}
-
-/// A restart reads only the blocks that are not stored whole. The first three have less than a
-/// full group, so that only the last start builds a table.
+/// A restart reads only the blocks that are not stored whole. An unfinished request does not
+/// delay the stop.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_continues_from_the_last_whole_block() {
     let mut world = World::new().await;
     for count in [100, 100, 30] {
         world.chain().push(count, 0);
     }
+    let mut request = TcpStream::connect(world.origin.trim_start_matches("http://")).unwrap();
+    request
+        .write_all(b"POST /note-paths/v1/query HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n")
+        .unwrap();
     let before = world.check_newest().await;
     let resize = |world: &World, name: &str, change: i64| {
         let path = world.data.path().join("Mainnet").join(name);
@@ -79,75 +33,47 @@ async fn a_restart_continues_from_the_last_whole_block() {
 
     world.stop().await;
     world.chain().read.clear();
-    world.start(Duration::ZERO).await;
+    world.start().await;
     assert_eq!(world.check_newest().await, before);
     assert!(world.chain().read.is_empty());
 
     // The last block was not written to its end.
     world.stop().await;
     resize(&world, "blocks.bin", -10);
-    world.start(Duration::ZERO).await;
+    world.start().await;
     assert_eq!(world.check_newest().await, before);
     assert_eq!(world.chain().read, [FIRST + 2]);
 
     // Notes were written, but not their block. The node went on in the meantime.
     world.stop().await;
     resize(&world, "leaves.bin", 50);
-    world.chain().push(300, 0);
-    world.start(Duration::ZERO).await;
+    world.chain().push(20, 0);
+    world.start().await;
     world.check_newest().await;
     assert_eq!(world.chain().read, [FIRST + 2, FIRST + 3]);
 }
 
-/// A reorg inside the unfinished group keeps the table. One that changes a full group ends the
-/// tables of the old chain at once.
+/// A block is added only if it follows the last one and gives as many notes as the node's own
+/// tree has. Until the node has such a block, the head before it stays.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reorg_replaces_the_notes_of_the_old_chain() {
+async fn a_block_that_does_not_fit_is_not_added() {
     let world = World::new().await;
-    for count in [200, 100, 50, 40] {
-        world.chain().push(count, 0);
-    }
-    let first = world.check_newest().await;
+    world.chain().push(10, 0);
+    let first = world.newest_head().await;
 
-    world.chain().reorg(2, &[60, 10, 20], 1);
+    {
+        let mut chain = world.chain();
+        chain.extra_notes = 1;
+        chain.push(10, 0);
+    }
+    assert_eq!(world.head_without(FIRST + 1).await, first);
+    world.chain().extra_notes = 0;
     let second = world.check_newest().await;
-    assert_eq!(second.block().table_id, first.block().table_id);
-    assert_ne!(second.root(), first.root());
 
-    let wallet = world.wallet();
-    let old_table = wallet.open(&second).await.unwrap().unwrap();
-    world.chain().reorg(1, &[120, 90, 10, 100, 5], 2);
-    let third = world.check_newest().await;
-    assert_ne!(third.block().table_id, second.block().table_id);
-    assert!(matches!(wallet.open(&second).await, Err(Error::Revision)));
-    let mut wallet = world.wallet();
-    let asked = wallet.paths_with(&third, Some(&old_table), [0].into());
-    assert!(matches!(asked.await, Err(Error::Revision)));
-}
-
-/// A wallet that opened a table just before the next one took its place can finish, for as long
-/// as old tables are kept.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_replaced_table_stays_for_its_time() {
-    let mut world = World::new().await;
-    world.chain().push(300, 0);
-    for kept in [true, false] {
-        let old_head = world.newest_head().await;
-        let mut wallet = world.wallet();
-        let old_table = wallet.open(&old_head).await.unwrap();
-        world.chain().push(300, 0);
-        world.newest_head().await;
-        let paths = wallet
-            .paths_with(&old_head, old_table.as_ref(), [0, 299].into())
-            .await;
-        if kept {
-            assert_eq!(paths.unwrap(), 1);
-            world.stop().await;
-            world.start(Duration::ZERO).await;
-        } else {
-            assert!(matches!(paths, Err(Error::Revision)));
-        }
-    }
+    world.chain().push_after([8; 32], 10, 0);
+    assert_eq!(world.head_without(FIRST + 2).await, second);
+    world.chain().reorg(2, &[10], 1);
+    world.check_newest().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -165,7 +91,7 @@ async fn requests_that_cannot_be_answered_are_refused() {
     assert_eq!(get("/health").await, 503);
 
     world.chain().push(300, 0);
-    let head = world.newest_head().await;
+    let head = world.check_newest().await;
     let health = http.get(url("/health")).send().await.unwrap();
     assert_eq!(
         health.text().await.unwrap(),
@@ -194,7 +120,7 @@ async fn requests_that_cannot_be_answered_are_refused() {
 async fn a_node_of_another_network_is_refused() {
     let world = World::new().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let config = world.config(Network::Testnet, Duration::ZERO);
+    let config = world.config(Network::Testnet);
     let error = run(config, listener, std::future::pending())
         .await
         .unwrap_err();

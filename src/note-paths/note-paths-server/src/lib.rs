@@ -21,9 +21,6 @@ use tokio::net::TcpListener;
 use zakura_pir_publisher::note_paths::{NoteTree, Pool};
 use zakura_server_chain::NodeClient;
 
-/// How long a table stays available after a newer one replaced it, for wallets in the middle of
-/// a download.
-pub const KEEP_OLD_TABLES: Duration = Duration::from_secs(10 * 60);
 /// How often the node is asked for new blocks.
 pub const POLL: Duration = Duration::from_secs(2);
 
@@ -59,7 +56,6 @@ pub struct Config {
     pub network: Network,
     /// The first block to read. No earlier block may have an Ironwood note.
     pub start_height: u32,
-    pub keep_old_tables: Duration,
     pub poll: Duration,
 }
 
@@ -80,7 +76,7 @@ pub async fn run(
         notes = store.notes(),
         "following the chain"
     );
-    let served = Arc::new(served::Served::new(config.keep_old_tables));
+    let served = Arc::new(served::Served::default());
     let follower = follower::Follower::new(
         config.node,
         store,

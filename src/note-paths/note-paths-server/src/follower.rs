@@ -1,6 +1,6 @@
 //! Follows the node's chain: reads new blocks, leaves abandoned ones, and publishes a head for
 //! the newest block together with its table.
-use crate::served::{Served, ServedHead};
+use crate::served::{Served, ServedHead, ServedTable};
 use crate::store::{Store, StoredBlock};
 use anyhow::Context;
 use futures_util::stream::{self, StreamExt};
@@ -231,7 +231,11 @@ impl Follower {
                 block_hash: last.hash,
                 notes: last.notes,
             },
-            table.map(|table| table.server.clone()),
+            table.map(|table| ServedTable {
+                id: table.built.id(),
+                groups,
+                server: table.server.clone(),
+            }),
         );
         Ok(())
     }

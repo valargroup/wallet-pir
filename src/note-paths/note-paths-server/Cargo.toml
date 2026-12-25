@@ -30,6 +30,7 @@ zakura-server-chain = { path = "../../shared/pir-chain", default-features = fals
 blake2s_simd = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 # The wallet client that asks for the paths.
 zakura-pir-client = { version = "=0.2.0-rc.3", default-features = false, features = ["note-paths"] }
 zakura-server-chain = { path = "../../shared/pir-chain", default-features = false, features = ["note-paths", "testing-node"] }
