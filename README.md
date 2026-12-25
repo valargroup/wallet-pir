@@ -49,7 +49,7 @@ remains available for historical context. The
 
 | Directory | Purpose |
 |---|---|
-| `src/<product>/` | Cargo packages for `enhance`, `status`, `transparent`, `txid` and `receiver`, including Rust development tools |
+| `src/<product>/` | Cargo packages for `enhance`, `status`, `transparent`, `txid`, `receiver` and `note-paths`, including Rust development tools |
 | `src/shared/` | Focused packages shared by more than one product |
 | `docs/` | Repository-wide indexes and notes; product documentation under `docs/<product>/` |
 | `evidence/` | Evidence policy and checksums; product evidence under `evidence/<product>/` |

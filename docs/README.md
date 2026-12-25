@@ -13,6 +13,7 @@
 - [Status PIR](status/README.md): serving architecture, distributed runbook, qualification and APM rollout.
 - [Transaction-detail (txid) display](txid/README.md): txid display protocol, shipped runtimes plan and sizing findings.
 - [Receiver directory](receiver/README.md): zero-OVK receiver records, publications, filters and witnesses.
+- [Note paths](../src/note-paths/note-paths-server/README.md): prototype service for private Merkle paths of Ironwood notes.
 - [Transparent activity metadata plan](transparent-pir-activity-metadata-plan.md): proposed compact fee/shape metadata, accepted activity limitations, and separate future txid PIR.
 - [Transparent txid sizing and anonymity findings](txid/transparent-txid-sizing-and-anonymity-findings.md): whole-range probability sizing estimates, independent routing and remaining full-population gates.
 - [Transparent txid display](txid/txid-display.md): server protocol, native demo, tiered proof of concept and next wallet integration stage.

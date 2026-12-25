@@ -1850,6 +1850,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "549e471b99ccaf2f89101bec68f4d244457d5a95a9c3d0672e9564124397741d"
 
 [[package]]
+name = "note-paths-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "blake2s_simd",
+ "clap",
+ "futures-util",
+ "hex",
+ "pir-control",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zakura-pir-client",
+ "zakura-pir-publisher",
+ "zakura-pir-query-server",
+ "zakura-server-chain",
+]
+
+[[package]]
 name = "ntapi"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5152,6 +5176,7 @@ dependencies = [
  "zakura-note-encryption",
  "zakura-orchard",
  "zakura-protocol",
+ "zakura-recovery-tree",
  "zakura-transparent",
 ]
 
@@ -5167,6 +5192,7 @@ dependencies = [
  "zakura-orchard",
  "zakura-pir-protocol",
  "zakura-pir-server-core",
+ "zakura-recovery-tree",
 ]
 
 [[package]]
@@ -5242,6 +5268,15 @@ dependencies = [
  "incrementalmerkletree-testing",
  "nonempty",
  "proptest",
+]
+
+[[package]]
+name = "zakura-recovery-tree"
+version = "0.1.0"
+source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=02a551fd1ff4e25df27b16ed9fe3eef0e326b95b#02a551fd1ff4e25df27b16ed9fe3eef0e326b95b"
+dependencies = [
+ "blake2s_simd",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

@@ -116,5 +116,11 @@
       "state",
       "status"
     ]
+  },
+  "note-paths-server": {
+    "fast": [
+      "follow"
+    ],
+    "full": []
   }
 }

@@ -10,7 +10,8 @@
     "pir-service-discovery",
     "pir-serving",
     "pir-cuda",
-    "zakura-server-chain"
+    "zakura-server-chain",
+    "note-paths-server"
   ],
   "enhance": [
     "enhance-shared",

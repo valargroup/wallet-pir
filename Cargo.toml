@@ -7,6 +7,7 @@ members = [
     "src/receiver/receiver-store",
     "src/receiver/receiver-indexer",
     "src/receiver/receiver-pir-server",
+    "src/note-paths/note-paths-server",
     "src/shared/pir-observability",
     "src/shared/pir-control",
     "src/shared/pir-runtime",
