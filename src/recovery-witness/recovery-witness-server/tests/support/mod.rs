@@ -67,7 +67,7 @@ impl Chain {
     fn grow(&mut self, count: usize, branch: u8) {
         for position in self.notes.len()..self.notes.len() + count {
             let field = |kind: u8| {
-                let mut bytes = blake2s(&[0; 8], &[&[kind, branch], &position.to_le_bytes()]);
+                let mut bytes = tree_hash(0, 0, &[&[kind, branch], &position.to_le_bytes()]);
                 bytes[31] &= 0x3f;
                 bytes
             };
@@ -75,10 +75,8 @@ impl Chain {
                 cmx: field(0),
                 nullifier: field(1),
             };
-            self.leaf_hashes.push(blake2s(
-                &personal(0xff, position),
-                &[&note.cmx, &note.nullifier],
-            ));
+            self.leaf_hashes
+                .push(tree_hash(0xff, position, &[&note.cmx, &note.nullifier]));
             self.notes.push(note);
         }
     }
@@ -134,22 +132,22 @@ fn root(leaf_hashes: &[[u8; 32]]) -> [u8; 32] {
             .enumerate()
             .map(|(index, children)| {
                 let position = ((index as u64) << (level + 1)) as usize;
-                blake2s(&personal(level, position), &[children.as_flattened()])
+                tree_hash(level.into(), position, &[children.as_flattened()])
             })
             .collect();
     }
     nodes.first().copied().unwrap_or_default()
 }
 
-fn personal(layer: u8, position: usize) -> [u8; 8] {
-    let [a, b, c, d] = u32::try_from(position).unwrap().to_le_bytes();
-    [b'I', b'R', b'W', layer, a, b, c, d]
-}
-
-fn blake2s(personal: &[u8; 8], parts: &[&[u8]]) -> [u8; 32] {
+/// The hash rule of the tree, written out separately from the library. The salt is the layer and
+/// the position of the leftmost leaf below the node.
+fn tree_hash(layer: u32, position: usize, parts: &[&[u8]]) -> [u8; 32] {
+    let position = u32::try_from(position).unwrap();
+    let salt = [layer.to_le_bytes(), position.to_le_bytes()].concat();
     let mut state = blake2s_simd::Params::new()
         .hash_length(32)
-        .personal(personal)
+        .personal(b"ZcashIRW")
+        .salt(&salt)
         .to_state();
     for part in parts {
         state.update(part);

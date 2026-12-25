@@ -23,7 +23,8 @@ follows a Zakura node, keeps the note tree and answers wallets over HTTP.
    continues from there. If the last write was cut short, the files are cut back
    to the last whole block. A byte that changed in the middle of the files is not
    noticed: wallets refuse the wrong heads, and deleting the directory makes the
-   service read everything again.
+   service read everything again. If the hash rules of the tree change, the stored
+   hashes are wrong and the directory must be deleted too.
 3. **Builds a table.** Every 256 notes form a group, and the table has a row for
    each full group. When a group fills, the new table is built in the background
    while the previous head and table stay in service.
