@@ -1,10 +1,11 @@
 # recovery-witness-server
 
 A prototype service that gives a wallet the recovery witnesses of its Ironwood notes
-(each note's Merkle path in the recovery tree) without learning which notes they are. This assumes an honest server, and the number
-of queries, their time and the wallet's network address stay visible; asking right
-after a table change can also show that a note is in the group that just filled (see
-`docs/recovery-witness-pir.md` in wallet-libraries).
+(each note's Merkle path in the recovery tree) without learning which notes they are.
+This assumes an honest server, and the number of queries, their time and the wallet's
+network address stay visible; asking right after a table change can also show that a
+note is in the group that just filled (see `docs/recovery-witness-pir.md` in
+wallet-libraries).
 
 The formats, the table and the private queries come from wallet-libraries (the
 `recovery_witness` modules of its PIR packages). This package adds one process that
