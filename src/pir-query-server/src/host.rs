@@ -3,7 +3,8 @@
     feature = "status",
     feature = "transparent-history",
     feature = "transparent-detail",
-    feature = "receiver"
+    feature = "receiver",
+    feature = "recovery-witness"
 ))]
 use crate::config::active;
 use crate::{config::Config, readiness::Readiness, Result};
@@ -15,7 +16,8 @@ use serde_json::{json, Value};
     feature = "status",
     feature = "transparent-history",
     feature = "transparent-detail",
-    feature = "receiver"
+    feature = "receiver",
+    feature = "recovery-witness"
 ))]
 use std::future::Future;
 use std::{
@@ -88,7 +90,8 @@ fn take(
     feature = "status",
     feature = "transparent-history",
     feature = "transparent-detail",
-    feature = "receiver"
+    feature = "receiver",
+    feature = "recovery-witness"
 ))]
 fn spawn<F>(
     name: &'static str,
@@ -156,6 +159,8 @@ fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
         .filter_map(|product| match *product {
             #[cfg(feature = "receiver")]
             "receiver" => Some(crate::public::receiver()),
+            #[cfg(feature = "recovery-witness")]
+            "recovery_witness" => Some(crate::public::recovery_witness()),
             #[cfg(feature = "enhance")]
             "enhance" => Some(crate::public::enhance()),
             #[cfg(feature = "status")]
@@ -196,6 +201,10 @@ pub async fn verify(config: Config) -> Result<()> {
 async fn discover(config: &Config) -> Result<()> {
     #[cfg(feature = "receiver")]
     if let Some(role) = active(&config.receiver)? {
+        role.source(true)?.discover().await?;
+    }
+    #[cfg(feature = "recovery-witness")]
+    if let Some(role) = active(&config.recovery_witness)? {
         role.source(true)?.discover().await?;
     }
     #[cfg(feature = "status")]
@@ -240,6 +249,8 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
     };
     #[cfg(feature = "receiver")]
     let receiver_operator = crate::public::Slot::default();
+    #[cfg(feature = "recovery-witness")]
+    let recovery_witness_operator = crate::public::Slot::default();
     let routes = Router::new()
         .route(
             "/health",
@@ -278,6 +289,16 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
                     metrics.clone().forward(request)
                 }),
             )
+    } else {
+        routes
+    };
+    #[cfg(feature = "recovery-witness")]
+    let routes = if active(&config.recovery_witness)?.is_some() {
+        let health = recovery_witness_operator.clone();
+        routes.route(
+            "/recovery-witness/v1/health",
+            get(move |request: axum::extract::Request| health.clone().forward(request)),
+        )
     } else {
         routes
     };
@@ -425,6 +446,28 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
                 slots["receiver"].clone(),
                 receiver_operator,
                 state.readiness["receiver"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            &mut group,
+            &mut owners,
+        );
+    }
+    #[cfg(feature = "recovery-witness")]
+    if let Some(role) = active(&config.recovery_witness)? {
+        let stop = Shutdown::default();
+        state
+            .phases
+            .lock()
+            .unwrap()
+            .insert("recovery_witness", "running");
+        spawn(
+            "recovery_witness",
+            crate::recovery_witness::run(
+                role.clone(),
+                slots["recovery_witness"].clone(),
+                recovery_witness_operator,
+                state.readiness["recovery_witness"].clone(),
                 stop.clone(),
             ),
             stop,

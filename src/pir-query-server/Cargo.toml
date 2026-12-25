@@ -103,6 +103,14 @@ status = [
     "dep:rand",
     "dep:url",
 ]
+recovery-witness = [
+    "dep:hex",
+    "dep:pir-control",
+    "dep:pir-publication",
+    "dep:recovery-witness-shared",
+    "dep:zakura-pir-query-server",
+    "zakura-pir-query-server/recovery-witness",
+]
 receiver = [
     "dep:hex",
     "dep:pir-observability",
@@ -152,6 +160,7 @@ native-reinspiring = [
 cuda = ["enhance-shared?/cuda"]
 
 [dependencies]
+recovery-witness-shared = { path = "../recovery-witness/recovery-witness-shared", optional = true }
 receiver-pir-server = { path = "../receiver/receiver-pir-server", optional = true }
 pir-sync-manager = { path = "../shared/pir-sync-manager" }
 # Transparent roles: verified shard sets, display publications and prepared

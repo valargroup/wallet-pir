@@ -1,0 +1,113 @@
+//! Recovery serving from publisher-authorized immutable HTTPS objects.
+mod served;
+use served::Served;
+mod routes;
+
+mod sync;
+
+use crate::{public::Slot, readiness::Readiness, Result};
+use pir_pipeline::service::Shutdown;
+use pir_sync_manager::HttpsSource;
+use recovery_witness_shared::PREFIX;
+use serde::Deserialize;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub publisher: String,
+    pub publisher_ca: Option<PathBuf>,
+    pub state_dir: PathBuf,
+    pub genesis: [u8; 32],
+    pub activation_height: u32,
+    #[serde(default = "poll")]
+    pub poll_seconds: u64,
+    #[serde(default = "download")]
+    pub bootstrap_max_bytes: u64,
+}
+fn poll() -> u64 {
+    5
+}
+fn download() -> u64 {
+    64 << 30
+}
+impl Config {
+    pub fn validate(&self) -> Result<()> {
+        self.source(false)?;
+        if !self.state_dir.is_absolute()
+            || self.publisher_ca.as_ref().is_some_and(|p| !p.is_absolute())
+        {
+            return Err("Recovery paths must be absolute".into());
+        }
+        if self.poll_seconds == 0
+            || self.poll_seconds > 3600
+            || self.bootstrap_max_bytes == 0
+            || self.activation_height == 0
+            || self.genesis == [0; 32]
+        {
+            return Err("Recovery configuration limits are invalid".into());
+        }
+        Ok(())
+    }
+    /// Offline validation checks URL syntax without reading certificates or state.
+    pub(crate) fn source(&self, certificates: bool) -> Result<HttpsSource> {
+        let roots = match self.publisher_ca.as_ref().filter(|_| certificates) {
+            Some(path) => vec![reqwest::Certificate::from_pem(&std::fs::read(path)?)?],
+            None => Vec::new(),
+        };
+        HttpsSource::new(&self.publisher, PREFIX, self.bootstrap_max_bytes, &roots)
+    }
+}
+
+pub async fn run(
+    config: Config,
+    wallet: Slot,
+    operator: Slot,
+    readiness: Readiness,
+    stop: Shutdown,
+) -> Result<()> {
+    config.validate()?;
+    let publications = Arc::new(Served::default());
+    let ready = publications.clone();
+    readiness.register(move || {
+        let active = ready.head().is_some();
+        async move { active }
+    });
+    let lifecycle = sync::synchronization(&config, publications.clone())?;
+    let routes = routes::router(publications.clone());
+    operator.install(routes.clone());
+    wallet.install(routes);
+    // A normal stop drains HTTP first. An error still fences admission and any
+    // response that outlived its publisher authorization.
+    struct Fence(Arc<Served>);
+    impl Drop for Fence {
+        fn drop(&mut self) {
+            self.0.revoke();
+        }
+    }
+    let _fence = Fence(publications);
+    let result = pir_pipeline::consumer::polling::SyncManager::new(lifecycle)
+        .with_success_interval(Duration::from_secs(config.poll_seconds))
+        .run_until(stop.cancelled())
+        .await;
+    match result {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::Config;
+    use serde_json::json;
+    #[test]
+    fn a_replica_uses_only_the_publisher_and_its_own_cache() {
+        let mut value = json!({"management_listen":"127.0.0.1:8812","public_listen":"127.0.0.1:8813",
+            "recovery_witness":{"enabled":true,"settings":{"state_dir":"/cache/recovery","genesis":vec![1u8;32],
+            "activation_height":3428143,"publisher":"https://publisher.test"}}});
+        let config: Config = serde_json::from_value(value.clone()).unwrap();
+        config.validate().unwrap();
+        value["recovery_witness"]["settings"]["rpc_url"] = json!("http://localhost");
+        assert!(serde_json::from_value::<Config>(value).is_err());
+    }
+}
