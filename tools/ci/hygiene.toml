@@ -201,5 +201,9 @@ pattern = "src/transparent/transparent-publisher/src/commands/v3-*.json"
 reason = "Hex journal bytes from the v3 writer at 2afc7784 for conversion, restart and node-fill tests."
 
 [[allow_data]]
-pattern = "src/shared/pir-chain/tests/recovery-[25].bin"
-reason = "Independent v7 recovery wire vectors shared with the wallet, node and compact parser to check both JoinSplit sizes."
+pattern = "src/shared/pir-chain/tests/ironwood-joinsplit-2x2.bin"
+reason = "Independent v7 Ironwood JoinSplit 2x2 payment vector shared with the wallet and node."
+
+[[allow_data]]
+pattern = "src/shared/pir-chain/tests/ironwood-joinsplit-5x5.bin"
+reason = "Independent v7 Ironwood JoinSplit 5x5 payment vector shared with the wallet and node."
