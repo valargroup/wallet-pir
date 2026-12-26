@@ -21,8 +21,8 @@ adapter and would rebuild the shared graph. The recovery follow target, publishe
 fixtures and the hint command compile in a separate target directory so their
 feature sets cannot rebuild the warm closure. Those side compiles overlap the
 stable commands: the two Cargo writers use different target directories, and
-each side command keeps two build jobs so the pair stays inside the fast
-runner's memory cap.
+recovery keeps two build jobs and the fixture and hint commands keep four,
+so the pair stays inside the fast runner's memory cap.
 Receiver, status, and
 RocksDB chain-node targets stay in qualification.
 The Enhance and Transparent reader targets stay on this command: dropping
@@ -765,7 +765,7 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run',
                          *options, '-p', 'transparent-publisher', '--lib',
                          '--features', 'transparent-publisher/fixtures',
-                         '--jobs', '2'])
+                         '--jobs', '4'])
     hint_command_index = None
     if compile_hint:
         # Ungated extra features (the native correctness profile) stay visible
@@ -795,7 +795,7 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                          *[arg for name in hint_packages for arg in ('-p', name)],
                          '--lib', '--test', 'ci_hint', '--test', 'operator',
                          '--features', ','.join(sorted(features)),
-                         '--jobs', '2'])
+                         '--jobs', '4'])
     recovery_libs = sorted(RECOVERY_PACKAGES & run_packages)
     recovery_command_index = None
     if compile_recovery or recovery_libs:

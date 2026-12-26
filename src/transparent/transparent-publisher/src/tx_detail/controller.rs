@@ -812,7 +812,6 @@ pub(crate) fn own_root(root: &Path) -> Result<std::fs::File, BoxError> {
 /// Unchanged controller status and metrics routes, mounted by the application host.
 pub use reporting::status_router;
 
-// Fast keeps one display restart in these fixture tests.
 #[cfg(all(test, feature = "fixtures"))]
 #[path = "../../../../pir-publisher/tests/included/tx_detail_controller_tests.rs"]
 mod tests;

@@ -95,7 +95,8 @@ warm. The fixtures command names only the Transparent publisher library. Recover
 witness packages stay off the stable command. The recovery follow target,
 publisher fixtures and the hint command compile in a separate target directory
 so their feature sets cannot rebuild the warm closure. Those side compiles
-overlap the stable commands and use two build jobs. The publisher host and the end-to-end test package use the same fast
+overlap the stable commands. Recovery keeps two build jobs; fixtures and the
+hint command keep four. The publisher host and the end-to-end test package use the same fast
 compile profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,
