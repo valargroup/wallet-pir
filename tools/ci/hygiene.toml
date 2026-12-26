@@ -199,3 +199,7 @@ reason = "Pinned mainnet answers pir-probe checks after every deploy; shipped in
 [[allow_data]]
 pattern = "src/transparent/transparent-publisher/src/commands/v3-*.json"
 reason = "Hex journal bytes from the v3 writer at 2afc7784 for conversion, restart and node-fill tests."
+
+[[allow_data]]
+pattern = "src/shared/pir-chain/tests/recovery-[25].bin"
+reason = "Independent v7 recovery wire vectors shared with the wallet, node and compact parser to check both JoinSplit sizes."
