@@ -33,6 +33,8 @@ class WorkerRoles(unittest.TestCase):
                 command = units.exec_start(units.effective([result.unit]))
                 binary = units.split_exec(command)[1]
                 self.assertEqual(binary, '%s/%s' % (RELEASE, spec.roles[role].binary or spec.binary))
+                if service == 'transparent-history':
+                    self.assertEqual(binary, '%s/pir-query-server' % RELEASE)
                 if service == 'enhance':
                     self.assertIn('--config /etc/enhance-pir/%s.json' % role, command)
                 writable = paths(effective.get('ReadWritePaths', ''))
