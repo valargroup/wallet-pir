@@ -45,13 +45,13 @@ inspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a
 reinspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
 simplepir-kernel = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
 
-# Use one revision for every wallet-libraries package, including transaction-wire.
-zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "a97ebae6e0aa008e24388d8720f7c2b13145bffd" }
-zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "a97ebae6e0aa008e24388d8720f7c2b13145bffd" }
-zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "a97ebae6e0aa008e24388d8720f7c2b13145bffd" }
-zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "a97ebae6e0aa008e24388d8720f7c2b13145bffd" }
-zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "a97ebae6e0aa008e24388d8720f7c2b13145bffd" }
-zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "a97ebae6e0aa008e24388d8720f7c2b13145bffd" }
+# The wire-only commit of wallet-libraries#662 keeps the reference node and wallet on Common 7.
+zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730" }
+zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730" }
+zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730" }
+zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730" }
+zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730" }
+zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730" }
 
 
 # spiral-rs's Barrett reduction is intentionally wrapping: `barrett_raw_u128`

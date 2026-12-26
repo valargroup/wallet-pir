@@ -1,19 +1,19 @@
-//! The recovery witness service's chain reads: what each Ironwood Action of a block adds to
+//! The recovery witness service's chain reads: what each Ironwood Action or JoinSplit pair adds to
 //! the note tree, in position order.
 use crate::NodeError;
 use crate::chain::{Block, Transaction};
 use zcash_transaction_wire::TransactionView;
 
-/// One Ironwood Action's part of the note tree. Both are as the block encodes them.
+/// One Ironwood Action or JoinSplit pair in block order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoteAction {
-    /// The commitment of the note the Action creates.
+    /// The commitment of the note the output creates.
     pub cmx: [u8; 32],
-    /// The nullifier the same Action reveals.
+    /// The nullifier the corresponding input reveals.
     pub nullifier: [u8; 32],
 }
 
-/// A block and every Ironwood Action in it, coinbase included. Hashes use protocol
+/// A block and every Ironwood Action and JoinSplit pair in it, coinbase included. Hashes use protocol
 /// byte order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteBlock {
@@ -23,7 +23,7 @@ pub struct NoteBlock {
     pub actions: Vec<NoteAction>,
 }
 
-/// The Ironwood Actions of the serialized block `raw`, which has to be the block at
+/// The Ironwood Actions and JoinSplit pairs of the serialized block `raw`, which has to be the block at
 /// `height`.
 pub fn read_block(raw: &[u8], height: u32) -> Result<NoteBlock, NodeError> {
     let mut actions = Vec::new();
@@ -31,10 +31,10 @@ pub fn read_block(raw: &[u8], height: u32) -> Result<NoteBlock, NodeError> {
     // Only this consumer understands pairs without ordinary value commitments.
     // Keep the same header, transaction count and Merkle checks as other products.
     let block = Block::read_with(&mut remaining, |reader| {
-        let (view, rest) =
-            TransactionView::parse_prefix_with_recovery(reader).map_err(std::io::Error::other)?;
+        let (view, rest) = TransactionView::parse_prefix_with_ironwood_joinsplit(reader)
+            .map_err(std::io::Error::other)?;
         let tx = Transaction::from_view(&view)?;
-        if let Some(bundle) = view.v7().and_then(|fields| fields.recovery()) {
+        if let Some(bundle) = view.v7().and_then(|fields| fields.ironwood_joinsplit()) {
             actions.extend(bundle.pairs.iter().map(|pair| NoteAction {
                 cmx: *pair.cmx,
                 nullifier: *pair.nullifier,

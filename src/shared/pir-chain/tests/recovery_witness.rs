@@ -73,21 +73,22 @@ async fn the_tree_size_is_read_for_the_same_block() {
 }
 
 #[test]
-fn recovery_pairs_follow_coinbase_and_are_bound_to_the_header() {
+fn ironwood_joinsplit_pairs_follow_coinbase_and_are_bound_to_the_header() {
     use sha2::{Digest, Sha256};
     for (n, tx) in [
-        (2, &include_bytes!("recovery-2.bin")[..]),
-        (5, &include_bytes!("recovery-5.bin")[..]),
+        (2, &include_bytes!("ironwood-joinsplit-2x2.bin")[..]),
+        (5, &include_bytes!("ironwood-joinsplit-5x5.bin")[..]),
     ] {
         let mut expected = actions(1);
         let (mut raw, _) = note_block(HEIGHT, [7; 32], &expected);
         // The fixture has one transaction, so its Merkle root is the coinbase ID.
-        let (recovery, rest) =
-            zcash_transaction_wire::TransactionView::parse_prefix_with_recovery(tx).unwrap();
+        let (payment, rest) =
+            zcash_transaction_wire::TransactionView::parse_prefix_with_ironwood_joinsplit(tx)
+                .unwrap();
         assert!(rest.is_empty());
         let mut h = Sha256::new();
         h.update(&raw[36..68]);
-        h.update(recovery.txid());
+        h.update(payment.txid());
         raw[36..68].copy_from_slice(&Sha256::digest(h.finalize()));
         let count = match raw[140] {
             36 => 141 + 36,
