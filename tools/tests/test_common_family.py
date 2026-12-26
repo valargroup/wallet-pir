@@ -61,7 +61,7 @@ class CommonFamilyTests(unittest.TestCase):
                       'rev': self.revision}
         self.patches = {'zakura-protocol': dict(self.patch),
                         'zakura-reddsa': dict(self.patch)}
-        self.package = {'name': 'zakura-reddsa', 'version': '7.0.0-alpha.5',
+        self.package = {'name': 'zakura-reddsa', 'version': '7.0.1-alpha.5',
                         'source': f"git+{self.patch['git']}?rev={self.revision}#{self.revision}"}
 
     def test_current_family_passes(self):
@@ -87,11 +87,11 @@ class CommonFamilyTests(unittest.TestCase):
         self.assertEqual(boundary.common_family_violations([other], self.patches), [])
 
     def test_published_release_without_overrides(self):
-        """Published Common 7.0.0 is accepted while stale and mixed-source copies are refused."""
-        published = {**self.package, 'version': '7.0.0',
+        """Published Common 7.0.1-rc.3 is accepted while stale and mixed-source copies are refused."""
+        published = {**self.package, 'version': '7.0.1-rc.3',
                      'source': 'registry+https://github.com/rust-lang/crates.io-index'}
         self.assertEqual(boundary.common_family_violations([published], {}), [])
-        for bad in [{**published, 'version': '7.0.0-alpha.8'}, self.package]:
+        for bad in [{**published, 'version': '7.0.0'}, self.package]:
             self.assertTrue(boundary.common_family_violations([published, bad], {}))
         self.assertTrue(boundary.common_family_violations([published],
                         {'zakura-reddsa': self.patch}))

@@ -287,7 +287,6 @@ fn future_consensus_branch_ids_decode_across_v5_v6_and_v7() {
         orchard_shielded_data: None,
         ironwood_shielded_data: None,
         v7_fields: Box::new(zakura_chain::transaction::v7::V7Fields {
-            pq_sighash_variant: Default::default(),
             value_deltas: zakura_chain::transaction::v7::ValueDeltas {
                 transparent: zakura_chain::amount::Amount::try_from(1_000).unwrap(),
                 coinbase: zakura_chain::amount::Amount::zero(),
@@ -378,7 +377,6 @@ fn v7_decode_rejects_invalid_coinbase_and_fee_deltas() {
         orchard_shielded_data: None,
         ironwood_shielded_data: None,
         v7_fields: Box::new(V7Fields {
-            pq_sighash_variant: Default::default(),
             value_deltas: ValueDeltas {
                 transparent: Amount::try_from(-1_000).unwrap(),
                 coinbase: Amount::zero(),
@@ -417,7 +415,6 @@ fn v7_decode_rejects_invalid_coinbase_and_fee_deltas() {
         orchard_shielded_data: None,
         ironwood_shielded_data: None,
         v7_fields: Box::new(V7Fields {
-            pq_sighash_variant: Default::default(),
             value_deltas: ValueDeltas {
                 transparent: Amount::try_from(-1_000).unwrap(),
                 coinbase: Amount::try_from(1_000).unwrap(),

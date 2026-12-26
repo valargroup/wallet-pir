@@ -818,7 +818,7 @@ def common_family_violations(packages, patches):
 
     A root protocol patch selects a development family, which every Common patch and
     resolved package must use. Without one, every Common package must be the
-    published 7.0.0 release. Either way, updating a direct dependency cannot leave an
+    published 7.0.1-rc.3 release. Either way, updating a direct dependency cannot leave an
     older copy hidden behind a transitive or optional dependency.
     """
     names = COMMON
@@ -839,9 +839,9 @@ def common_family_violations(packages, patches):
     for package in packages:
         if package['name'] not in names:
             continue
-        release = '0.0.4' if package['name'] == 'zakura-zcash-script' else '7.0.0'
+        release = '0.0.4' if package['name'] == 'zakura-zcash-script' else '7.0.1-rc.3'
         version_ok = package['name'].startswith('zakura-') and (
-            package['version'].split('-')[0] == release if selected else package['version'] == release)
+            package['version'].split('-')[0] == release.split('-')[0] if selected else package['version'] == release)
         if not version_ok or package.get('source') != expected:
             problems.append(f"{package['name']} {package['version']}: Common must use the selected v7 family")
     return problems
