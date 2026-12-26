@@ -14,14 +14,15 @@ host's Enhance and Status roles only. That command links those two harnesses
 and pins the shared features the other roots contribute, instead of relinking
 every root under the swapped host features. Transparent history and detail
 stay on the first command, so one rustc does not build both stacks. That second
-command replaces the shared query-server executable, so operator tests built by
-the first command keep the binary it produced. Recovery-witness packages stay
-off that stable command: they enable the chain reader's recovery adapter and
-would rebuild the shared graph. The recovery follow target and those packages
-compile in a separate target directory so the next stable compile stays warm.
-That recovery compile overlaps the stable commands: the two Cargo writers use
-different target directories, and the recovery command keeps two build jobs so
-the pair stays inside the fast runner's memory cap.
+command stays off the stable target directory, so it cannot replace the
+query-server executable operator tests from the first command run. Recovery-witness
+packages stay off that stable command: they enable the chain reader's recovery
+adapter and would rebuild the shared graph. The recovery follow target, publisher
+fixtures and the hint command compile in a separate target directory so their
+feature sets cannot rebuild the warm closure. Those side compiles overlap the
+stable commands: the two Cargo writers use different target directories, and
+each side command keeps two build jobs so the pair stays inside the fast
+runner's memory cap.
 Receiver, status, and
 RocksDB chain-node targets stay in qualification.
 The Enhance and Transparent reader targets stay on this command: dropping
@@ -758,11 +759,14 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     # History and detail distribution tests need publisher fixtures, which link
     # the query host. Keep that link off the stable command so the shared
     # closure stays warm, and compile those library tests on their own command.
+    fixtures_command_index = None
     if 'transparent-publisher' in compile_packages:
+        fixtures_command_index = len(commands)
         commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run',
                          *options, '-p', 'transparent-publisher', '--lib',
-                         '--features', 'transparent-publisher/fixtures'])
-    hint_command_index = len(commands)
+                         '--features', 'transparent-publisher/fixtures',
+                         '--jobs', '2'])
+    hint_command_index = None
     if compile_hint:
         # Ungated extra features (the native correctness profile) stay visible
         # to this target. Fast feedback passes none, so the oracle stays on the
@@ -786,10 +790,12 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         # rebuilds reqwest and the wallet client and leaves the fast job on
         # the plain three-minute budget. The empty end-to-end harness is the
         # cost of keeping that graph warm.
+        hint_command_index = len(commands)
         commands.append(['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options,
                          *[arg for name in hint_packages for arg in ('-p', name)],
                          '--lib', '--test', 'ci_hint', '--test', 'operator',
-                         '--features', ','.join(sorted(features))])
+                         '--features', ','.join(sorted(features)),
+                         '--jobs', '2'])
     recovery_libs = sorted(RECOVERY_PACKAGES & run_packages)
     recovery_command_index = None
     if compile_recovery or recovery_libs:
@@ -815,47 +821,53 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     run(['cargo', 'fmt', '--all', '--check'], env=env, stage='format')
     artifacts = []
     preserved = None
-    recovery_pool = None
-    recovery_future = None
+    side_pool = None
+    side_future = None
+    side_indices = [index for index in (
+        recovery_command_index, fixtures_command_index, hint_command_index)
+                    if index is not None]
     try:
-        if recovery_command_index is not None:
-            recovery_dir = prepare_recovery_target(env)
-            recovery_env = dict(env, CARGO_TARGET_DIR=str(recovery_dir))
-            recovery_pool = ThreadPoolExecutor(max_workers=1)
-            recovery_future = recovery_pool.submit(
-                run, commands[recovery_command_index], env=recovery_env,
-                stage='compile:fast', collect_tests=not compile_only, test_details=True)
+        if side_indices:
+            side_dir = prepare_recovery_target(env)
+            side_env = dict(env, CARGO_TARGET_DIR=str(side_dir))
+
+            def compile_side():
+                collected = []
+                for index in side_indices:
+                    batch = run(commands[index], env=side_env, stage='compile:fast',
+                                collect_tests=not compile_only, test_details=True) or []
+                    for artifact in batch:
+                        artifact['command_index'] = index
+                    collected.extend(batch)
+                return collected
+
+            side_pool = ThreadPoolExecutor(max_workers=1)
+            side_future = side_pool.submit(compile_side)
         for index, command in enumerate(commands):
-            if index == recovery_command_index:
+            if index in side_indices:
                 continue
-            # Snapshot before the hint command replaces the shared executable.
-            if index == hint_command_index and compile_hint and preserved is None and not compile_only:
-                preserved = preserve_query_server()
             batch = run(command, env=env, stage='compile:fast', collect_tests=not compile_only,
                         test_details=True) or []
             for artifact in batch:
                 artifact['command_index'] = index
             artifacts.extend(batch)
-        if recovery_future is not None:
-            batch = recovery_future.result() or []
-            for artifact in batch:
-                artifact['command_index'] = recovery_command_index
-            artifacts.extend(batch)
-            recovery_future = None
+        if side_future is not None:
+            artifacts.extend(side_future.result() or [])
+            side_future = None
         if compile_only:
             return
         _execute_programs(
             artifacts, packages, run_packages, slow, expected_integrations, expected_units,
             preserved, env, jobs, case_log, enforce_budget, before_tests)
     finally:
-        if recovery_future is not None:
+        if side_future is not None:
             try:
-                recovery_future.result()
+                side_future.result()
             except Exception:
                 if sys.exc_info()[0] is None:
                     raise
-        if recovery_pool is not None:
-            recovery_pool.shutdown(wait=True)
+        if side_pool is not None:
+            side_pool.shutdown(wait=True)
         if preserved is not None:
             shutil.rmtree(preserved.parent, ignore_errors=True)
 

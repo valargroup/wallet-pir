@@ -230,13 +230,12 @@ Enhance hint target and the query host's Enhance and Status roles stay on a
 second command that links those two harnesses without history and detail.
 Shared features the other roots contribute are pinned there, so those roots
 are not linked again and shared crates are not compiled again. The hint
-command replaces the shared query-server executable; operator tests from the
-stable command run the binary that command produced. Publisher fixture tests
-compile after the stable library tests and before that hint relink.
-Recovery-witness packages stay off the stable command. The recovery follow
-target and those packages compile in a separate target directory, so enabling
-the chain reader's recovery adapter cannot rebuild the warm closure. That
-compile overlaps the stable commands and uses two build jobs.
+command stays off the stable target, so operator tests from the stable
+command keep that command's query-server binary. Publisher fixture tests
+and the hint command compile in the same separate target directory as the
+recovery follow target, so their feature sets cannot rebuild the warm
+closure. Those side compiles overlap the stable commands and use two build
+jobs.
 Publisher chain-node fixtures stay
 in qualification. The reader's receiver, status, and RocksDB targets stay in
 full qualification; the reader's Enhance and Transparent targets stay on the

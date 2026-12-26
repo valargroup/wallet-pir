@@ -496,10 +496,21 @@ class FastBuildTests(unittest.TestCase):
         with patch.object(fast_build, 'run', side_effect=run):
             fast_build.execute(selected, compile_only=True, **options)
         commands = [command for command in recorded if command[:2] == ['cargo', 'test']]
+
+        def side(command):
+            return ('recovery_follow' in command
+                    or 'transparent-publisher/fixtures' in command
+                    or 'ci_hint' in command
+                    or any(name in command for name in (
+                        'recovery-witness-publisher', 'recovery-witness-shared')))
+
+        stable = [command for command in commands if not side(command)]
+        fixtures = [command for command in commands if 'transparent-publisher/fixtures' in command]
+        hint = [command for command in commands if 'ci_hint' in command]
         recovery = [command for command in commands if 'recovery_follow' in command or
-                    any(name in command for name in ('recovery-witness-publisher', 'recovery-witness-shared'))]
-        stable = [command for command in commands if command not in recovery]
-        return stable + recovery
+                    any(name in command for name in (
+                        'recovery-witness-publisher', 'recovery-witness-shared'))]
+        return stable + fixtures + hint + recovery
 
     def _command_parts(self, build):
         def values(flag):

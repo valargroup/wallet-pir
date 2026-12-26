@@ -80,8 +80,8 @@ the swapped host features. Those pins keep the chain reader and Transparent
 publisher crate on the same feature set the stable command already compiled.
 Leaving `--lib` off that command drops the query host's library
 dev-dependencies and rebuilds the wallet client.
-That command replaces the shared query-server executable, so operator tests
-from the stable command run the binary that command produced.
+That command stays off the stable target directory, so operator tests
+from the stable command keep the binary that command produced.
 Shared crates stay warm and one rustc does not build both stacks.
 The stable feature set does not change with the diff. Moving the hosts onto
 another command rebuilds the closure. Publisher chain-node fixtures stay in
@@ -92,10 +92,10 @@ and the stable fast compile links library tests in a separate command that names
 only those libraries. `--lib` would otherwise still build the empty harnesses.
 The hint command keeps `--lib` beside its own targets so the wallet client stays
 warm. The fixtures command names only the Transparent publisher library. Recovery
-witness packages stay off the stable command, and the recovery follow target
-compiles in a separate target directory so their chain-reader features cannot
-rebuild the warm closure. That recovery compile overlaps the stable commands
-and uses two build jobs. The publisher host and the end-to-end test package use the same fast
+witness packages stay off the stable command. The recovery follow target,
+publisher fixtures and the hint command compile in a separate target directory
+so their feature sets cannot rebuild the warm closure. Those side compiles
+overlap the stable commands and use two build jobs. The publisher host and the end-to-end test package use the same fast
 compile profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,

@@ -451,6 +451,9 @@ fn sealed_files(root: &Path) -> FileIdentity {
     out
 }
 
+// Fast keeps one display restart: the publisher adopts its saved preparation.
+// This longer resume across sealed files stays on the qualification path.
+#[cfg(feature = "qualification-tests")]
 #[tokio::test(flavor = "multi_thread")]
 async fn restart_resumes_without_touching_sealed_files() {
     let middle = if cfg!(feature = "qualification-tests") {
