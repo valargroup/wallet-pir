@@ -14,6 +14,15 @@ pub(crate) struct Action {
     pub enc_ciphertext: [u8; 580],
     pub out_ciphertext: [u8; 80],
 }
+/// One Ironwood JoinSplit output. The pair has no value commitment, so Enhance
+/// records and zero-OVK receiver recovery cannot use it as an ordinary Action.
+#[derive(Debug)]
+pub(crate) struct IronwoodJoinSplitNote {
+    pub nullifier: [u8; 32],
+    pub cm_x: [u8; 32],
+    pub ephemeral_key: [u8; 32],
+    pub enc_ciphertext: [u8; 580],
+}
 /// A Sapling output's compact fields: note commitment, ephemeral key and the first
 /// 52 bytes of its note ciphertext.
 #[derive(Debug)]
@@ -55,13 +64,15 @@ pub(crate) struct Transaction {
     sapling_outputs: Vec<SaplingOutput>,
     orchard_actions: Vec<Action>,
     ironwood_actions: Vec<Action>,
+    ironwood_joinsplit: Vec<IronwoodJoinSplitNote>,
 }
 impl Transaction {
     /// Reads one transaction from the start of `input` and advances it past the
     /// transaction. At most [`super::MAX_BLOCK_BYTES`] are read.
     pub(crate) fn zcash_deserialize(input: &mut &[u8]) -> io::Result<Self> {
         let limited = &input[..input.len().min(super::MAX_BLOCK_BYTES as usize)];
-        let (view, rest) = TransactionView::parse_prefix(limited).map_err(io::Error::other)?;
+        let (view, rest) = TransactionView::parse_prefix_with_ironwood_joinsplit(limited)
+            .map_err(io::Error::other)?;
         let transaction = Self::from_view(&view)?;
         *input = &input[limited.len() - rest.len()..];
         Ok(transaction)
@@ -242,6 +253,22 @@ impl Transaction {
                 .collect(),
             orchard_actions: actions(view.orchard()),
             ironwood_actions: actions(view.ironwood()),
+            ironwood_joinsplit: view
+                .v7()
+                .and_then(|fields| fields.ironwood_joinsplit())
+                .map(|bundle| {
+                    bundle
+                        .pairs
+                        .iter()
+                        .map(|pair| IronwoodJoinSplitNote {
+                            nullifier: *pair.nullifier,
+                            cm_x: *pair.cmx,
+                            ephemeral_key: *pair.ephemeral_key,
+                            enc_ciphertext: *pair.enc_ciphertext,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
     pub(crate) fn hash(&self) -> Hash {
@@ -291,6 +318,13 @@ impl Transaction {
     }
     pub(crate) fn ironwood_actions(&self) -> impl Iterator<Item = &Action> + '_ {
         self.ironwood_actions.iter()
+    }
+    pub(crate) fn ironwood_joinsplit(&self) -> impl Iterator<Item = &IronwoodJoinSplitNote> + '_ {
+        self.ironwood_joinsplit.iter()
+    }
+    /// Ironwood tree leaves this transaction adds: ordinary Actions, then JoinSplit pairs.
+    pub(crate) fn ironwood_note_count(&self) -> usize {
+        self.ironwood_actions.len() + self.ironwood_joinsplit.len()
     }
     pub(crate) fn orchard_actions(&self) -> impl Iterator<Item = &Action> + '_ {
         self.orchard_actions.iter()

@@ -431,3 +431,16 @@ fn v7_decode_rejects_invalid_coinbase_and_fee_deltas() {
     let err = Transaction::zcash_deserialize(&mut negative_fee_cb.as_slice()).unwrap_err();
     assert!(err.to_string().contains("negative fee delta"), "{err}");
 }
+
+#[test]
+fn ironwood_joinsplit_transactions_decode() {
+    for raw in [
+        &include_bytes!("../../tests/ironwood-joinsplit-2x2.bin")[..],
+        &include_bytes!("../../tests/ironwood-joinsplit-5x5.bin")[..],
+    ] {
+        let tx = Transaction::from_exact_bytes(raw).expect("JoinSplit transactions must decode");
+        assert!(tx.ironwood_actions().next().is_none());
+        assert_eq!(tx.ironwood_note_count(), tx.ironwood_joinsplit().count());
+        assert!(tx.ironwood_note_count() == 2 || tx.ironwood_note_count() == 5);
+    }
+}

@@ -319,16 +319,23 @@ fn extract(block: &Block, height: u32, end_position: u64) -> Result<ReceiverBloc
             }
             position += 1;
         }
+        // JoinSplit pairs occupy Ironwood positions and keep the directory aligned
+        // with the node's tree size. They have no value commitment, so they are
+        // not recovered as zero-OVK payments.
+        for pair in tx.ironwood_joinsplit() {
+            indexed.commitments.push(pair.cm_x);
+            position += 1;
+        }
     }
     Ok(indexed)
 }
 
-/// The number of Ironwood actions in `block`.
+/// The number of Ironwood notes in `block`, including JoinSplit pairs.
 fn action_count(block: &Block) -> u64 {
     block
         .transactions
         .iter()
-        .map(|t| t.ironwood_actions().count() as u64)
+        .map(|t| t.ironwood_note_count() as u64)
         .sum()
 }
 
@@ -352,6 +359,52 @@ mod tests {
         assert_eq!(extracted.start_position, 100);
         assert_eq!(extracted.end_position, 100);
         assert!(super::extract_block(&raw, 4_726_001, 100).is_err());
+    }
+
+    /// JoinSplit pairs occupy Ironwood positions even though they are not recovered
+    /// as zero-OVK payments.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn joinsplit_pairs_advance_receiver_positions() {
+        let raw = joinsplit_block(
+            4_726_000,
+            include_bytes!("../tests/ironwood-joinsplit-2x2.bin"),
+        );
+        let extracted = super::extract_block(&raw, 4_726_000, 102).unwrap();
+        assert_eq!(extracted.start_position, 100);
+        assert_eq!(extracted.end_position, 102);
+        assert_eq!(extracted.commitments.len(), 2);
+        assert!(extracted.payments.is_empty());
+        assert_eq!(extracted.commitments[0], [2; 32]);
+        assert_eq!(extracted.commitments[1], [12; 32]);
+    }
+
+    #[cfg(feature = "testing")]
+    fn joinsplit_block(height: u32, payment: &[u8]) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        let cb = crate::testing::v7_coinbase(height, &[(10_000, &[0x51])], &[]);
+        let (raw_hex, _) = crate::testing::block(&[cb], 0);
+        let mut raw = hex::decode(raw_hex).unwrap();
+        let count_at = match raw[140] {
+            36 => 141 + 36,
+            253 => 143 + 1344,
+            other => panic!("unknown fixture header {other}"),
+        };
+        let (coinbase, rest) =
+            zcash_transaction_wire::TransactionView::parse_prefix(&raw[count_at + 1..]).unwrap();
+        assert!(rest.is_empty());
+        let (joinsplit, rest) =
+            zcash_transaction_wire::TransactionView::parse_prefix_with_ironwood_joinsplit(payment)
+                .unwrap();
+        assert!(rest.is_empty());
+        let mut merkle = Sha256::new();
+        merkle.update(coinbase.txid());
+        merkle.update(joinsplit.txid());
+        raw[36..68].copy_from_slice(&Sha256::digest(merkle.finalize()));
+        assert_eq!(raw[count_at], 1);
+        raw[count_at] = 2;
+        raw.extend_from_slice(payment);
+        raw
     }
 
     /// The node reads, against an HTTP node double.

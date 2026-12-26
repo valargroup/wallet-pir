@@ -100,7 +100,13 @@ impl FetchedBlock {
                 })
                 .collect();
             let orchard_actions: Vec<_> = tx.orchard_actions().map(action).collect();
-            let ironwood_actions: Vec<_> = tx.ironwood_actions().map(action).collect();
+            let mut ironwood_actions: Vec<_> = tx.ironwood_actions().map(action).collect();
+            ironwood_actions.extend(tx.ironwood_joinsplit().map(|pair| CompactAction {
+                nullifier: pair.nullifier.to_vec(),
+                cmx: pair.cm_x.to_vec(),
+                ephemeral_key: pair.ephemeral_key.to_vec(),
+                ciphertext: pair.enc_ciphertext[..52].to_vec(),
+            }));
             for (count, n) in after.iter_mut().zip([
                 sapling_outputs.len(),
                 orchard_actions.len(),
@@ -142,5 +148,45 @@ fn action(a: &Action) -> CompactAction {
         cmx: a.cm_x.to_vec(),
         ephemeral_key: a.ephemeral_key.to_vec(),
         ciphertext: a.enc_ciphertext[..52].to_vec(),
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn compact_blocks_count_ironwood_joinsplit_pairs() {
+        let payment = include_bytes!("../../tests/ironwood-joinsplit-2x2.bin");
+        let cb = crate::testing::v7_coinbase(9, &[(10_000, &[0x51])], &[]);
+        let (raw_hex, _) = crate::testing::block(&[cb], 0);
+        let mut raw = hex::decode(raw_hex).unwrap();
+        let count_at = match raw[140] {
+            36 => 141 + 36,
+            253 => 143 + 1344,
+            other => panic!("unknown fixture header {other}"),
+        };
+        let (coinbase, rest) =
+            zcash_transaction_wire::TransactionView::parse_prefix(&raw[count_at + 1..]).unwrap();
+        assert!(rest.is_empty());
+        let (joinsplit, rest) =
+            zcash_transaction_wire::TransactionView::parse_prefix_with_ironwood_joinsplit(payment)
+                .unwrap();
+        assert!(rest.is_empty());
+        let mut merkle = Sha256::new();
+        merkle.update(coinbase.txid());
+        merkle.update(joinsplit.txid());
+        raw[36..68].copy_from_slice(&Sha256::digest(merkle.finalize()));
+        assert_eq!(raw[count_at], 1);
+        raw[count_at] = 2;
+        raw.extend_from_slice(payment);
+        let block = FetchedBlock::from_exact_bytes(&raw).unwrap();
+        let mut counts = [0, 0, 7];
+        let compact = block.compact(9, &mut counts).unwrap();
+        assert_eq!(compact.transactions[1].ironwood_actions.len(), 2);
+        assert_eq!(compact.transactions[1].ironwood_actions[0].cmx, [2; 32]);
+        assert_eq!(compact.ironwood_tree_size, 9);
+        assert_eq!(counts[2], 9);
     }
 }
