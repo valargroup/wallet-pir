@@ -2,6 +2,7 @@
 import copy
 import json
 import io
+import threading
 import tomllib
 from contextlib import redirect_stdout
 import os
@@ -485,14 +486,20 @@ class FastBuildTests(unittest.TestCase):
 
     def _cargo_tests(self, selected, **options):
         recorded = []
+        recorded_lock = threading.Lock()
 
         def run(command, **kwargs):
-            recorded.append(command)
+            with recorded_lock:
+                recorded.append(command)
             return []
 
         with patch.object(fast_build, 'run', side_effect=run):
             fast_build.execute(selected, compile_only=True, **options)
-        return [command for command in recorded if command[:2] == ['cargo', 'test']]
+        commands = [command for command in recorded if command[:2] == ['cargo', 'test']]
+        recovery = [command for command in commands if 'recovery_follow' in command or
+                    any(name in command for name in ('recovery-witness-publisher', 'recovery-witness-shared'))]
+        stable = [command for command in commands if command not in recovery]
+        return stable + recovery
 
     def _command_parts(self, build):
         def values(flag):
@@ -639,6 +646,8 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(stable_packages, sorted(fast_build.FAST_FEATURE_ROOTS))
         self.assertNotIn('recovery-witness-publisher', stable_packages)
         self.assertNotIn('recovery-witness-shared', stable_packages)
+        recovery = [build for build in builds if 'recovery_follow' in build]
+        self.assertEqual(recovery[0][recovery[0].index('--jobs') + 1], '2')
 
     def test_recovery_packages_stay_off_the_stable_command(self):
         builds = self._cargo_tests(['recovery-witness-publisher', 'recovery-witness-shared'])
@@ -652,6 +661,7 @@ class FastBuildTests(unittest.TestCase):
         self.assertIn('--lib', recovery[0])
         self.assertEqual(tests, ['recovery_follow'])
         self.assertEqual(features, ['pir-e2e-tests/recovery-witness'])
+        self.assertEqual(recovery[0][recovery[0].index('--jobs') + 1], '2')
 
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.

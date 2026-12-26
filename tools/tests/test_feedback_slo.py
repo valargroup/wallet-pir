@@ -62,3 +62,13 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(evidence['third_party_compiled'], 0)
         self.assertEqual(evidence['compile_stage_seconds'], 151.0)
         self.assertEqual(timings.fast_budget({**evidence, 'job_seconds': 280}, 180), 331)
+
+    def test_overlapping_compile_stages_count_wall_time_once(self):
+        from cargo_cache import phases
+        records = [
+            {'stage': 'compile:fast', 'seconds': 33.0, 'exit': 0, 'id': 'stable',
+             'parent': None, 'started': 100.0},
+            {'stage': 'compile:fast', 'seconds': 22.0, 'exit': 0, 'id': 'recovery',
+             'parent': None, 'started': 100.0},
+        ]
+        self.assertEqual(phases(records)['compile_stage_seconds'], 33.0)

@@ -94,7 +94,8 @@ The hint command keeps `--lib` beside its own targets so the wallet client stays
 warm. The fixtures command names only the Transparent publisher library. Recovery
 witness packages stay off the stable command, and the recovery follow target
 compiles in a separate target directory so their chain-reader features cannot
-rebuild the warm closure. The publisher host and the end-to-end test package use the same fast
+rebuild the warm closure. That recovery compile overlaps the stable commands
+and uses two build jobs. The publisher host and the end-to-end test package use the same fast
 compile profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,

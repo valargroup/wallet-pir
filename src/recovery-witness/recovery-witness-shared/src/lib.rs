@@ -106,6 +106,8 @@ mod tests {
     use zakura_pir_publisher::recovery_witness::NoteTree;
     use zakura_pir_query_server::recovery_witness::server::Server;
 
+    /// A replica session is derived from the published table bytes, and a
+    /// damaged head or a foreign network is refused before that table is used.
     #[test]
     fn a_replica_derives_the_same_session_from_the_published_bytes() -> Result<(), Error> {
         let mut tree = NoteTree::new("Mainnet", Pool::Ironwood)?;

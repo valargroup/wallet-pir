@@ -19,6 +19,9 @@ the first command keep the binary it produced. Recovery-witness packages stay
 off that stable command: they enable the chain reader's recovery adapter and
 would rebuild the shared graph. The recovery follow target and those packages
 compile in a separate target directory so the next stable compile stays warm.
+That recovery compile overlaps the stable commands: the two Cargo writers use
+different target directories, and the recovery command keeps two build jobs so
+the pair stays inside the fast runner's memory cap.
 Receiver, status, and
 RocksDB chain-node targets stay in qualification.
 The Enhance and Transparent reader targets stay on this command: dropping
@@ -34,12 +37,14 @@ pool program and overlaps the light process with Enhance, which peaks lower
 than the query host's other partition. The remaining programs share a pool
 of at most three processes.
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -798,6 +803,10 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         if compile_recovery:
             command += ['--test', 'recovery_follow',
                         '--features', PRODUCT_HOST_FEATURES['recovery-witness']]
+        # Two jobs leave the stable compile the rest of the runner. Job count
+        # does not change compiler output, and this target is not the hashed
+        # CARGO_BUILD_JOBS identity of the stable lane.
+        command += ['--jobs', '2']
         commands.append(command)
     if not commands:
         return
@@ -806,28 +815,47 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     run(['cargo', 'fmt', '--all', '--check'], env=env, stage='format')
     artifacts = []
     preserved = None
+    recovery_pool = None
+    recovery_future = None
     try:
-        recovery_env = None
+        if recovery_command_index is not None:
+            recovery_dir = prepare_recovery_target(env)
+            recovery_env = dict(env, CARGO_TARGET_DIR=str(recovery_dir))
+            recovery_pool = ThreadPoolExecutor(max_workers=1)
+            recovery_future = recovery_pool.submit(
+                run, commands[recovery_command_index], env=recovery_env,
+                stage='compile:fast', collect_tests=not compile_only, test_details=True)
         for index, command in enumerate(commands):
+            if index == recovery_command_index:
+                continue
             # Snapshot before the hint command replaces the shared executable.
             if index == hint_command_index and compile_hint and preserved is None and not compile_only:
                 preserved = preserve_query_server()
-            command_env = env
-            if index == recovery_command_index:
-                recovery_dir = prepare_recovery_target(env)
-                recovery_env = dict(env, CARGO_TARGET_DIR=str(recovery_dir))
-                command_env = recovery_env
-            batch = run(command, env=command_env, stage='compile:fast', collect_tests=not compile_only,
+            batch = run(command, env=env, stage='compile:fast', collect_tests=not compile_only,
                         test_details=True) or []
             for artifact in batch:
                 artifact['command_index'] = index
             artifacts.extend(batch)
+        if recovery_future is not None:
+            batch = recovery_future.result() or []
+            for artifact in batch:
+                artifact['command_index'] = recovery_command_index
+            artifacts.extend(batch)
+            recovery_future = None
         if compile_only:
             return
         _execute_programs(
             artifacts, packages, run_packages, slow, expected_integrations, expected_units,
             preserved, env, jobs, case_log, enforce_budget, before_tests)
     finally:
+        if recovery_future is not None:
+            try:
+                recovery_future.result()
+            except Exception:
+                if sys.exc_info()[0] is None:
+                    raise
+        if recovery_pool is not None:
+            recovery_pool.shutdown(wait=True)
         if preserved is not None:
             shutil.rmtree(preserved.parent, ignore_errors=True)
 

@@ -474,15 +474,32 @@ def phases(records):
     parents = {record.get('parent') for record in records}
     result = {'compile_stage_seconds': None, 'execution_stage_seconds': None, 'other_stage_seconds': None,
               'failed_stages': []}
+    compile_intervals = []
     for record in records:
         if record.get('id') in parents:
             continue
         stage = record['stage']
         kind = ('compile_stage_seconds' if stage.startswith(COMPILATION) else
                 'execution_stage_seconds' if stage.startswith(EXECUTION) else 'other_stage_seconds')
-        result[kind] = round((result[kind] or 0.0) + record['seconds'], 3)
+        if kind == 'compile_stage_seconds' and record.get('started') is not None:
+            start = float(record['started'])
+            compile_intervals.append((start, start + float(record['seconds'])))
+        else:
+            result[kind] = round((result[kind] or 0.0) + record['seconds'], 3)
         if record.get('exit'):
             result['failed_stages'].append(stage)
+    if compile_intervals:
+        compile_intervals.sort()
+        covered = 0.0
+        current_start, current_end = compile_intervals[0]
+        for start, end in compile_intervals[1:]:
+            if start <= current_end:
+                current_end = max(current_end, end)
+                continue
+            covered += current_end - current_start
+            current_start, current_end = start, end
+        covered += current_end - current_start
+        result['compile_stage_seconds'] = round((result['compile_stage_seconds'] or 0.0) + covered, 3)
     return result
 
 
