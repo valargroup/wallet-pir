@@ -18,7 +18,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
-zakura-pir-publisher = { version = "=0.2.0-rc.3", default-features = false, features = ["recovery-witness"] }
+zakura-pir-publisher = { version = "=0.2.0-rc.7", default-features = false, features = ["recovery-witness"] }
 zakura-server-chain = { path = "../../shared/pir-chain", default-features = false, features = ["recovery-witness", "rpc"] }
 
 [dev-dependencies]

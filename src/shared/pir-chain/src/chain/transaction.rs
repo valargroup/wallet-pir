@@ -73,7 +73,7 @@ impl Transaction {
         }
         Ok(tx)
     }
-    fn from_view(view: &TransactionView<'_>) -> io::Result<Self> {
+    pub(crate) fn from_view(view: &TransactionView<'_>) -> io::Result<Self> {
         // Versions 1 and 2 have no expiry height; the node reports it as zero.
         let expiry_height = view.expiry_height().unwrap_or(0);
         if expiry_height > i32::MAX as u32 {

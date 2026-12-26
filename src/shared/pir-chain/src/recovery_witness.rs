@@ -1,7 +1,8 @@
 //! The recovery witness service's chain reads: what each Ironwood Action of a block adds to
 //! the note tree, in position order.
 use crate::NodeError;
-use crate::chain::Block;
+use crate::chain::{Block, Transaction};
+use zcash_transaction_wire::TransactionView;
 
 /// One Ironwood Action's part of the note tree. Both are as the block encodes them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,8 +26,32 @@ pub struct NoteBlock {
 /// The Ironwood Actions of the serialized block `raw`, which has to be the block at
 /// `height`.
 pub fn read_block(raw: &[u8], height: u32) -> Result<NoteBlock, NodeError> {
-    let block =
-        Block::from_exact_bytes(raw).map_err(|error| NodeError::Block(error.to_string()))?;
+    let mut actions = Vec::new();
+    let mut remaining = raw;
+    // Only this consumer understands pairs without ordinary value commitments.
+    // Keep the same header, transaction count and Merkle checks as other products.
+    let block = Block::read_with(&mut remaining, |reader| {
+        let (view, rest) =
+            TransactionView::parse_prefix_with_recovery(reader).map_err(std::io::Error::other)?;
+        let tx = Transaction::from_view(&view)?;
+        if let Some(bundle) = view.v7().and_then(|fields| fields.recovery()) {
+            actions.extend(bundle.pairs.iter().map(|pair| NoteAction {
+                cmx: *pair.cmx,
+                nullifier: *pair.nullifier,
+            }));
+        } else {
+            actions.extend(tx.ironwood_actions().map(|action| NoteAction {
+                cmx: action.cm_x,
+                nullifier: action.nullifier,
+            }));
+        }
+        *reader = rest;
+        Ok(tx)
+    })
+    .map_err(|error| NodeError::Block(error.to_string()))?;
+    if !remaining.is_empty() {
+        return Err(NodeError::Block("trailing bytes after the block".into()));
+    }
     if block.coinbase_height().map(|h| h.0) != Some(height) {
         return Err(NodeError::Block("note block height mismatch".into()));
     }
@@ -34,15 +59,7 @@ pub fn read_block(raw: &[u8], height: u32) -> Result<NoteBlock, NodeError> {
         height,
         hash: block.hash().0,
         parent: block.header.previous_block_hash.0,
-        actions: block
-            .transactions
-            .iter()
-            .flat_map(|tx| tx.ironwood_actions())
-            .map(|action| NoteAction {
-                cmx: action.cm_x,
-                nullifier: action.nullifier,
-            })
-            .collect(),
+        actions,
     })
 }
 

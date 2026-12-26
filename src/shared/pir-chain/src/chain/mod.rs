@@ -184,6 +184,13 @@ impl Block {
     /// Callers rely on a consensus-validating upstream node for transaction
     /// uniqueness (CVE-2012-2459) and semantic validity.
     pub(crate) fn zcash_deserialize(input: &mut &[u8]) -> io::Result<Self> {
+        Self::read_with(input, Transaction::zcash_deserialize)
+    }
+
+    pub(crate) fn read_with(
+        input: &mut &[u8],
+        mut transaction: impl FnMut(&mut &[u8]) -> io::Result<Transaction>,
+    ) -> io::Result<Self> {
         let mut reader = &input[..input.len().min(MAX_BLOCK_BYTES as usize)];
         let (header, hash) = Header::read(&mut reader)?;
         let count = CompactSize::read(&mut reader)?;
@@ -192,7 +199,7 @@ impl Block {
         }
         let mut transactions = Vec::new();
         for _ in 0..count {
-            transactions.push(Arc::new(Transaction::zcash_deserialize(&mut reader)?));
+            transactions.push(Arc::new(transaction(&mut reader)?));
         }
         let consumed = input.len().min(MAX_BLOCK_BYTES as usize) - reader.len();
         let block = Self {

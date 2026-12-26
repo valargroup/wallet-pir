@@ -155,13 +155,17 @@ async fn a_reorg_replaces_the_notes_of_the_old_chain() {
     assert_ne!(second.root(), first.root());
 
     let wallet = world.wallet();
+    let checked_second = wallet.checked(&second).unwrap();
     let old_table = wallet.open(&second).await.unwrap().unwrap();
     // Both branches have one full group, but different notes within that group.
     world.chain().reorg(1, &[120, 30, 10, 20, 5], 2);
     let third = world.check_newest().await;
     assert_eq!(third.table_groups(), second.table_groups());
     assert_ne!(third.block().table_id, second.block().table_id);
-    assert!(matches!(wallet.open(&second).await, Err(Error::Revision)));
+    assert!(matches!(
+        wallet.open_checked(&checked_second).await,
+        Err(Error::Revision)
+    ));
     let mut wallet = world.wallet();
     let asked = wallet.paths_with(&third, Some(&old_table), [0].into());
     assert!(matches!(asked.await, Err(Error::Revision)));
@@ -205,6 +209,7 @@ async fn full_replicas_serve_independently_across_a_publisher_outage() {
     let log = std::fs::read_to_string(second.tls.control.with_extension("requests")).unwrap();
     let before_approval = log.split_once("/authority/check").unwrap().0;
     assert_eq!(before_approval.matches("/current").count(), 2);
+    let checked_first = wallet.checked(&first).unwrap();
     let old = wallet.open(&first).await.unwrap().unwrap();
     std::fs::write(&second.tls.control, "refused-body").unwrap();
     // While the connected replica advances, both still answer encrypted queries
@@ -226,13 +231,17 @@ async fn full_replicas_serve_independently_across_a_publisher_outage() {
     let replacement = world.check_newest().await;
     assert_ne!(first.block().table_id, replacement.block().table_id);
     assert!(matches!(
-        world.wallet().open(&first).await,
+        world.wallet().open_checked(&checked_first).await,
         Err(Error::Revision)
     ));
-    assert!(wallet.open(&first).await.unwrap().is_some());
+    assert!(matches!(wallet.open(&first).await, Err(Error::Revision)));
+    assert!(wallet.open_checked(&checked_first).await.unwrap().is_some());
     std::fs::write(&second.tls.control, "").unwrap();
     wait(&wallet, &replacement).await;
-    assert!(matches!(wallet.open(&first).await, Err(Error::Revision)));
+    assert!(matches!(
+        wallet.open_checked(&checked_first).await,
+        Err(Error::Revision)
+    ));
     assert!(matches!(
         wallet
             .paths_with(&replacement, Some(&old), [214].into())

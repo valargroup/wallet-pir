@@ -222,6 +222,7 @@ pub fn v7_coinbase(
     let subsidy = Amount::try_from(total_out).unwrap();
     let coinbase = CoinbaseBundle::new(Height(height), subsidy, vec![], vec![], None).unwrap();
     let v7_fields = V7Fields {
+        pq_sighash_variant: Default::default(),
         value_deltas: ValueDeltas {
             transparent: Amount::try_from(-total_out).unwrap(),
             coinbase: Amount::try_from(total_out).unwrap(),
@@ -287,6 +288,7 @@ impl V7Tx {
         // Value pool deltas sum to zero: transparent + ironwood + (-fee) + (-nsm_burn) == 0.
         let transparent_delta = self.fee + self.nsm_burn - ironwood_delta;
         let v7_fields = V7Fields {
+            pq_sighash_variant: Default::default(),
             value_deltas: ValueDeltas {
                 transparent: Amount::try_from(transparent_delta).unwrap(),
                 coinbase: Amount::zero(),

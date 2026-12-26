@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::{task::JoinHandle, time::timeout};
 use zakura_pir_client::recovery_witness::{
-    transport, Client, Error, Head, Leaf, LowerSiblings, Pool, TreeState,
+    transport, CheckedHead, Client, Error, Head, Leaf, LowerSiblings, Pool, TreeState,
 };
 use zakura_server_chain::{
     hash,
@@ -504,7 +504,31 @@ impl Wallet {
         transport::head(&self.origin, &self.http, &self.network, Pool::Ironwood).await
     }
 
-    pub async fn open(&self, head: &Head) -> Result<Option<Client>, Error> {
+    pub fn checked<'a>(&self, head: &'a Head) -> Result<CheckedHead<'a>, Error> {
+        let chain = self.chain.lock().unwrap();
+        let block = chain
+            .blocks
+            .iter()
+            .find(|block| block.hash == head.block().block_hash)
+            .ok_or(Error::Revision)?;
+        head.check(&TreeState {
+            height: block.height,
+            block_hash: block.hash,
+            notes: block.notes as u64,
+            root: block.root,
+        })
+        .map_err(|_| Error::Revision)
+    }
+
+    pub async fn open<'a>(&self, head: &'a Head) -> Result<Option<Client<'a>>, Error> {
+        let checked = self.checked(head)?;
+        self.open_checked(&checked).await
+    }
+
+    pub async fn open_checked<'a>(
+        &self,
+        head: &CheckedHead<'a>,
+    ) -> Result<Option<Client<'a>>, Error> {
         transport::open(&self.origin, &self.http, head, &self.network).await
     }
 
@@ -524,23 +548,10 @@ impl Wallet {
     pub async fn paths_with(
         &mut self,
         head: &Head,
-        client: Option<&Client>,
+        client: Option<&Client<'_>>,
         positions: BTreeSet<u32>,
     ) -> Result<usize, Error> {
-        let trusted = {
-            let chain = self.chain.lock().unwrap();
-            let mut blocks = chain.blocks.iter();
-            let block = blocks
-                .find(|block| block.hash == head.block().block_hash)
-                .expect("the head is for a block of the chain");
-            TreeState {
-                height: block.height,
-                block_hash: block.hash,
-                notes: block.notes as u64,
-                root: block.root,
-            }
-        };
-        head.check(&trusted).expect("the head is the node's tree");
+        let head = self.checked(head)?;
         let needed: Vec<_> = positions
             .iter()
             .copied()
@@ -557,7 +568,7 @@ impl Wallet {
             let rows = transport::fetch(&self.origin, &self.http, client, groups).await?;
             for position in &needed {
                 let row = &rows[&group(position)];
-                let siblings = head.check_row(*position, &self.leaf(*position), row);
+                let siblings = row.siblings(*position, &self.leaf(*position));
                 self.stored.insert(*position, siblings.unwrap());
             }
         }
@@ -566,7 +577,11 @@ impl Wallet {
             let path = head
                 .path(position, &leaf, self.stored.get(&position))
                 .unwrap();
-            assert_eq!(path.root(&leaf).unwrap(), trusted.root, "note {position}");
+            assert_eq!(
+                Some(path.root(&leaf).unwrap()),
+                head.root(),
+                "note {position}"
+            );
         }
         Ok(needed.len())
     }

@@ -1,7 +1,7 @@
 //! Check that the wallet endpoint can answer an encrypted lookup of a known note.
 //! A deployment probe has no independent chain source and cannot prove tip freshness.
 use std::time::Duration;
-use zakura_pir_client::recovery_witness::{transport, Error, Leaf, Pool};
+use zakura_pir_client::recovery_witness::{transport, Error, Leaf, Pool, TreeState};
 
 struct Http(reqwest::Client);
 
@@ -61,18 +61,25 @@ pub async fn verify_network(
             serde_json::json!({"height":head.block().height,"hash":hex::encode(hash),"notes":head.notes()}),
         );
     };
+    // This deployment probe checks internal consistency for a public fixture.
+    // It never supplies a wallet path or attests to a canonical chain.
+    let advertised = TreeState {
+        height: head.block().height,
+        block_hash: head.block().block_hash,
+        notes: head.notes(),
+        root: head.root().ok_or("empty tree")?,
+    };
+    let head = head.check(&advertised)?;
     let client = transport::open(origin, &http, &head, network)
         .await?
         .ok_or("no recovery table")?;
     let group = head.layout().group_of(position);
     let rows = transport::fetch(origin, &http, &client, [group]).await?;
     let mismatch = |_| "answer_mismatch";
-    let siblings = head
-        .check_row(
-            position,
-            leaf,
-            rows.get(&group).ok_or("missing recovery row")?,
-        )
+    let siblings = rows
+        .get(&group)
+        .ok_or("missing recovery row")?
+        .siblings(position, leaf)
         .map_err(mismatch)?;
     let path = head
         .path(position, leaf, Some(&siblings))
@@ -83,5 +90,7 @@ pub async fn verify_network(
     let block = head.block();
     let mut hash = block.block_hash;
     hash.reverse();
-    Ok(serde_json::json!({"passed":true,"height":block.height,"hash":hex::encode(hash)}))
+    Ok(
+        serde_json::json!({"passed":true,"chain_verified":false,"height":block.height,"hash":hex::encode(hash)}),
+    )
 }
