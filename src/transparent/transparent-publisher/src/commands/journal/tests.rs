@@ -25,6 +25,9 @@ fn load(json: &str, details: bool) -> TempDir {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, hex::decode(bytes).unwrap()).unwrap();
     }
+    if !details {
+        fs::create_dir_all(dir.path().join("display-v1")).unwrap();
+    }
     dir
 }
 
@@ -334,6 +337,14 @@ async fn refuse_activation_network_and_missing_details_before_creating_output() 
             .await
             .is_err()
     );
+    fs::remove_dir_all(old.path().join("display-v1")).unwrap();
+    assert!(
+        upgrade(old.path(), &out, Network::Mainnet, None, false, None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("missing History sidecars")
+    );
     assert!(!out.exists());
 }
 
@@ -397,4 +408,81 @@ async fn conversion_refuses_overlapping_directories_and_incomplete_sidecars() {
         .unwrap_err()
         .to_string()
         .contains("convert-transparent-journal.yml"));
+}
+
+#[tokio::test]
+async fn history_conversion_keeps_oversized_events_from_v1_sidecars() {
+    use sha2::{Digest, Sha256};
+    use zakura_pir_protocol::transparent::events::{
+        encode_varint, ReceiveEvent, TransparentEvent, Txid,
+    };
+    use zakura_pir_protocol::transparent::filter::ScriptBytes;
+
+    let old = tempdir().unwrap();
+    let genesis = "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08";
+    fs::write(
+        old.path().join("meta.json"),
+        format!(r#"{{"version":3,"genesis_hash":"{genesis}","start_height":1}}"#),
+    )
+    .unwrap();
+    let hash = BlockHash::from_internal_bytes([1; 32]);
+    let script = ScriptBytes::new(vec![0x51; 20_000]);
+    let event = TransparentEvent::Receive(ReceiveEvent {
+        metadata: None,
+        height: 1,
+        txid: Txid([9; 32]),
+        transaction_index: 0,
+        output_index: 0,
+        value: 5_000,
+        coinbase: false,
+        pq: false,
+    });
+    fs::write(old.path().join("events.bin"), []).unwrap();
+    let mut blocks = Vec::new();
+    blocks.extend(hash.internal_bytes());
+    blocks.extend(0u64.to_le_bytes());
+    blocks.extend(0u64.to_le_bytes());
+    fs::write(old.path().join("blocks.bin"), &blocks).unwrap();
+    let mut checkpoint = Vec::new();
+    checkpoint.extend(0u64.to_le_bytes());
+    checkpoint.extend((blocks.len() as u64).to_le_bytes());
+    fs::write(old.path().join("checkpoint.bin"), checkpoint).unwrap();
+    let sidecar_dir = old.path().join("display-v1");
+    fs::create_dir_all(&sidecar_dir).unwrap();
+    let mut bytes = b"TPIRTX01".to_vec();
+    bytes.extend(hash.internal_bytes());
+    bytes.extend(0u32.to_le_bytes());
+    encode_varint(1, &mut bytes);
+    encode_varint(script.as_slice().len() as u64, &mut bytes);
+    bytes.extend(script.as_slice());
+    let raw = event.to_bytes().unwrap();
+    encode_varint(raw.len() as u64, &mut bytes);
+    bytes.extend(raw);
+    bytes.extend(Sha256::digest(&bytes));
+    fs::write(
+        sidecar_dir.join(format!("{}.bin", hash.to_display_hex())),
+        bytes,
+    )
+    .unwrap();
+
+    let kept = tempdir().unwrap();
+    upgrade(old.path(), kept.path(), Network::Mainnet, None, false, None)
+        .await
+        .unwrap();
+    let kept_events = Snapshot::open(kept.path())
+        .unwrap()
+        .block(1)
+        .unwrap()
+        .events;
+    assert_eq!(kept_events.len(), 1);
+    assert_eq!(kept_events[0].1, event);
+    diff(old.path(), Some(kept.path()), false, None, None).unwrap();
+
+    fs::remove_dir_all(&sidecar_dir).unwrap();
+    let lost = tempdir().unwrap();
+    let err = upgrade(old.path(), lost.path(), Network::Mainnet, None, false, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("missing History sidecars"));
+    assert!(!lost.path().join("meta.json").exists());
 }
