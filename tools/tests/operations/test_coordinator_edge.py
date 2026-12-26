@@ -58,8 +58,12 @@ class Rendering(unittest.TestCase):
         handled = re.findall(r'(?m)^\thandle (\S+) \{$', unified)
         self.assertEqual(sorted(handled), sorted(['/enhance/v1/*', '/enhance/v1/query', '/install', '/receiver/v1/*', '/status/v1/*',
                                            '/transparent/v1/*', '/transparent/v1/filters/shards*',
-                                           '/transparent/v1/filters/parents/*']))
-        self.assertNotIn(UNIFIED_HOST, unified.split('{', 1)[1])
+                                           '/transparent/v1/filters/parents/*', '/v12/*']))
+        # Only `/v12` returns to this host, for the products other than v12 History.
+        v12 = re.search(r'(?ms)^\thandle /v12/\* \{$.*?^\t\}$', unified)[0]
+        self.assertNotIn(UNIFIED_HOST, unified.replace(v12, '').split('{', 1)[1])
+        self.assertEqual(re.findall(r'(?m)^\s*(?:@v12history path|reverse_proxy) (.+?)(?: \{)?$', v12),
+                         ['/v12/transparent/v1/filters/shards* /v12/transparent/v1/shards*', '10.142.0.4:8193', 'https://127.0.0.1'])
         for legacy in ('/v1/enhance', '/v1/status', '/v1/filters', '/v2/', '/v1/receiver', '/provider/'):
             self.assertFalse([path for path in handled if path.startswith(legacy)])
 
