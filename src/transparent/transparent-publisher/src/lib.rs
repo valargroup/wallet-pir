@@ -4,6 +4,7 @@
 //! [`ingest`] follows the node and extracts events, [`history`] assembles
 //! filters and shard publications for the root executor, and
 //! [`tx_detail`] supplies transaction-detail construction and authority operations.
+//! Fast fixture tests compile this library on a separate target directory.
 
 pub mod history;
 pub mod ingest;

@@ -25,6 +25,7 @@ def paths(value):
 
 class WorkerRoles(unittest.TestCase):
     def test_rendered_units_run_the_release_with_inputs_read_only(self):
+        # History roles run pir-query-server; inputs stay read-only.
         for (service, role), settings in SETTINGS.items():
             with self.subTest(service=service):
                 spec = REGISTRY[service]
