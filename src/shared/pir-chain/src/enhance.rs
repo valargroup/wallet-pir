@@ -313,6 +313,11 @@ fn transaction_actions(
     transaction: &Transaction,
     utxos: &HashMap<OutPoint, Utxo>,
 ) -> Result<Vec<EnhanceAction>, NodeError> {
+    if transaction.ironwood_joinsplit().next().is_some() {
+        return Err(NodeError::Block(
+            "Ironwood JoinSplit notes have no Enhance value commitment".into(),
+        ));
+    }
     if transaction.ironwood_actions().next().is_none() {
         return Ok(Vec::new());
     }
