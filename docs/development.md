@@ -94,7 +94,9 @@ The hint command keeps `--lib` beside its own targets so the wallet client stays
 warm. The fixtures command names only the Transparent publisher library. Recovery
 witness packages stay off the stable command. The recovery follow target,
 publisher fixtures and the hint command compile in a separate target directory
-so their feature sets cannot rebuild the warm closure. Those side compiles
+so their feature sets cannot rebuild the warm closure. A shared diff that
+selects one recovery package still compiles that same recovery command; only
+the selected recovery tests run. Those side compiles
 overlap the stable commands. Recovery keeps two build jobs; fixtures and the
 hint command keep four. The publisher host and the end-to-end test package use the same fast
 compile profile as the query host.

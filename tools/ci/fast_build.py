@@ -19,7 +19,8 @@ query-server executable operator tests from the first command run. Recovery-witn
 packages stay off that stable command: they enable the chain reader's recovery
 adapter and would rebuild the shared graph. The recovery follow target, publisher
 fixtures and the hint command compile in a separate target directory so their
-feature sets cannot rebuild the warm closure. Those side compiles overlap the
+feature sets cannot rebuild the warm closure. A shared diff that selects one
+recovery package still compiles that same recovery command. Those side compiles overlap the
 stable commands: the two Cargo writers use different target directories, and
 recovery keeps two build jobs and the fixture and hint commands keep four,
 so the pair stays inside the fast runner's memory cap.
@@ -800,20 +801,21 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     recovery_command_index = None
     if compile_recovery or recovery_libs:
         # Keep the simulated node and the two recovery hosts out of other products' builds.
+        # A shared diff can select one recovery package without enabling the
+        # recovery-witness host feature. Naming only that package rebuilds the
+        # side target's third-party graph. Always compile the same recovery
+        # command; execution still runs only the selected packages and targets.
         recovery_command_index = len(commands)
         command = ['cargo', 'test', '--locked', '--profile', 'release-fast', '--no-run', *options]
-        for name in (['pir-e2e-tests'] if compile_recovery else []) + recovery_libs:
+        for name in ['pir-e2e-tests', *sorted(RECOVERY_PACKAGES)]:
             command += ['-p', name]
-        if recovery_libs:
-            command.append('--lib')
-        if compile_recovery:
-            command += ['--test', 'recovery_follow',
-                        '--features', PRODUCT_HOST_FEATURES['recovery-witness']]
-        # Two jobs leave the stable compile the rest of the runner. Job count
-        # does not change compiler output, and this target is not the hashed
-        # CARGO_BUILD_JOBS identity of the stable lane.
-        command += ['--jobs', '2']
+        command += ['--lib', '--test', 'recovery_follow',
+                    '--features', PRODUCT_HOST_FEATURES['recovery-witness'],
+                    '--jobs', '2']
         commands.append(command)
+        for package in metadata['packages']:
+            if package['name'] in RECOVERY_PACKAGES or package['name'] == 'pir-e2e-tests':
+                packages[package['id']] = package
     if not commands:
         return
     # Qualification controls cannot expand a routine correctness fixture.
@@ -913,6 +915,11 @@ def _execute_programs(artifacts, packages, run_packages, slow, expected_integrat
         directory = str(Path(package['manifest_path']).parent)
         names = test_names(binary, directory)
         if integration:
+            # The recovery command always links recovery_follow so the side
+            # target stays warm. A shared diff does not run that host fixture.
+            if identity not in expected_integrations:
+                if identity == ('pir-e2e-tests', 'recovery_follow'):
+                    continue
             actual_integrations.add(identity)
             if not names - test_names(binary, directory, ignored=True):
                 raise ValueError(f'{name}/{target["name"]}: no enabled, unignored fast tests')

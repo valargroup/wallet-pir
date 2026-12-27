@@ -234,7 +234,9 @@ command stays off the stable target, so operator tests from the stable
 command keep that command's query-server binary. Publisher fixture tests
 and the hint command compile in the same separate target directory as the
 recovery follow target, so their feature sets cannot rebuild the warm
-closure. Those side compiles overlap the stable commands. Recovery keeps two
+closure. A shared diff that selects one recovery package still compiles
+that same recovery command; only the selected recovery tests run. Those
+side compiles overlap the stable commands. Recovery keeps two
 build jobs; fixtures and the hint command keep four.
 Publisher chain-node fixtures stay
 in qualification. The reader's receiver, status, and RocksDB targets stay in

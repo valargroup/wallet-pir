@@ -674,6 +674,24 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(features, ['pir-e2e-tests/recovery-witness'])
         self.assertEqual(recovery[0][recovery[0].index('--jobs') + 1], '2')
 
+    def test_a_shared_diff_keeps_the_warm_recovery_command(self):
+        # Reverse dependencies can select one recovery package without making
+        # the diff a recovery-witness product. The side compile must still
+        # match the warm recovery command, or Cargo rebuilds third-party crates.
+        builds = self._cargo_tests(
+            ['pir-e2e-tests', 'recovery-witness-publisher', 'zakura-server-chain'],
+            products=frozenset())
+        recovery = [build for build in builds if 'recovery-witness-publisher' in build]
+        self.assertEqual(len(recovery), 1)
+        packages, _bins, tests, features = self._command_parts(recovery[0])
+        self.assertEqual(packages, ['pir-e2e-tests', 'recovery-witness-publisher',
+                                    'recovery-witness-shared'])
+        self.assertIn('--lib', recovery[0])
+        self.assertEqual(tests, ['recovery_follow'])
+        self.assertEqual(features, ['pir-e2e-tests/recovery-witness'])
+        self.assertNotIn('ci_hint', [test for build in builds
+                                     for test in self._command_parts(build)[2]])
+
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.
         builds = self._cargo_tests(
