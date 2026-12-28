@@ -71,8 +71,8 @@ impl Transaction {
     /// transaction. At most [`super::MAX_BLOCK_BYTES`] are read.
     pub(crate) fn zcash_deserialize(input: &mut &[u8]) -> io::Result<Self> {
         let limited = &input[..input.len().min(super::MAX_BLOCK_BYTES as usize)];
-        let (view, rest) = TransactionView::parse_prefix_with_ironwood_joinsplit(limited)
-            .map_err(io::Error::other)?;
+        let (view, rest) =
+            TransactionView::parse_prefix_with_pq_shielded(limited).map_err(io::Error::other)?;
         let transaction = Self::from_view(&view)?;
         *input = &input[limited.len() - rest.len()..];
         Ok(transaction)
@@ -258,13 +258,16 @@ impl Transaction {
                 .and_then(|fields| fields.ironwood_joinsplit())
                 .map(|bundle| {
                     bundle
-                        .pairs
+                        .joinsplits
                         .iter()
-                        .map(|pair| IronwoodJoinSplitNote {
-                            nullifier: *pair.nullifier,
-                            cm_x: *pair.cmx,
-                            ephemeral_key: *pair.ephemeral_key,
-                            enc_ciphertext: *pair.enc_ciphertext,
+                        // Match Zakura's recovery tree. Each record starts pairing
+                        // at input zero, including switches with ten inputs and two outputs.
+                        .flat_map(|js| js.outputs.iter().zip(js.nullifiers))
+                        .map(|(output, nullifier)| IronwoodJoinSplitNote {
+                            nullifier: *nullifier,
+                            cm_x: *output.cmx,
+                            ephemeral_key: *output.ephemeral_key,
+                            enc_ciphertext: *output.enc_ciphertext,
                         })
                         .collect()
                 })

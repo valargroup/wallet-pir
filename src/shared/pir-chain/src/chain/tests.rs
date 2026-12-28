@@ -287,6 +287,7 @@ fn future_consensus_branch_ids_decode_across_v5_v6_and_v7() {
         orchard_shielded_data: None,
         ironwood_shielded_data: None,
         v7_fields: Box::new(zakura_chain::transaction::v7::V7Fields {
+            pq_sighash_variant: zakura_chain::transparent::PqSighashVariant::Individual,
             value_deltas: zakura_chain::transaction::v7::ValueDeltas {
                 transparent: zakura_chain::amount::Amount::try_from(1_000).unwrap(),
                 coinbase: zakura_chain::amount::Amount::zero(),
@@ -377,6 +378,7 @@ fn v7_decode_rejects_invalid_coinbase_and_fee_deltas() {
         orchard_shielded_data: None,
         ironwood_shielded_data: None,
         v7_fields: Box::new(V7Fields {
+            pq_sighash_variant: zakura_chain::transparent::PqSighashVariant::Individual,
             value_deltas: ValueDeltas {
                 transparent: Amount::try_from(-1_000).unwrap(),
                 coinbase: Amount::zero(),
@@ -415,6 +417,7 @@ fn v7_decode_rejects_invalid_coinbase_and_fee_deltas() {
         orchard_shielded_data: None,
         ironwood_shielded_data: None,
         v7_fields: Box::new(V7Fields {
+            pq_sighash_variant: zakura_chain::transparent::PqSighashVariant::Individual,
             value_deltas: ValueDeltas {
                 transparent: Amount::try_from(-1_000).unwrap(),
                 coinbase: Amount::try_from(1_000).unwrap(),
@@ -433,14 +436,11 @@ fn v7_decode_rejects_invalid_coinbase_and_fee_deltas() {
 }
 
 #[test]
-fn ironwood_joinsplit_transactions_decode() {
+fn retired_ironwood_variants_are_rejected() {
     for raw in [
         &include_bytes!("../../tests/ironwood-joinsplit-2x2.bin")[..],
         &include_bytes!("../../tests/ironwood-joinsplit-5x5.bin")[..],
     ] {
-        let tx = Transaction::from_exact_bytes(raw).expect("JoinSplit transactions must decode");
-        assert!(tx.ironwood_actions().next().is_none());
-        assert_eq!(tx.ironwood_note_count(), tx.ironwood_joinsplit().count());
-        assert!(tx.ironwood_note_count() == 2 || tx.ironwood_note_count() == 5);
+        assert!(Transaction::from_exact_bytes(raw).is_err());
     }
 }

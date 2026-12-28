@@ -75,16 +75,27 @@ async fn the_tree_size_is_read_for_the_same_block() {
 #[test]
 fn ironwood_joinsplit_pairs_follow_coinbase_and_are_bound_to_the_header() {
     use sha2::{Digest, Sha256};
-    for (n, tx) in [
-        (2, &include_bytes!("ironwood-joinsplit-2x2.bin")[..]),
-        (5, &include_bytes!("ironwood-joinsplit-5x5.bin")[..]),
+    for (tx, records) in [
+        // Fixed offsets of each record's first nullifier and first commitment.
+        (
+            &include_bytes!("mixed-payment.bin")[..],
+            &[(46, 118, 2), (1568, 1736, 5)][..],
+        ),
+        (
+            &include_bytes!("ironwood-key-switch.bin")[..],
+            &[(46, 374, 2)][..],
+        ),
+        (
+            &include_bytes!("orchard-key-switch.bin")[..],
+            &[(390, 718, 2), (2168, 2496, 2)][..],
+        ),
+        (&include_bytes!("sapling-withdrawal.bin")[..], &[][..]),
     ] {
         let mut expected = actions(1);
         let (mut raw, _) = note_block(HEIGHT, [7; 32], &expected);
         // The fixture has one transaction, so its Merkle root is the coinbase ID.
         let (payment, rest) =
-            zcash_transaction_wire::TransactionView::parse_prefix_with_ironwood_joinsplit(tx)
-                .unwrap();
+            zcash_transaction_wire::TransactionView::parse_prefix_with_pq_shielded(tx).unwrap();
         assert!(rest.is_empty());
         let mut h = Sha256::new();
         h.update(&raw[36..68]);
@@ -98,10 +109,16 @@ fn ironwood_joinsplit_pairs_follow_coinbase_and_are_bound_to_the_header() {
         assert_eq!(raw[count], 1);
         raw[count] = 2;
         raw.extend_from_slice(tx);
-        expected.extend((0..n).map(|i| NoteAction {
-            nullifier: [10 * i + 1; 32],
-            cmx: [10 * i + 2; 32],
-        }));
+        for &(nf, cm, count) in records {
+            for i in 0..count {
+                let input = nf + i * 32;
+                let output = cm + i * 724;
+                expected.push(NoteAction {
+                    nullifier: tx[input..input + 32].try_into().unwrap(),
+                    cmx: tx[output..output + 32].try_into().unwrap(),
+                });
+            }
+        }
         assert_eq!(read_block(&raw, HEIGHT).unwrap().actions, expected);
         raw[36] ^= 1;
         assert!(read_block(&raw, HEIGHT).is_err());
