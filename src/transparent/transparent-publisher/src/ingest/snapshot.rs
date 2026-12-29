@@ -1,166 +1,99 @@
-//! A copied journal suffix that publication builds read while ingest keeps
-//! appending to the journal itself.
+//! A zero-copy-sealed journal snapshot that publication builds read while
+//! ingest keeps appending to the v5 journal itself.
 
 use zakura_pir_protocol::transparent::events as transparent_events;
 use zakura_pir_publisher::transparent as transparent_shard;
 use zakura_pir_publisher::transparent::filter as transparent_filter;
 
-use crate::ingest::journal::Journal;
+use crate::ingest::journal::{DisplayJournal, EventJournal};
 use crate::BoxError;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use transparent_events::TransparentEvent;
 use transparent_filter::{LookupKey, ShardMap};
-use transparent_shared::journal::events::{BlockEntry, EventStore, EventStoreError};
+use transparent_shared::journal::events::{BlockEntry, EventStoreError};
+use transparent_shared::journal::packed::{PackedJournalSnapshot, PackedJournalStore};
 
-/// Snapshot only rebuilt event rows plus the endpoint hashes used to establish
-/// reuse. It stays valid even if ingest truncates and rewrites its journal.
+/// Immutable, reorg-isolated journal snapshot backed by [`PackedJournalSnapshot`].
+///
+/// Sealed segments below the open tail are pinned through open read-only file
+/// descriptors zero-copy (rollback replaces truncated segments via copy-on-write
+/// rename, never mutating sealed inodes in place), and the open tail segment's
+/// suffix is copied into an anonymous temporary file under `temp_dir`.
 pub struct Snapshot {
-    journal_version: u16,
-    genesis: String,
-    first: u64,
-    end: u64,
-    count: u64,
-    blocks: BTreeMap<u64, BlockEntry>,
-    events: std::fs::File,
-    events_offset: u64,
-    events_first: u64,
-    display_dir: PathBuf,
+    inner: PackedJournalSnapshot,
 }
+
 impl Snapshot {
     /// The last journal height the snapshot covers.
     pub fn end(&self) -> u64 {
-        self.end
+        self.inner.end()
     }
 
-    /// Copies the journal suffix `previous` does not cover as sealed into an
-    /// anonymous file under `temp_dir`.
+    /// Captures the journal suffix `previous` does not cover as sealed, using
+    /// `temp_dir` for the anonymous tail-segment copy.
     pub fn capture(
-        store: &EventStore,
+        store: &PackedJournalStore,
         previous: &ShardMap,
         temp_dir: &Path,
     ) -> Result<Self, BoxError> {
         let end = store.covered_through().ok_or("empty journal")?;
         let mut first = store.start_height();
-        let mut blocks = BTreeMap::new();
+        let mut anchors = Vec::with_capacity(previous.shards.len());
         for entry in &previous.shards {
-            if let Some(block) = store.block_at(entry.end_height) {
-                blocks.insert(entry.end_height, block);
-            }
+            anchors.push(entry.end_height);
         }
         for entry in &previous.shards {
             if !entry.sealed
                 || entry.end_height > end
-                || blocks
-                    .get(&entry.end_height)
+                || store
+                    .block_at(entry.end_height)
                     .is_none_or(|b| b.block_hash.to_display_hex() != entry.terminal_block_hash)
             {
                 break;
             }
             first = entry.end_height + 1;
         }
-        blocks.insert(end, store.block_at(end).ok_or("snapshot endpoint missing")?);
-        let (events, events_offset) = store.snapshot_suffix(first, temp_dir)?;
-        for height in first..=end {
-            blocks.insert(
-                height,
-                store.block_at(height).ok_or("snapshot block missing")?,
-            );
-        }
-        // A followed journal's writer may have rolled back and rewritten the
-        // suffix while it was copied. An unchanged endpoint means it did not.
-        if !store.still_committed(end, blocks[&end])? {
-            return Err("the journal changed while its suffix was copied".into());
-        }
-        Ok(Self {
-            journal_version: store.version(),
-            genesis: store.genesis_hash().into(),
-            first: store.start_height(),
-            end,
-            count: store.events_stored(),
-            blocks,
-            events,
-            events_offset,
-            events_first: first,
-            display_dir: store.directory().to_path_buf(),
-        })
-    }
-}
-impl Journal for Snapshot {
-    fn journal_version(&self) -> u16 {
-        self.journal_version
-    }
-    fn genesis_hash(&self) -> &str {
-        &self.genesis
-    }
-    fn start_height(&self) -> u64 {
-        self.first
-    }
-    fn covered_through(&self) -> Option<u64> {
-        Some(self.end)
-    }
-    fn events_stored(&self) -> u64 {
-        self.count
-    }
-    fn block_at(&self, h: u64) -> Option<BlockEntry> {
-        self.blocks.get(&h).copied()
-    }
-    fn events_at(
-        &self,
-        h: u64,
-    ) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
-        if h < self.events_first {
-            return Ok(None);
-        }
-        let Some(mut entry) = self.blocks.get(&h).copied() else {
-            return Ok(None);
-        };
-        entry.offset = entry
-            .offset
-            .checked_sub(self.events_offset)
-            .ok_or_else(|| EventStoreError::Invariant("snapshot offset precedes suffix".into()))?;
-        let end = match self.blocks.get(&(h + 1)) {
-            Some(next) => next.offset.checked_sub(self.events_offset).ok_or_else(|| {
-                EventStoreError::Invariant("snapshot offset precedes suffix".into())
-            })?,
-            None => self.events.metadata()?.len(),
-        };
-        transparent_shared::journal::events::read_event_record_version(
-            &self.events,
-            entry,
-            end,
-            self.journal_version,
-            h,
-        )
+        let inner = store.capture_snapshot(first, &anchors, temp_dir)?;
+        Ok(Self { inner })
     }
 }
 
-impl crate::ingest::journal::DisplayJournal for Snapshot {
+impl EventJournal for Snapshot {
+    fn journal_version(&self) -> u16 {
+        self.inner.version()
+    }
+    fn genesis_hash(&self) -> &str {
+        self.inner.genesis_hash()
+    }
+    fn start_height(&self) -> u64 {
+        self.inner.start_height()
+    }
+    fn covered_through(&self) -> Option<u64> {
+        Some(self.inner.end())
+    }
+    fn events_stored(&self) -> u64 {
+        self.inner.events_stored()
+    }
+    fn block_at(&self, height: u64) -> Option<BlockEntry> {
+        self.inner.block_at(height).map(|entry| BlockEntry {
+            block_hash: entry.block_hash,
+            offset: entry.frame_offset,
+            event_count: u64::from(entry.event_count),
+        })
+    }
+    fn events_at(
+        &self,
+        height: u64,
+    ) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
+        self.inner.events_at(height)
+    }
+}
+
+impl DisplayJournal for Snapshot {
     fn display_at(
         &self,
         height: u64,
     ) -> Result<Vec<transparent_shard::txid::DisplayRecord>, EventStoreError> {
-        let block = self
-            .blocks
-            .get(&height)
-            .ok_or_else(|| EventStoreError::Invariant("snapshot display block missing".into()))?;
-        let sources = transparent_shared::journal::display_journal::read_sources(
-            &self.display_dir,
-            block.block_hash,
-        )?;
-        transparent_shared::journal::display_journal::validate_events(
-            &sources,
-            &self.events_at(height)?.ok_or_else(|| {
-                EventStoreError::Invariant("snapshot display events missing".into())
-            })?,
-        )?;
-        sources
-            .iter()
-            .map(|source| {
-                source
-                    .display_record()
-                    .map_err(|e| EventStoreError::Invariant(e.to_string()))
-            })
-            .collect()
+        self.inner.display_at(height)
     }
 }

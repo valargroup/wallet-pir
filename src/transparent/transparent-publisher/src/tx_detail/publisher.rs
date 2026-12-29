@@ -815,7 +815,7 @@ pub fn publish_parts(
 mod tests {
     use super::*;
     use crate::tx_detail::fixture::{self, record};
-    use transparent_shared::journal::events::EventStore;
+    use transparent_shared::journal::packed::PackedJournalStore;
 
     #[cfg(feature = "qualification-tests")]
     #[test]
@@ -823,7 +823,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let journal = temp.path().join("journal");
         fixture::write_journal(&journal, 100, 125, 0);
-        let store = EventStore::open_existing(&journal).unwrap();
+        let store = PackedJournalStore::open_existing(&journal).unwrap();
         let layout = fixture::layout(&store, 101, 100);
         let root = temp.path().join("root");
         let done = bootstrap(&store, &root, &layout, 125).unwrap();
@@ -946,7 +946,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store_dir = temp.path().join("journal");
         fixture::write_journal(&store_dir, 1, 3, 0);
-        let store = EventStore::open_existing(&store_dir).unwrap();
+        let store = PackedJournalStore::open_existing(&store_dir).unwrap();
         let layout = fixture::layout(&store, 2, 4);
         let records: Vec<_> = (0..10).map(|i| record(i, 1)).collect();
         let mut spec = ShardSpec {
@@ -999,7 +999,7 @@ mod tests {
         // Bootstrap refuses the same root before writing any revision.
         let journal = temp.path().join("journal");
         fixture::write_journal(&journal, 100, 120, 0);
-        let store = EventStore::open_existing(&journal).unwrap();
+        let store = PackedJournalStore::open_existing(&journal).unwrap();
         let layout = fixture::layout(&store, 101, 4);
         assert!(bootstrap(&store, &root, &layout, 120).is_err());
         assert!(!root.join(ACTIVE_FILE).exists());
@@ -1011,7 +1011,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let journal = temp.path().join("journal");
         fixture::write_journal(&journal, 100, 115, 0);
-        let store = EventStore::open_existing(&journal).unwrap();
+        let store = PackedJournalStore::open_existing(&journal).unwrap();
         let layout = fixture::layout(&store, 101, 100);
         let root = temp.path().join("root");
         let done = bootstrap(&store, &root, &layout, 115).unwrap();
@@ -1061,7 +1061,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let journal = temp.path().join("journal");
         fixture::write_journal(&journal, 100, 125, 0);
-        let store = EventStore::open_existing(&journal).unwrap();
+        let store = PackedJournalStore::open_existing(&journal).unwrap();
         let layout = fixture::layout(&store, 101, 100);
         let root = temp.path().join("root");
         let done = bootstrap(&store, &root, &layout, 125).unwrap();

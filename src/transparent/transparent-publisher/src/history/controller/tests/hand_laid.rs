@@ -73,25 +73,29 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-/// A version-4 journal laid out by hand from the documented format: blocks
-/// `0..=tip` of `chain`, with legacy and PQ events at heights one and three and
-/// a 20 KB inline legacy script at height two.
+/// A version-5 packed journal laid out by hand from the documented format:
+/// blocks `0..=tip` of `chain`, with legacy and PQ events at heights one and
+/// three and a 20 KB inline legacy script at height two.
 #[cfg(feature = "qualification-tests")]
-fn lay_version_four(
+fn lay_version_five(
     dir: &Path,
     chain: &[Vec<u8>],
     tip: u64,
 ) -> Vec<Vec<(LookupKey, TransparentEvent)>> {
-    std::fs::create_dir_all(dir).unwrap();
+    use transparent_shared::journal::format::{
+        encode_block_frame, BlockIndexEntry, BlockPayload, CheckpointRecord, RecordExtensions,
+        DEFAULT_SEGMENT_BLOCKS, V5_STORE_VERSION,
+    };
+    std::fs::create_dir_all(dir.join("segments")).unwrap();
     std::fs::write(
         dir.join("meta.json"),
         format!(
-            r#"{{"version":4,"genesis_hash":"{}","start_height":0}}"#,
+            r#"{{"version":{V5_STORE_VERSION},"genesis_hash":"{}","start_height":0,"mode":"events-only","segment_blocks":{DEFAULT_SEGMENT_BLOCKS}}}"#,
             hash(&chain[0]).to_display_hex()
         ),
     )
     .unwrap();
-    let (mut events, mut blocks, mut laid) = (vec![], vec![], vec![]);
+    let (mut seg_bytes, mut idx_bytes, mut laid) = (vec![], vec![], vec![]);
     for height in 0..=tip {
         let block_hash = hash(&chain[height as usize]);
         let in_journal = match height {
@@ -103,50 +107,53 @@ fn lay_version_four(
             3 => vec![spend(3, 3, &[0x76, 0xa9, 0x14, 1])],
             _ => vec![],
         };
-        let offset = events.len() as u64;
-        for (key, event) in &in_journal {
-            let (kind, raw_key): (u8, &[u8]) = match key {
-                LookupKey::Legacy(script) => (0, script.as_slice()),
-                LookupKey::Pq(pq) => (1, pq.as_bytes().as_slice()),
-            };
-            let raw = event.to_bytes().unwrap();
-            events.push(kind);
-            events.extend((raw_key.len() as u32).to_le_bytes());
-            events.extend(raw_key);
-            events.extend((raw.len() as u16).to_le_bytes());
-            events.extend(raw);
-        }
-        blocks.extend(block_hash.internal_bytes());
-        blocks.extend(offset.to_le_bytes());
-        blocks.extend((in_journal.len() as u64).to_le_bytes());
+        let frame = encode_block_frame(
+            height,
+            block_hash,
+            &BlockPayload::EventsOnly(in_journal.clone()),
+            &RecordExtensions::empty(),
+        )
+        .unwrap();
+        let entry = BlockIndexEntry {
+            block_hash,
+            segment_id: 0,
+            frame_offset: seg_bytes.len() as u64,
+            frame_len: frame.len() as u32,
+            event_count: in_journal.len() as u32,
+            record_count: 0,
+        };
+        seg_bytes.extend_from_slice(&frame);
+        idx_bytes.extend_from_slice(&entry.encode());
         laid.push(in_journal);
     }
-    let checkpoint: Vec<u8> = [events.len() as u64, blocks.len() as u64, 1]
-        .into_iter()
-        .flat_map(u64::to_le_bytes)
-        .collect();
-    std::fs::write(dir.join("events.bin"), events).unwrap();
-    std::fs::write(dir.join("blocks.bin"), blocks).unwrap();
-    std::fs::write(dir.join("checkpoint.bin"), checkpoint).unwrap();
+    let cp = CheckpointRecord {
+        blocks_len: idx_bytes.len() as u64,
+        tail_segment_id: 0,
+        tail_segment_len: seg_bytes.len() as u64,
+        generation: 1,
+    };
+    std::fs::write(dir.join("segments").join("seg-000000.bin"), seg_bytes).unwrap();
+    std::fs::write(dir.join("blocks.idx"), idx_bytes).unwrap();
+    std::fs::write(dir.join("checkpoint.bin"), cp.encode()).unwrap();
     laid
 }
 
 #[cfg(feature = "qualification-tests")]
-/// An existing version-4 journal is opened in place by the root-scheduled
+/// An existing version-5 journal is opened in place by the root-scheduled
 /// writer: an unchanged tip extracts and rewrites nothing, an extension and a
 /// same-height reorg touch only blocks above the kept ones, and a restart
 /// still reads the original records under the original codec.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion() {
+async fn a_hand_laid_version_five_journal_resumes_in_place_under_root_ingestion() {
     let follow = follow_fixture().await;
-    let dir = follow._root.path().join("hand-laid-v4");
-    let laid = lay_version_four(&dir, &follow.chain.read().unwrap(), 4);
+    let dir = follow._root.path().join("hand-laid-v5");
+    let laid = lay_version_five(&dir, &follow.chain.read().unwrap(), 4);
     let genesis = hash(&follow.chain.read().unwrap()[0]).to_display_hex();
     let before = tree(&dir);
-    let journal = EventStore::open(&dir, &genesis, 0).unwrap();
-    assert_eq!(journal.version(), 4);
+    let journal = PackedJournalStore::open(&dir, &genesis, 0, JournalMode::EventsOnly).unwrap();
+    assert_eq!(journal.version(), 5);
     assert!(
-        EventStore::open(&dir, &genesis, 0).is_err(),
+        PackedJournalStore::open(&dir, &genesis, 0, JournalMode::EventsOnly).is_err(),
         "a second writer is refused"
     );
     let store = Arc::new(tokio::sync::Mutex::new(journal));
@@ -172,10 +179,10 @@ async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion(
     writer.pass().await.unwrap();
     assert_eq!(follow.node.blocks_served.load(Ordering::Relaxed), 2);
     assert_eq!(store.lock().await.covered_through(), Some(6));
-    for name in ["events.bin", "blocks.bin"] {
-        assert!(std::fs::read(dir.join(name))
+    for rel in ["segments/seg-000000.bin", "blocks.idx"] {
+        assert!(std::fs::read(dir.join(rel))
             .unwrap()
-            .starts_with(&before[&dir.join(name)]));
+            .starts_with(&before[&dir.join(rel)]));
     }
 
     // A same-height reorg at the tip replaces only that block.
@@ -196,9 +203,9 @@ async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion(
     drop(writer);
     drop(store);
 
-    // A restart reads the hand-laid records under version 4.
-    let reopened = EventStore::open(&dir, &genesis, 0).unwrap();
-    assert_eq!(reopened.version(), 4);
+    // A restart reads the hand-laid records under version 5.
+    let reopened = PackedJournalStore::open(&dir, &genesis, 0, JournalMode::EventsOnly).unwrap();
+    assert_eq!(reopened.version(), 5);
     assert_eq!(reopened.covered_through(), Some(6));
     for (height, events) in laid.iter().enumerate() {
         assert_eq!(&reopened.events_at(height as u64).unwrap().unwrap(), events);
@@ -212,8 +219,8 @@ async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion(
 
     // A journal for another chain is refused without any change.
     let refused = tree(&dir);
-    assert!(EventStore::open(&dir, &"00".repeat(32), 0).is_err());
-    assert!(EventStore::open(&dir, &genesis, 1).is_err());
+    assert!(PackedJournalStore::open(&dir, &"00".repeat(32), 0, JournalMode::EventsOnly).is_err());
+    assert!(PackedJournalStore::open(&dir, &genesis, 1, JournalMode::EventsOnly).is_err());
     assert_eq!(tree(&dir), refused);
     follow.server.abort();
 }

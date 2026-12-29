@@ -2,25 +2,25 @@
 
 ## Bootstrap Transparent History v13
 
-Use a separate v4 journal and a fresh publication root. History reads journal v4
-(`key_kind || key_len || key_bytes`) and publishes `transparent-shard-v13`
-with `FLAG_PQ`. It rejects older journals and shard manifests. Use matching
-wallets and new query-server state and cache directories. See [status](status.md)
-for live state and [remaining work](remaining-work.md) for open gates.
+Use a separate v5 packed-segment journal and a fresh publication root. History
+reads journal v5 (`key_kind || key_len || key_bytes`, packed 4,096-block range
+segments) and publishes `transparent-shard-v13` with `FLAG_PQ`. It rejects older
+journals and shard manifests. Use matching wallets and new query-server state
+and cache directories. See [status](status.md) for live state and
+[remaining work](remaining-work.md) for open gates.
 
-### Convert a v3 journal
+### Convert a v4 journal to v5
 
-Build `pir-publisher` as shown below. Choose a finalized `STOP` that the old
-journal covers. Mainnet NU8 starts at height 3,685,000. The converter rejects
-an explicit stop at or after activation because v3 cannot express v7 activity.
-Without a stop, it uses the earlier of the source checkpoint and the last
-pre-activation block.
+Build `pir-publisher` as shown below. Choose a finalized `STOP` that the v4
+journal covers, or omit `--stop-height` to convert through the v4 checkpoint.
 
-Use a fresh destination on a volume with room for both journals. Keep the
-source and its sidecars together. Run these commands once for History and
-once for Details with separate directories. For Details add `--txid-display`
-to both `upgrade` and `ingest-events`. The flag on `upgrade` requires the
-source sidecars even if a copy omitted the entire directory.
+Use a fresh destination on a volume with room for both journals. Keep the v4
+source and its `display-v2x/` / `display-index/` sidecars together. Run these
+commands once for History and once for Details with separate directories. For
+Details add `--txid-display` to both `upgrade` and `ingest-events`. The flag on
+`upgrade` opens the v5 destination in `full-details` mode, validates every
+mandatory `tx_index`, derives events via `implied_events`, and verifies sealed
+segment `BLAKE3` digests.
 
 ```sh
 pir-publisher journal upgrade --network mainnet --from "$OLD" --to "$NEW" --stop-height "$STOP"
@@ -28,10 +28,9 @@ pir-publisher journal diff "$OLD" "$NEW" --stop-height "$STOP"
 pir-publisher ingest-events --state-dir "$STATE" --data-dir "$NEW" --start-height 0 --stop-height "$ANCHOR"
 ```
 
-Run `pir-publisher journal diff --rederive "$NEW"` on Details. Check
-`counts.missing_indices` before using records for a new event rule.
-Older records without events can lack a transaction position. Offline
-conversion preserves their records and reports the gap. To fill gaps, pass
+Run `pir-publisher journal diff --rederive "$NEW"` on Details. Every v5
+`full-details` record requires a known transaction position, so `upgrade`
+refuses missing `tx_index` values unless you pass
 `--zakura-cookie "$COOKIE" --zakura-rpc-url "$RPC"` during conversion.
 The publisher requests only affected blocks, checks their hashes and reads
 the transaction IDs. It never resolves previous outputs for this step.
@@ -39,23 +38,25 @@ the transaction IDs. It never resolves previous outputs for this step.
 The source writer can keep appending. The converter checks the source
 anchor before each commit. Rerun the same command after interruption.
 The converter verifies the committed prefix before extending it. The
-upgrade and diff counts cover the entire requested range. Rerun the
-upgrade with the cookie to fill gaps in the committed destination too.
-The writer adds only missing position files. The receipt reports how many
-blocks this invocation appended (`appended_blocks`) or repaired in place
-(`repaired_blocks`). Check `counts.missing_indices` on the destination. If a rollback changed the prefix, retain the failed copy
-and use a fresh destination on the new branch.
+upgrade and diff counts cover the entire requested range and report identical
+`content_sha256` digests (`content_sha256 == right_content_sha256`, plus
+`stream_sha256 == right_stream_sha256` when the v4 source has complete
+`display-index/` coverage) and `right_counts.missing_indices == 0`. Complete
+any missing v4 `display-index/` files before dispatching the offline
+`PrivateNetwork=yes` workflow. If a rollback changed the prefix, retain the
+failed copy and use a fresh destination on the new branch.
 
 For a timed run on the coordinator, stage a complete genesis copy under
-`/srv/transparent-journal-upgrade/{history,details}/v3` and create an empty
-sibling `v4` directory for each product. Dispatch
+`/srv/transparent-journal-upgrade/{history,details}/v4` and create an empty
+sibling `v5` directory for each product. Dispatch
 `convert-transparent-journal.yml` on main with the release revision, the
 SHA-256 of `pir-publisher.tar.gz`, product and stop height. The workflow
 runs offline and uploads the conversion and comparison receipts. It never
 switches the live publisher. During prepare and dry runs, `pirctl` passes
 `--check-journals` to a candidate publisher whose `--help` lists it, so the
-candidate opens the configured journals read-only before any restart.
-Builds before the flag skip the check and still deploy and roll back.
+candidate opens the configured journals read-only and verifies sealed segment
+digests before any restart. Builds before the flag skip the check and still
+deploy and roll back.
 
 ### Verify the upgrade
 
@@ -84,7 +85,7 @@ actual filesystems. Keep a single writer per journal.
 ```sh
 set -eu
 SHA=$(git rev-parse HEAD)
-JOURNAL=/srv/transparent-activity/full-v4/journal
+JOURNAL=/srv/transparent-activity/full-v5/journal
 ROOT=/srv/transparent-activity/full-v13/publications
 PUBLICATION="$ROOT/initial-$ANCHOR"
 REPORTS="/srv/transparent-activity/full-v13/checks-$ANCHOR"
@@ -104,7 +105,7 @@ compaction. For a static snapshot, pass `--state-window-blocks 0` to reuse
 the same reader and cache for the whole ingest.
 The CLI defaults to Ironwood activation. If you run Transaction Details,
 repeat the ingest with `--txid-display` and a separate fresh `--data-dir`.
-Its controller needs its own v4 journal and display sidecars.
+Its controller needs its own v5 `full-details` journal.
 
 ### Check events and publish both tiers
 
@@ -1114,7 +1115,7 @@ current-publication and warm-readiness requirements. It cannot combine with
   readiness budget for publication to recover, then repeats the publication and ownership checks.
   An authority that remains stalled causes rollback; worker HTTP readiness alone cannot commit the
   upgrade.
-- History refuses unless its section holds `follow_journal: false`, the full-v4 journal and the
+- History refuses unless its section holds `follow_journal: false`, the full-v5 journal and the
   full-v13 publication root. Display refuses unless its section names the pinned `root`.
 - Worker readiness uses the existing product warmup budgets: 1,800 seconds for history and 7,200
   seconds for the 4k8 Display request. Full warm readiness remains required; the generic binary

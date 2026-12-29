@@ -46,7 +46,7 @@ use transparent_publisher::tx_detail::publisher::{
 };
 use transparent_shard::display::{self, DisplaySealParams, DisplayTable, TXID_2K8};
 use transparent_shard::txid::{AddressKind, DisplayEntry, DisplayRecord, Tag};
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::{format::JournalMode, packed::PackedJournalStore as EventStore};
 use transparent_shared::tx_detail::DisplayRole;
 use transparent_txid_client::{
     Method, Placement, Route, TransportError, TxidDisplayClient, TxidLookup, TxidReply,
@@ -367,7 +367,12 @@ async fn run_range(
             previous.0.insert((transaction.txid, index as u32), output);
         }
     }
-    let mut store = EventStore::open(&journal, MAINNET_GENESIS_DISPLAY, blocks[0].height)?;
+    let mut store = EventStore::open(
+        &journal,
+        MAINNET_GENESIS_DISPLAY,
+        blocks[0].height,
+        JournalMode::FullDetails,
+    )?;
     let mut parent_hash = None;
     let mut expected: Vec<(u64, Expected)> = Vec::new();
     let mut extracted_records: BTreeMap<u64, Vec<DisplayRecord>> = BTreeMap::new();
@@ -417,11 +422,11 @@ async fn run_range(
                 previous.0.insert((transaction.txid, index as u32), output);
             }
         }
-        store.append_block_with_display(
+        store.append_indexed_display(
             frozen.height,
             hash,
-            &extracted.events,
             &extracted.display,
+            &extracted.transaction_indices,
         )?;
         extracted_records.insert(frozen.height, derived);
     }

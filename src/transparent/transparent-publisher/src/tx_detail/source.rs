@@ -32,7 +32,8 @@ use transparent_filter::BlockHash;
 use transparent_shard::txid::DisplayRecord;
 #[cfg(feature = "fixtures")]
 use transparent_shard::txid_v2x::TransparentDisplayRecordV2x;
-use transparent_shared::journal::events::{EventStore, EventStoreError};
+use transparent_shared::journal::events::EventStoreError;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 /// Most blocks one poll returns, so a catch-up still publishes as it goes.
 const BATCH: u64 = 64;
@@ -84,7 +85,7 @@ fn transient(error: impl std::fmt::Display) -> SourceError {
 /// journal. Shared by every source: a restarted or replaying controller
 /// always catches up from the journal first.
 fn from_journal(
-    store: &EventStore,
+    store: &PackedJournalStore,
     cache: &DisplayCache,
     floor: u64,
     (through, limit): (u64, u64),
@@ -171,7 +172,7 @@ impl CommittedSource {
 
     fn poll(
         &mut self,
-        store: &mut EventStore,
+        store: &mut PackedJournalStore,
         cache: &DisplayCache,
         floor: u64,
         fence: &super::controller::RollbackFence,
@@ -233,7 +234,7 @@ impl ReplaySource {
     /// One step, or several coalesced when the controller fell behind.
     fn poll(
         &mut self,
-        store: &EventStore,
+        store: &PackedJournalStore,
         cache: &DisplayCache,
         floor: u64,
     ) -> Result<SourceUpdate, SourceError> {
@@ -297,12 +298,12 @@ impl Script {
 
     fn poll(
         &mut self,
-        store: &mut EventStore,
+        store: &mut PackedJournalStore,
         cache: &DisplayCache,
         floor: u64,
         before_rollback: BeforeRollback<'_>,
     ) -> Result<SourceUpdate, SourceError> {
-        let mut roll_back = |store: &mut EventStore, ancestor: u64| {
+        let mut roll_back = |store: &mut PackedJournalStore, ancestor: u64| {
             if ancestor < floor {
                 return Err(SourceError::SealedReorg {
                     ancestor: i128::from(ancestor),
@@ -351,7 +352,7 @@ impl Script {
 /// records imply.
 #[cfg(feature = "fixtures")]
 fn append(
-    store: &mut EventStore,
+    store: &mut PackedJournalStore,
     blocks: Vec<(BlockHash, Vec<TransparentDisplayRecordV2x>)>,
 ) -> Result<(), EventStoreError> {
     let next = store
@@ -359,9 +360,7 @@ fn append(
         .map_or(store.start_height(), |h| h + 1);
     for (offset, (hash, sources)) in blocks.into_iter().enumerate() {
         let height = next + offset as u64;
-        let events =
-            transparent_shared::journal::display_journal::synthetic_events(height, &sources)?;
-        store.append_block_with_display(height, hash, &events, &sources)?;
+        store.append_synthetic_display(height, hash, &sources)?;
     }
     store.commit()
 }
@@ -452,7 +451,7 @@ impl Source {
 
     pub async fn poll(
         &mut self,
-        store: &mut EventStore,
+        store: &mut PackedJournalStore,
         cache: &DisplayCache,
         floor: u64,
         fence: &super::controller::RollbackFence,
@@ -478,11 +477,10 @@ impl Source {
     }
 }
 
-/// Opens the journal for writing at its recorded start. Opening with any
-/// other start would move the journal aside (`EventStore::open`).
-pub fn open_writer(dir: &std::path::Path) -> Result<EventStore, BoxError> {
-    let existing = EventStore::open_existing(dir)?;
-    let (genesis, start) = (existing.genesis_hash().to_string(), existing.start_height());
-    drop(existing);
-    Ok(EventStore::open(dir, &genesis, start)?)
+/// Opens an existing v5 journal for writing at its recorded identity and mode.
+pub fn open_writer(dir: &std::path::Path) -> Result<PackedJournalStore, BoxError> {
+    Ok(PackedJournalStore::open_existing_writable(
+        dir,
+        transparent_shared::journal::format::JournalMode::FullDetails,
+    )?)
 }

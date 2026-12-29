@@ -50,7 +50,7 @@ PRODUCTS = {
         'status_listen': 'listen',
         # Values the controller configuration must hold: a single journal
         # writer (follow_journal false).
-        'config_equals': {'follow_journal': False, 'data_dir': '/srv/transparent-activity/full-v4/journal',
+        'config_equals': {'follow_journal': False, 'data_dir': '/srv/transparent-activity/full-v5/journal',
                           'publication_root': '/srv/transparent-activity/full-v13/publications'},
         'publication_keys': ('source_sha',),
         # Ownership a restart must not change. The map, assignment digests,

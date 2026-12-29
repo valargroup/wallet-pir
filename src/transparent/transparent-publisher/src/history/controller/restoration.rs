@@ -79,7 +79,7 @@ pub(super) fn restore_public(config: &Config, public: &Public) -> Result<Restore
 pub(super) async fn serve_restored(
     config: &Config,
     rpc: &NodeClient,
-    store: &Arc<tokio::sync::Mutex<EventStore>>,
+    store: &Arc<tokio::sync::Mutex<PackedJournalStore>>,
     authority: &Authority,
     validation: transparent_shared::publication::Validation,
 ) -> Result<(), BoxError> {

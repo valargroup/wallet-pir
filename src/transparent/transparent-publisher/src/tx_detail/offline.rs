@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 use transparent_shard::display::plan_seals;
 use transparent_shard::display::split::{index_file, RECENT_MAP_FILE};
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::format::JournalMode;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 /// Re-bootstraps into a scratch root at the journal end and checks every
 /// recorded seal against it; verifies every revision of the active candidate.
@@ -56,7 +57,7 @@ pub fn verify(root: &Path, journal: &Path, scratch: Option<&Path>) -> Result<Val
             }
         }
     }
-    let store = EventStore::open_existing(journal)?;
+    let store = PackedJournalStore::open_existing(journal)?;
     let through = store.covered_through().ok_or("the journal is empty")?;
     let mut report = json!({"map_sha256": active.map_sha256, "revisions_verified": map.shards.len(),
         "recent_map_sha256": split.recent_sha256, "index_chunks": split.chunks.len(),
@@ -116,7 +117,7 @@ pub fn verify(root: &Path, journal: &Path, scratch: Option<&Path>) -> Result<Val
 /// Rebuilds one recorded seal from the journal, after its recorded parent,
 /// without the gates that decide when the rule makes it.
 fn rebuild_seal(
-    store: &EventStore,
+    store: &PackedJournalStore,
     scratch: &Path,
     layout: &DisplayRoot,
     parent: Option<&SealRecord>,
@@ -357,7 +358,7 @@ pub fn synth_journal(
 ) -> Result<u64, BoxError> {
     use sha2::{Digest, Sha256};
     let mut store =
-        transparent_shared::journal::events::EventStore::open(out, SYNTHETIC_GENESIS, start)?;
+        PackedJournalStore::open(out, SYNTHETIC_GENESIS, start, JournalMode::FullDetails)?;
     if store.next_height() != start {
         return Err("synthetic journal directory is not empty".into());
     }
@@ -373,9 +374,7 @@ pub fn synth_journal(
         let hash = transparent_filter::BlockHash::from_internal_bytes(
             Sha256::digest([b"synthetic".as_slice(), &block_seed.to_le_bytes()].concat()).into(),
         );
-        let events =
-            transparent_shared::journal::display_journal::synthetic_events(height, &sources)?;
-        store.append_block_with_display(height, hash, &events, &sources)?;
+        store.append_synthetic_display(height, hash, &sources)?;
         total += count;
         if (height - start + 1).is_multiple_of(1_000) {
             store.commit()?;

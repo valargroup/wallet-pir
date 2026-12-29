@@ -874,23 +874,26 @@ mod tests {
 
         let journal = tempfile::tempdir().unwrap();
         let hash = transparent_filter::BlockHash::from_internal_bytes([5; 32]);
-        let mut store = super::super::events::EventStore::open(
+        let mut store = transparent_shared::journal::packed::PackedJournalStore::open(
             journal.path(),
             transparent_filter::MAINNET_GENESIS_DISPLAY,
             7,
+            transparent_shared::journal::format::JournalMode::FullDetails,
         )
         .unwrap();
         store
-            .append_block_with_display(7, hash, &listed.events, &listed.display)
+            .append_indexed_display(7, hash, &listed.display, &listed.transaction_indices)
             .unwrap();
         store.commit().unwrap();
-        let name = format!("{}.bin", hash.to_display_hex());
-        assert!(journal.path().join("display-v2x").join(&name).exists());
+        assert!(!journal.path().join("display-v2x").exists());
         assert!(!journal.path().join("display-v1").exists());
-        assert_eq!(
-            super::super::display_journal::read_sources(journal.path(), hash).unwrap(),
-            listed.display
-        );
+        let stored_sources: Vec<_> = store
+            .display_sources_at(7)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.record)
+            .collect();
+        assert_eq!(stored_sources, listed.display);
         let entries: Vec<_> = listed
             .display
             .iter()
@@ -1094,24 +1097,36 @@ mod tests {
             TransparentEvent::Spend(s) if s.input_index == 1 && s.spent_output_index == 0 && s.pq
         ));
 
-        // Append extracted PQ+legacy block + display records to EventStore v4 and
+        // Append extracted PQ+legacy block + display records to PackedJournalStore v5 and
         // publish a real transparent-shard-v13 shard, verifying no legacy/PQ collision.
         let temp = tempfile::tempdir().unwrap();
         let journal_dir = temp.path().join("journal");
         let pub_dir = temp.path().join("pub");
         let genesis = transparent_filter::MAINNET_GENESIS_DISPLAY;
-        let mut store =
-            transparent_shared::journal::events::EventStore::open(&journal_dir, genesis, 100)
-                .unwrap();
+        let mut store = transparent_shared::journal::packed::PackedJournalStore::open(
+            &journal_dir,
+            genesis,
+            100,
+            transparent_shared::journal::format::JournalMode::FullDetails,
+        )
+        .unwrap();
         let block_hash = transparent_filter::BlockHash::from_internal_bytes([0x10; 32]);
         store
-            .append_block_with_display(100, block_hash, &extracted.events, &extracted.display)
+            .append_indexed_display(
+                100,
+                block_hash,
+                &extracted.display,
+                &extracted.transaction_indices,
+            )
             .unwrap();
         store.commit().unwrap();
-        assert_eq!(
-            super::super::display_journal::read_sources(&journal_dir, block_hash).unwrap(),
-            extracted.display
-        );
+        let stored_sources: Vec<_> = store
+            .display_sources_at(100)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.record)
+            .collect();
+        assert_eq!(stored_sources, extracted.display);
         let expected_entries: Vec<_> = extracted
             .display
             .iter()

@@ -61,7 +61,7 @@ use transparent_publisher::ingest::state::StateReader;
 use transparent_publisher::ingest::zakura::NodeClient;
 use transparent_shard::layout::{by_name as geometry_by_name, Geometry};
 use transparent_shard::seal::{DecoupledPolicy, DisplacementSealer};
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore as EventStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 

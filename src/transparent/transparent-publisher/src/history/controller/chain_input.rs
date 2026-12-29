@@ -11,7 +11,7 @@ use pir_pipeline::ingestion::{BlockId, ChainObservation, Ingestion};
 pub(super) struct HistoryIngestion {
     pub(super) config: Config,
     pub(super) rpc: NodeClient,
-    pub(super) store: Arc<tokio::sync::Mutex<EventStore>>,
+    pub(super) store: Arc<tokio::sync::Mutex<PackedJournalStore>>,
     /// The store's start and newest committed block, updated with each
     /// mutation; the store mutex is only taken for one operation at a time.
     pub(super) start: u64,
@@ -28,7 +28,7 @@ pub(super) struct HistoryIngestion {
 }
 
 /// The newest committed block of a store.
-pub(super) fn newest(store: &EventStore) -> Option<BlockId> {
+pub(super) fn newest(store: &PackedJournalStore) -> Option<BlockId> {
     let height = store.covered_through()?;
     Some(BlockId {
         height,
@@ -202,7 +202,7 @@ impl Ingestion for HistoryIngestion {
                 // History publications carry no display tables; the txid display
                 // controller keeps its own journal with display sidecars.
                 let mut journal = self.store.lock().await;
-                journal.append_block(next, built.block_hash, &built.events)?;
+                journal.append_events_block(next, built.block_hash, &built.events)?;
                 journal.commit()?;
             }
             self.end = Some(BlockId {
@@ -283,7 +283,7 @@ impl HistoryIngestion {
     pub(super) async fn fixture(
         config: &Config,
         rpc: &NodeClient,
-        store: &Arc<tokio::sync::Mutex<EventStore>>,
+        store: &Arc<tokio::sync::Mutex<PackedJournalStore>>,
         authority: &Authority,
         notify: &tokio::sync::watch::Sender<u64>,
     ) -> Self {
@@ -332,7 +332,7 @@ impl HistoryIngestion {
 pub(super) async fn ingest_once(
     config: &Config,
     rpc: &NodeClient,
-    store: &Arc<tokio::sync::Mutex<EventStore>>,
+    store: &Arc<tokio::sync::Mutex<PackedJournalStore>>,
     authority: &Authority,
     cache: &mut OutputCache,
     notify: &tokio::sync::watch::Sender<u64>,

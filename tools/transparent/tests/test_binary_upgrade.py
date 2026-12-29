@@ -37,7 +37,7 @@ IDS = {'transparent-v13-archive.service': 'transparent-v13-archive-01', 'transpa
 CONTROLLER = 'transparent-v13-publish-controller.service'
 LOAD_UNIT, LOAD_ROOT = 'transparent-v2-5qps-continuous.service', '/srv/transparent-activity/canonical-load/v13'
 CONFIG_PATH = '/opt/transparent-publisher/v13/controller.json'
-CONFIG = {'data_dir': '/srv/transparent-activity/full-v4/journal', 'follow_journal': False,
+CONFIG = {'data_dir': '/srv/transparent-activity/full-v5/journal', 'follow_journal': False,
           'publication_root': '/srv/transparent-activity/full-v13/publications', 'source_sha': 'fb90519b'}
 GIT = '1' * 40
 MAP, NEXT_MAP = 'ab' * 32, 'ac' * 32

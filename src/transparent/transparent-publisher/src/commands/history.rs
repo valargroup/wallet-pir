@@ -7,7 +7,7 @@ use crate::BoxError;
 use clap::Parser;
 use std::path::PathBuf;
 use transparent_filter::BlockHash;
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore;
 #[derive(Parser)]
 #[command(name = "shard-publish", about = "Publish a transparent shard set")]
 struct PublishOptions {
@@ -139,21 +139,24 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
     let _lock = if follow_journal {
         None
     } else {
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
+        match std::fs::OpenOptions::new()
             .read(true)
-            .write(true)
-            .open(cli.data_dir.join("writer.lock"))?;
-        lock.try_lock_shared().map_err(|e| {
-            format!(
-                "journal is being ingested; pause its writer, use controller publication \
-                 or pass --follow-journal: {e}"
-            )
-        })?;
-        Some(lock)
+            .open(cli.data_dir.join("writer.lock"))
+        {
+            Ok(lock) => {
+                lock.try_lock_shared().map_err(|e| {
+                    format!(
+                        "journal is being ingested; pause its writer, use controller publication \
+                         or pass --follow-journal: {e}"
+                    )
+                })?;
+                Some(lock)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        }
     };
-    let store = EventStore::open_existing(&cli.data_dir)?;
+    let store = PackedJournalStore::open_existing(&cli.data_dir)?;
     let parent = if store.start_height() == 0 {
         BlockHash::from_internal_bytes([0; 32])
     } else if let Some(parent) = parent_block_hash {

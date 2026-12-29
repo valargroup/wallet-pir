@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use transparent_events::TransparentEvent;
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore as EventStore;
 use transparent_tools::sample_key;
 use zakura_pir_protocol::transparent::filter::LookupKey;
 

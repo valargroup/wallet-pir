@@ -1,5 +1,8 @@
-//! Exercise the v4 journal with the wallet library's compiled event codec.
-use transparent_shared::journal::events::{EventStore, STORE_VERSION};
+//! Exercise the v5 packed journal with the wallet library's compiled event codec.
+use transparent_shared::journal::{
+    format::{JournalMode, V5_STORE_VERSION},
+    packed::PackedJournalStore,
+};
 use zakura_pir_protocol::transparent::{
     events::{
         FeeState, ReceiveEvent, TransactionMetadata, TransparentEvent, Txid, EVENT_BYTES,
@@ -10,7 +13,7 @@ use zakura_pir_protocol::transparent::{
 
 #[test]
 fn journal_round_trips_typed_keys_and_variable_length_events() {
-    assert_eq!(STORE_VERSION, 4);
+    assert_eq!(V5_STORE_VERSION, 5);
     let dir = tempfile::tempdir().unwrap();
     let pq = LookupKey::pq(0, 1, [7; 32]);
     let keys = [
@@ -19,7 +22,6 @@ fn journal_round_trips_typed_keys_and_variable_length_events() {
         pq,
     ];
     let mut events = Vec::new();
-    let mut expected_len = 0u64;
     for (i, key) in keys.into_iter().enumerate() {
         let event = TransparentEvent::Receive(ReceiveEvent {
             metadata: (i != 0).then_some(TransactionMetadata {
@@ -38,22 +40,16 @@ fn journal_round_trips_typed_keys_and_variable_length_events() {
         let length = event.to_bytes().unwrap().len();
         assert!((EVENT_BYTES..=MAX_EVENT_BYTES).contains(&length));
         assert_eq!(length == EVENT_BYTES, i == 0);
-        // One kind byte, a four-byte key length and a two-byte event length.
-        expected_len += (7 + key.raw_bytes().len() + length) as u64;
         events.push((key, event));
     }
-    let mut journal = EventStore::open(dir.path(), "test", 0).unwrap();
+    let mut journal =
+        PackedJournalStore::open(dir.path(), "test", 0, JournalMode::EventsOnly).unwrap();
     journal
-        .append_block(0, BlockHash::from_internal_bytes([5; 32]), &events)
+        .append_events_block(0, BlockHash::from_internal_bytes([5; 32]), &events)
         .unwrap();
     journal.commit().unwrap();
     drop(journal);
-    let journal = EventStore::open(dir.path(), "test", 0).unwrap();
+    let journal = PackedJournalStore::open_existing(dir.path()).unwrap();
     assert_eq!(journal.events_at(0).unwrap().unwrap(), events);
-    assert_eq!(
-        std::fs::metadata(dir.path().join("events.bin"))
-            .unwrap()
-            .len(),
-        expected_len
-    );
+    assert!(dir.path().join("segments").join("seg-000000.bin").exists());
 }

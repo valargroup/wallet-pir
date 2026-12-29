@@ -72,8 +72,9 @@ transparent input or output has one fixed 113-byte entry (`transparent-txid-disp
 Senders come from the spent outputs the extractor already resolves for fees.
 This is separate from script history discovery.
 
-The extractor writes the entries into block-hash-addressed sidecars under the
-existing event checkpoint. The tiered `txid-display-controller` publishes them
+The extractor writes each block's canonical display records (with mandatory
+`tx_index` and extensible TLV fields) into the v5 packed range segment journal.
+The tiered `txid-display-controller` publishes them
 as sealed archive shards of 180,000 entries and one per-block recent shard, a
 window of the newest 180,000 entries that may overlap the newest archives.
 Inside a shard, each hash bucket is one `txid-4k8` table (4,096 rows) of 72-entry,
@@ -168,7 +169,7 @@ tables retain 4,096-byte rows, which is one native PIR instance. Entries and eve
 variable widths within those rows. Earlier shard bytes are refused, not reinterpreted.
 Keep the captured v12 mainnet probe until the first sealed v13 publication.
 Follow the [v13 bootstrap](deployment.md#bootstrap-transparent-history-v13) to ingest
-v4 journals, publish both tiers and validate the replacement probe against the node.
+v5 journals, publish both tiers and validate the replacement probe against the node.
 
 A shard is a *directory shard*: one directory table over its range and up to 32 *page
 shards*, each its own table over a consecutive part of the range, served as the table
@@ -210,19 +211,25 @@ supports bounded inclusive ranges. A combined mixed-tier cost report must use th
 boundaries and aggregate exact scripts across tiers; separate tier percentile summaries
 cannot be added.
 
-The event journal is version 4 and stores typed lookup keys
-(`key_kind u8 | key_len u32 | key_bytes`, `0` for legacy locking scripts and `1` for 34-byte
-PQ lookup keys) alongside length-prefixed events carrying metadata and `FLAG_PQ`. Ingest and publication
-refuse older journals. The [upgrade command](deployment.md#convert-a-v3-journal)
-reads v3 through the last pre-NU8 block and writes v4 in a separate directory.
-Normal ingest supplies the remaining blocks. Keep the original for rollback.
+The journal is version 5 (packed range segments of 4,096 blocks in
+`segments/seg-NNNNNN.bin`, indexed by a dense 56-byte `blocks.idx` and
+committed atomically through a 32-byte `checkpoint.bin`). Each journal declares
+a typed mode in `meta.json`: `events-only` for History-only stores (typed lookup
+keys `key_kind u8 | key_len u32 | key_bytes`, `0` for legacy locking scripts and
+`1` for 34-byte PQ lookup keys, paired with length-prefixed events carrying
+metadata and `FLAG_PQ`) or `full-details` for Details stores.
 
-Details ingest saves transaction positions in the events. When a transaction
-has no event, `display-index/<block-hash>.bin` stores the block's record
-positions as little-endian u16 values. A trailing SHA-256 digest covers the
-internal block hash, ordered transaction IDs and positions. A missing file in
-an older journal leaves eventless positions unknown. The wallet wire format
-does not include this file.
+In `full-details` mode, every block frame stores canonical `IndexedDisplayRecord`
+entries carrying mandatory `tx_index: u16`, a sorted per-block `tx_directory`
+for `O(log T)` tx-index lookups, forward-compatible TLV extensions, and a
+per-block `CRC32C`. History events are derived directly from those records via
+`implied_events`, so display records, transaction positions, and derived events
+cannot drift out of sync and no per-block sidecar directories (`display-v2x/` or
+`display-index/`) exist. Sealed segments carry a sorted `(block_hash, height)`
+footer and a trailing `BLAKE3` digest verified on upgrade and check. Live ingest
+and publication require v5; the [upgrade command](deployment.md#convert-a-v4-journal-to-v5)
+converts committed v4 journals into a separate v5 directory with byte-for-byte
+canonical stream verification while keeping the original v4 directory for rollback.
 
 ## Private record layout
 
