@@ -72,7 +72,8 @@ class FastBuildTests(unittest.TestCase):
                 patch.object(Path, 'read_text', autospec=True, side_effect=read), \
                 patch.object(fast_build.subprocess, 'check_output', side_effect=output), \
                 patch.object(fast_build, 'run', side_effect=run), \
-                patch.dict(os.environ, QUALIFY_PUBLICATIONS='100000'), redirect_stdout(io.StringIO()):
+                patch.dict(os.environ, QUALIFY_PUBLICATIONS='100000',
+                           CARGO_TARGET_DIR=str(Path(self.directory.name) / 'target')), redirect_stdout(io.StringIO()):
             fast_build.execute(selected if selected is not None else [p['name'] for p in self.packages],
                                offline=True, compile_only=compile_only, jobs=jobs, **options)
 
@@ -493,7 +494,8 @@ class FastBuildTests(unittest.TestCase):
                 recorded.append(command)
             return []
 
-        with patch.object(fast_build, 'run', side_effect=run):
+        with patch.object(fast_build, 'run', side_effect=run), \
+                patch.dict(os.environ, CARGO_TARGET_DIR=str(Path(self.directory.name) / 'target')):
             fast_build.execute(selected, compile_only=True, **options)
         commands = [command for command in recorded if command[:2] == ['cargo', 'test']]
 
@@ -734,6 +736,10 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(refreshed, side)
         self.assertEqual((side / 'release-fast' / '.fingerprint' / 'unit').read_text(), 'stable')
         self.assertFalse((side / fast_build.LOCK_STAMP).exists())
+        fixtures = fast_build.prepare_fixtures_target(env)
+        self.assertEqual(fixtures, root / 'target-fixtures')
+        self.assertEqual((fixtures / 'release-fast' / '.fingerprint' / 'unit').read_text(), 'stable')
+        self.assertNotEqual(fixtures, side)
 
     def test_stable_operator_tests_keep_the_query_server_from_before_the_hint_relink(self):
         root = Path(self.directory.name)
