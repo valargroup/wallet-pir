@@ -115,8 +115,12 @@ pub fn publish_until(
     stop: &dyn Fn() -> bool,
 ) -> Result<transparent_filter::ShardMap, BoxError> {
     let stopped = || -> BoxError { Box::new(transparent_shared::publication::Stopped) };
-    if store.journal_version() != transparent_shared::journal::events::STORE_VERSION {
-        return Err("v13 publication requires a v4 journal with lookup-keyed events".into());
+    if !matches!(
+        store.journal_version(),
+        transparent_shared::journal::events::STORE_VERSION
+            | transparent_shared::journal::format::V5_STORE_VERSION
+    ) {
+        return Err("v13 publication requires a v4 or v5 journal with lookup-keyed events".into());
     }
     let started = std::time::Instant::now();
     let Some(journal_end) = store.covered_through() else {

@@ -398,3 +398,256 @@ async fn conversion_refuses_overlapping_directories_and_incomplete_sidecars() {
         .to_string()
         .contains("convert-transparent-journal.yml"));
 }
+
+#[tokio::test]
+async fn v4_to_v5_upgrade_and_diff_preserve_events_display_and_eventless_indices() {
+    let genesis = hash::display(&Network::Mainnet.genesis_hash());
+    for details in [false, true] {
+        let v4_dir = tempdir().unwrap();
+        let mut v4 = EventStore::open(v4_dir.path(), &genesis, 1).unwrap();
+
+        let regular = transaction();
+        let mut eventless = transaction();
+        eventless.txid = [9; 32];
+        eventless.transaction_index = 5;
+        eventless.inputs.clear();
+        eventless.transparent_input_count = 0;
+        eventless.has_shielded_components = true;
+        eventless.outputs[0].script = vec![0x6a, 0x02, 0xbe, 0xef];
+
+        for (height, txs) in [(1u64, vec![regular, eventless]), (2u64, vec![])] {
+            let built = index(&txs, height as u32, details).unwrap();
+            let bhash = BlockHash::from_internal_bytes([height as u8; 32]);
+            if details {
+                v4.append_indexed_block(
+                    height,
+                    bhash,
+                    &built.events,
+                    &built.display,
+                    &built.transaction_indices,
+                )
+                .unwrap();
+            } else {
+                v4.append_block(height, bhash, &built.events).unwrap();
+            }
+        }
+        v4.commit().unwrap();
+        drop(v4);
+
+        let v5_dir = tempdir().unwrap();
+        let report = upgrade(
+            v4_dir.path(),
+            v5_dir.path(),
+            Network::Mainnet,
+            None,
+            details,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report["source_version"], 4);
+        assert_eq!(report["store_version"], 5);
+        assert_eq!(report["counts"]["missing_indices"], 0);
+        assert!(!v5_dir.path().join("display-v2x").exists());
+        assert!(!v5_dir.path().join("display-index").exists());
+
+        let diff_report = diff(v4_dir.path(), Some(v5_dir.path()), details, None, None).unwrap();
+        assert_eq!(
+            diff_report["stream_sha256"],
+            diff_report["right_stream_sha256"]
+        );
+        assert_eq!(
+            diff_report["content_sha256"],
+            diff_report["right_content_sha256"]
+        );
+        assert_eq!(diff_report["right_counts"]["missing_indices"], 0);
+
+        // PR5 live deploy preflight (`check`) stays v4-only and refuses v5 until PR6 cutover.
+        assert!(check(v5_dir.path(), details).is_err());
+
+        // Staged offline v5 preflight (`check_v5`) passes for matching mode and refuses mismatch.
+        let check_report = check_v5(v5_dir.path(), details, false).unwrap();
+        assert_eq!(check_report["store_version"], 5);
+        assert_eq!(check_report["covered_through"], 2);
+        assert_eq!(check_report["verified_tail_blocks"], 2);
+        assert!(check_v5(v5_dir.path(), !details, false).is_err());
+
+        // Resuming an already-complete v4→v5 upgrade verifies the prefix and appends 0 blocks.
+        let resumed = upgrade(
+            v4_dir.path(),
+            v5_dir.path(),
+            Network::Mainnet,
+            None,
+            details,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed["appended_blocks"], 0);
+    }
+}
+
+#[tokio::test]
+async fn v4_to_v5_full_details_refuses_unresolved_missing_index_offline() {
+    let old = load(include_str!("../v3-eventless-fixture.json"), true);
+    let v4_dir = tempdir().unwrap();
+    // Convert v3 -> v4 offline so the v4 journal lacks a display-index file for the eventless tx.
+    let v4_report = upgrade(
+        old.path(),
+        v4_dir.path(),
+        Network::Mainnet,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(v4_report["counts"]["missing_indices"], 1);
+
+    let v5_dir = tempdir().unwrap();
+    let err = upgrade(
+        v4_dir.path(),
+        v5_dir.path(),
+        Network::Mainnet,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("complete transaction indices"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn v4_and_v5_produce_byte_for_byte_identical_history_and_details_publications() {
+    use crate::history::publication::{publish, DirectoryChoice, PublishOptions};
+    use crate::tx_detail::publisher::{bootstrap, DisplayRoot};
+    use zakura_pir_publisher::transparent::display::DisplaySealParams;
+    use zakura_pir_publisher::transparent::filter::RANGE_PROFILE_V2;
+
+    let genesis = hash::display(&Network::Mainnet.genesis_hash());
+    let v4_dir = tempdir().unwrap();
+    let mut v4 = EventStore::open(v4_dir.path(), &genesis, 0).unwrap();
+
+    for height in 0u64..=4 {
+        let mut tx = transaction();
+        tx.txid = [height as u8 + 10; 32];
+        tx.transaction_index = 1;
+        if height == 3 {
+            // Mix a post-quantum transparent output + spend alongside legacy outputs
+            // so v4->v5 migration parity covers both legacy and PQ key domains.
+            tx.pq_outputs
+                .push(zakura_server_chain::transparent::PqOutput {
+                    outpoint_index: 1,
+                    value: 25,
+                    format: 0,
+                    scheme: 1,
+                    commitment: [0xaa; 32],
+                });
+            tx.pq_inputs
+                .push(zakura_server_chain::transparent::PqInput {
+                    pq_input_index: 0,
+                    prevout_txid: [0x99; 32],
+                    prevout_index: 0,
+                    spent: zakura_server_chain::transparent::PqOutput {
+                        outpoint_index: 0,
+                        value: 25,
+                        format: 0,
+                        scheme: 1,
+                        commitment: [0xbb; 32],
+                    },
+                });
+            tx.transparent_input_count = 2;
+        }
+        let txs = if height == 0 { vec![] } else { vec![tx] };
+        let built = index(&txs, height as u32, true).unwrap();
+        let bhash = if height == 0 {
+            BlockHash::from_internal_bytes(Network::Mainnet.genesis_hash())
+        } else {
+            BlockHash::from_internal_bytes([height as u8 + 1; 32])
+        };
+        v4.append_indexed_block(
+            height,
+            bhash,
+            &built.events,
+            &built.display,
+            &built.transaction_indices,
+        )
+        .unwrap();
+    }
+    v4.commit().unwrap();
+    drop(v4);
+
+    let v5_dir = tempdir().unwrap();
+    upgrade(
+        v4_dir.path(),
+        v5_dir.path(),
+        Network::Mainnet,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let v4_store = EventStore::open_existing(v4_dir.path()).unwrap();
+    let v5_store = PackedJournalStore::open_existing(v5_dir.path()).unwrap();
+
+    // 1. History publication byte-for-byte parity.
+    let hist_v4 = tempdir().unwrap();
+    let hist_v5 = tempdir().unwrap();
+    let zero = BlockHash::from_internal_bytes([0; 32]);
+    let opts = |output: &Path| PublishOptions {
+        data_dir: PathBuf::new(),
+        output: output.to_path_buf(),
+        previous: None,
+        recent_geometry: "decoupled-2k-8k".into(),
+        archive_geometry: Some("decoupled-32k-32k".into()),
+        recent_from: Some(1),
+        zakura_rpc_url: String::new(),
+        zakura_cookie: PathBuf::new(),
+        through: None,
+        record: None,
+        source_sha: None,
+        directory_choice: DirectoryChoice::All,
+        range_profile: RANGE_PROFILE_V2.name.to_string(),
+    };
+    let map_v4 = publish(&opts(hist_v4.path()), &v4_store, zero).unwrap();
+    let map_v5 = publish(&opts(hist_v5.path()), &v5_store, zero).unwrap();
+    assert_eq!(map_v4, map_v5);
+    assert_eq!(
+        fs::read(hist_v4.path().join("shards.json")).unwrap(),
+        fs::read(hist_v5.path().join("shards.json")).unwrap()
+    );
+
+    // 2. Details publication byte-for-byte parity.
+    let det_v4 = tempdir().unwrap();
+    let det_v5 = tempdir().unwrap();
+    let layout = DisplayRoot {
+        geometry: "txid-2k8".into(),
+        seal: DisplaySealParams {
+            archive_target: 2,
+            recent_window: 2,
+            reorg_margin: 1,
+            n_archive: 1,
+            n_recent: 1,
+        },
+        max_archive_shards: 8,
+        network: "main".into(),
+        genesis_hash: genesis.clone(),
+        start_height: 1,
+        base_parent: genesis,
+    };
+    let boot_v4 = bootstrap(&v4_store, det_v4.path(), &layout, 4).unwrap();
+    let boot_v5 = bootstrap(&v5_store, det_v5.path(), &layout, 4).unwrap();
+    assert_eq!(boot_v4.map_sha256, boot_v5.map_sha256);
+    assert_eq!(boot_v4.seals.len(), boot_v5.seals.len());
+    for (left, right) in boot_v4.seals.iter().zip(&boot_v5.seals) {
+        assert_eq!(left.digest, right.digest);
+        assert_eq!(left.start_height, right.start_height);
+        assert_eq!(left.end_height, right.end_height);
+    }
+}

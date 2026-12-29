@@ -1,4 +1,4 @@
-//! Reports what an event journal holds, without changing it.
+//! Reports what an event journal (v4 or v5) holds, without changing it.
 //!
 //! The inventory a deployment record needs: the chain the journal is pinned
 //! to, the height it began at, the committed end, the event count, the bytes
@@ -13,10 +13,13 @@
 use zakura_pir_publisher::transparent::filter as transparent_filter;
 
 use clap::Parser;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use transparent_publisher::ingest::state::StateReader;
 use transparent_publisher::ingest::zakura::NodeClient;
 use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::format::V5_STORE_VERSION;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -86,24 +89,156 @@ impl Node {
     }
 }
 
-fn main() -> Result<(), BoxError> {
-    let cli = Cli::parse();
-    let store = EventStore::open_existing(&cli.data_dir)?;
-    let dir = &cli.data_dir;
+enum OpenedJournal {
+    V4(EventStore),
+    V5(Box<PackedJournalStore>),
+}
 
-    let checkpoint_path = dir.join("checkpoint.bin");
-    let checkpoint = std::fs::read(&checkpoint_path).ok().and_then(|bytes| {
-        (bytes.len() == 24).then(|| {
-            (
-                read_u64(&bytes[0..8]),
-                read_u64(&bytes[8..16]),
-                read_u64(&bytes[16..24]),
-            )
-        })
-    });
+impl OpenedJournal {
+    fn open(dir: &Path) -> Result<Self, BoxError> {
+        let meta_path = dir.join("meta.json");
+        if meta_path.exists() {
+            let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
+            if raw.get("version").and_then(|v| v.as_u64()) == Some(u64::from(V5_STORE_VERSION)) {
+                return Ok(Self::V5(Box::new(PackedJournalStore::open_existing(dir)?)));
+            }
+        }
+        Ok(Self::V4(EventStore::open_existing(dir)?))
+    }
+
+    fn version(&self) -> u16 {
+        match self {
+            Self::V4(store) => store.version(),
+            Self::V5(store) => store.version(),
+        }
+    }
+
+    fn genesis_hash(&self) -> &str {
+        match self {
+            Self::V4(store) => store.genesis_hash(),
+            Self::V5(store) => store.genesis_hash(),
+        }
+    }
+
+    fn start_height(&self) -> u64 {
+        match self {
+            Self::V4(store) => store.start_height(),
+            Self::V5(store) => store.start_height(),
+        }
+    }
+
+    fn covered_through(&self) -> Option<u64> {
+        match self {
+            Self::V4(store) => store.covered_through(),
+            Self::V5(store) => store.covered_through(),
+        }
+    }
+
+    fn next_height(&self) -> u64 {
+        match self {
+            Self::V4(store) => store.next_height(),
+            Self::V5(store) => store.next_height(),
+        }
+    }
+
+    fn blocks_covered(&self) -> u64 {
+        match self {
+            Self::V4(store) => store.blocks_covered(),
+            Self::V5(store) => store.blocks_covered(),
+        }
+    }
+
+    fn events_stored(&self) -> u64 {
+        match self {
+            Self::V4(store) => store.events_stored(),
+            Self::V5(store) => store.events_stored(),
+        }
+    }
+
+    fn block_hash_display(&self, height: u64) -> Option<String> {
+        match self {
+            Self::V4(store) => store
+                .block_at(height)
+                .map(|entry| entry.block_hash.to_display_hex()),
+            Self::V5(store) => store
+                .block_at(height)
+                .map(|entry| entry.block_hash.to_display_hex()),
+        }
+    }
+}
+
+fn v5_files_summary(dir: &Path, store: &PackedJournalStore) -> Result<serde_json::Value, BoxError> {
+    let blocks_idx_meta = std::fs::metadata(dir.join("blocks.idx"))?;
+    let blocks_idx_bytes = blocks_idx_meta.len();
+    let blocks_idx_allocated = blocks_idx_meta.blocks() * 512;
+    let cp = store.checkpoint();
+    let mut segment_files = 0u64;
+    let mut segments_bytes = 0u64;
+    let mut segments_allocated_bytes = 0u64;
+    let seg_dir = dir.join("segments");
+    if seg_dir.try_exists()? {
+        for entry in std::fs::read_dir(&seg_dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_file() {
+                segment_files += 1;
+                segments_bytes += meta.len();
+                segments_allocated_bytes += meta.blocks() * 512;
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "mode": store.mode(),
+        "segment_blocks": store.segment_blocks(),
+        "sealed_segments": store.sealed_segment_count(),
+        "records_stored": store.records_stored(),
+        "blocks_idx_bytes": blocks_idx_bytes,
+        "blocks_idx_allocated_bytes": blocks_idx_allocated,
+        "segment_files": segment_files,
+        "segments_bytes": segments_bytes,
+        "segments_allocated_bytes": segments_allocated_bytes,
+        "checkpoint": {
+            "generation": cp.generation,
+            "blocks_bytes": cp.blocks_len,
+            "tail_segment_id": cp.tail_segment_id,
+            "tail_segment_bytes": cp.tail_segment_len,
+        },
+        "uncommitted_block_bytes": blocks_idx_bytes.saturating_sub(cp.blocks_len),
+    }))
+}
+
+fn v4_files_summary(dir: &Path) -> serde_json::Value {
+    let checkpoint = std::fs::read(dir.join("checkpoint.bin"))
+        .ok()
+        .and_then(|bytes| {
+            (bytes.len() == 24).then(|| {
+                (
+                    read_u64(&bytes[0..8]),
+                    read_u64(&bytes[8..16]),
+                    read_u64(&bytes[16..24]),
+                )
+            })
+        });
     let events_len = file_len(&dir.join("events.bin"));
     let blocks_len = file_len(&dir.join("blocks.bin"));
     let (committed_events, committed_blocks, _) = checkpoint.unwrap_or_default();
+    serde_json::json!({
+        "events_bin_bytes": events_len,
+        "blocks_bin_bytes": blocks_len,
+        "checkpoint": checkpoint.map(|(events, blocks, generation)| serde_json::json!({
+            "generation": generation,
+            "events_bytes": events,
+            "blocks_bytes": blocks,
+        })),
+        "uncommitted_event_bytes": events_len.saturating_sub(committed_events),
+        "uncommitted_block_bytes": blocks_len.saturating_sub(committed_blocks),
+    })
+}
+
+fn main() -> Result<(), BoxError> {
+    let cli = Cli::parse();
+    let dir = &cli.data_dir;
+    let store = OpenedJournal::open(dir)?;
 
     let mut superseded: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
@@ -128,9 +263,7 @@ fn main() -> Result<(), BoxError> {
     let mut confirmations = Vec::new();
     let mut mismatches = 0;
     let mut confirm = |label: &str, height: u64| -> Result<(), BoxError> {
-        let journal = store
-            .block_at(height)
-            .map(|entry| entry.block_hash.to_display_hex());
+        let journal = store.block_hash_display(height);
         let node_hash = node.hash(height)?;
         let agrees = match (&journal, &node_hash) {
             (Some(a), Some(b)) => Some(a == b),
@@ -160,12 +293,26 @@ fn main() -> Result<(), BoxError> {
         mismatches += 1;
     }
 
+    let files = match &store {
+        OpenedJournal::V4(_) => v4_files_summary(dir),
+        OpenedJournal::V5(packed) => v5_files_summary(dir, packed)?,
+    };
+    let open_desc = match &store {
+        OpenedJournal::V4(_) => {
+            "EventStore::open_existing (read-only; the uncommitted tail is ignored)"
+        }
+        OpenedJournal::V5(_) => {
+            "PackedJournalStore::open_existing (read-only; the uncommitted tail is ignored)"
+        }
+    };
+
     let record = serde_json::json!({
         "schema": "transparent-journal-inventory-v1",
         "generated_at": chrono::Utc::now().to_rfc3339(),
         "tool_sha": cli.source_sha,
         "data_dir": dir,
-        "open": "EventStore::open_existing (read-only; the uncommitted tail is ignored)",
+        "store_version": store.version(),
+        "open": open_desc,
         "network": transparent_filter::NETWORK,
         "genesis_hash": store.genesis_hash(),
         "genesis_agrees_with_node": genesis_agrees,
@@ -174,17 +321,7 @@ fn main() -> Result<(), BoxError> {
         "next_height": store.next_height(),
         "blocks_covered": store.blocks_covered(),
         "events_stored": store.events_stored(),
-        "files": {
-            "events_bin_bytes": events_len,
-            "blocks_bin_bytes": blocks_len,
-            "checkpoint": checkpoint.map(|(events, blocks, generation)| serde_json::json!({
-                "generation": generation,
-                "events_bytes": events,
-                "blocks_bytes": blocks,
-            })),
-            "uncommitted_event_bytes": events_len.saturating_sub(committed_events),
-            "uncommitted_block_bytes": blocks_len.saturating_sub(committed_blocks),
-        },
+        "files": files,
         "superseded_directories": superseded,
         "node": {
             "source": node.label(),
