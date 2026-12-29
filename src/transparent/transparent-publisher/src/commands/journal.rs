@@ -1,6 +1,9 @@
-//! Convert and compare committed Transparent journal prefixes.
+//! Convert, compare, and verify committed Transparent journal prefixes across
+//! v3, v4, and v5 (packed range segments).
+
 use crate::ingest::{zakura, BoxError};
 use clap::{Parser, Subcommand, ValueEnum};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -8,7 +11,12 @@ use std::{
 use transparent_shared::journal::{
     display_journal::{implied_events, V2X_DIR},
     events::{EventStore, STORE_VERSION},
-    upgrade::{Activation, Block, Snapshot, UpgradePath, UPGRADE},
+    format::{IndexedDisplayRecord, JournalMode, V5_STORE_VERSION},
+    packed::PackedJournalStore,
+    upgrade::{
+        hash_canonical_block, Activation, Block, JournalUpgrade, Snapshot, UpgradePath, UPGRADE,
+        V5_UPGRADE,
+    },
 };
 use zakura_server_chain::{hash, Network};
 
@@ -29,10 +37,10 @@ enum Command {
         to: PathBuf,
         #[arg(long)]
         network: Chain,
-        /// Inclusive. Defaults to the last committed block before activation.
+        /// Inclusive. Defaults to the last committed block before activation (v3→v4) or the tip (v4→v5).
         #[arg(long)]
         stop_height: Option<u64>,
-        /// Require Details sidecars even if the source copy lost the whole directory.
+        /// Require Details records even if the source copy lost the sidecar directory.
         #[arg(long)]
         txid_display: bool,
         /// Resolve missing transaction positions from the node only for affected blocks.
@@ -41,7 +49,7 @@ enum Command {
         #[arg(long, default_value = "http://127.0.0.1:8232")]
         zakura_rpc_url: String,
     },
-    /// Compare two journals or check the events in one Details journal.
+    /// Compare two journals (v3/v4/v5) or check the events in one Details journal.
     Diff {
         old: PathBuf,
         #[arg(required_unless_present = "rederive")]
@@ -53,11 +61,17 @@ enum Command {
         #[arg(long)]
         stop_height: Option<u64>,
     },
-    /// Check a live journal against this binary without opening a writer.
+    /// Check a journal against this binary without opening a writer.
     Check {
         journal: PathBuf,
         #[arg(long)]
         txid_display: bool,
+        /// Check a staged v5 packed journal (live PR5 deploy preflight remains v4-only).
+        #[arg(long)]
+        v5: bool,
+        /// Verify every sealed segment BLAKE3 digest in addition to the active tail and newest footer.
+        #[arg(long)]
+        full: bool,
     },
 }
 
@@ -99,15 +113,25 @@ impl Counts {
 }
 
 fn check_range(source: &Snapshot, start: u64, stop: u64) -> Result<(), BoxError> {
-    let store = source.store();
-    if start > stop || store.block_at(start).is_none() || store.block_at(stop).is_none() {
+    if start > stop || source.block_hash_at(start).is_none() || source.block_hash_at(stop).is_none()
+    {
         return Err(format!("range {start}..={stop} outside committed journal").into());
     }
     Ok(())
 }
 
-fn limit(network: Network) -> Result<u64, BoxError> {
-    match UPGRADE.new_data_from {
+fn upgrade_descriptor(source_version: u16) -> Result<&'static JournalUpgrade, BoxError> {
+    if source_version == UPGRADE.from {
+        Ok(&UPGRADE)
+    } else if source_version == V5_UPGRADE.from {
+        Ok(&V5_UPGRADE)
+    } else {
+        Err(format!("no upgrade from journal version {source_version}").into())
+    }
+}
+
+fn limit(descriptor: &JournalUpgrade, network: Network) -> Result<u64, BoxError> {
+    match descriptor.new_data_from {
         Some(Activation::Nu8) => {
             Ok(u64::from(network.nu8_activation().ok_or("unknown NU8 height")?) - 1)
         }
@@ -115,7 +139,12 @@ fn limit(network: Network) -> Result<u64, BoxError> {
     }
 }
 
-fn compare(left: &Block, right: &Block, height: u64) -> Result<(), BoxError> {
+fn compare(
+    left: &Block,
+    right: &Block,
+    height: u64,
+    require_exact_indices: bool,
+) -> Result<(), BoxError> {
     if left.hash != right.hash {
         return Err(format!("block hash differs at {height}").into());
     }
@@ -125,13 +154,22 @@ fn compare(left: &Block, right: &Block, height: u64) -> Result<(), BoxError> {
     if left.records != right.records {
         return Err(format!("display records differ at {height}").into());
     }
-    for (a, b) in left
-        .transaction_indices
-        .iter()
-        .zip(&right.transaction_indices)
-    {
-        if a.is_some() && b.is_some() && a != b {
+    if left.transaction_indices.len() != right.transaction_indices.len() {
+        return Err(format!("transaction index count differs at {height}").into());
+    }
+    if require_exact_indices {
+        if left.transaction_indices != right.transaction_indices {
             return Err(format!("transaction index differs at {height}").into());
+        }
+    } else {
+        for (a, b) in left
+            .transaction_indices
+            .iter()
+            .zip(&right.transaction_indices)
+        {
+            if a.is_some() && b.is_some() && a != b {
+                return Err(format!("transaction index differs at {height}").into());
+            }
         }
     }
     Ok(())
@@ -187,50 +225,30 @@ async fn fill_positions(
 
 fn receipt(
     source: &Snapshot,
+    target_version: u16,
     start: u64,
     stop: u64,
     counts: Counts,
+    stream_sha256: Option<String>,
 ) -> Result<serde_json::Value, BoxError> {
     source.check_anchor(stop)?;
-    let store = source.store();
-    Ok(serde_json::json!({
-        "source_version":store.version(), "store_version":STORE_VERSION,
-        "genesis_hash":store.genesis_hash(), "details":source.details(),
-        "start_height":start,"stop_height":stop,
-        "terminal_block_hash":store.block_at(stop).unwrap().block_hash.to_display_hex(),
+    let mut value = serde_json::json!({
+        "source_version": source.version(),
+        "store_version": target_version,
+        "genesis_hash": source.genesis_hash(),
+        "details": source.details(),
+        "start_height": start,
+        "stop_height": stop,
+        "terminal_block_hash": source.block_hash_at(stop).unwrap().to_display_hex(),
         "counts": counts,
-    }))
+    });
+    if let Some(digest) = stream_sha256 {
+        value["stream_sha256"] = digest.into();
+    }
+    Ok(value)
 }
 
-async fn upgrade(
-    from: &Path,
-    to: &Path,
-    network: Network,
-    stop: Option<u64>,
-    details: bool,
-    node: Option<&zakura::NodeClient>,
-) -> Result<serde_json::Value, BoxError> {
-    let source = Snapshot::open(from)?;
-    let old = source.store();
-    if old.version() != UPGRADE.from || UPGRADE.to != STORE_VERSION {
-        return Err("no upgrade from this journal version".into());
-    }
-    if let UpgradePath::Rebuild { reason } = UPGRADE.path {
-        return Err(format!("rebuild required: {reason}").into());
-    }
-    if old.genesis_hash() != hash::display(&network.genesis_hash()) {
-        return Err("source journal network mismatch".into());
-    }
-    if details && !source.details() {
-        return Err("missing Details sidecars".into());
-    }
-    let last = limit(network)?;
-    let stop = stop.unwrap_or(old.covered_through().ok_or("empty journal")?.min(last));
-    if stop > last {
-        return Err(format!("convert only through {last}, then resume normal ingest").into());
-    }
-    let start = old.start_height();
-    check_range(&source, start, stop)?;
+fn ensure_separate_directories(from: &Path, to: &Path) -> Result<(), BoxError> {
     let source_dir = from.canonicalize()?;
     let mut ancestor = to;
     while !ancestor.try_exists()? {
@@ -244,10 +262,45 @@ async fn upgrade(
     {
         return Err("upgrade requires a separate journal".into());
     }
-    if start == 0 && old.block_at(0).unwrap().block_hash.to_display_hex() != old.genesis_hash() {
+    Ok(())
+}
+
+async fn upgrade(
+    from: &Path,
+    to: &Path,
+    network: Network,
+    stop: Option<u64>,
+    details: bool,
+    node: Option<&zakura::NodeClient>,
+) -> Result<serde_json::Value, BoxError> {
+    let source = Snapshot::open(from)?;
+    let descriptor = upgrade_descriptor(source.version())?;
+    if let UpgradePath::Rebuild { reason } = descriptor.path {
+        return Err(format!("rebuild required: {reason}").into());
+    }
+    if source.genesis_hash() != hash::display(&network.genesis_hash()) {
+        return Err("source journal network mismatch".into());
+    }
+    if details && !source.details() {
+        return Err("missing Details sidecars".into());
+    }
+    let last = limit(descriptor, network)?;
+    let stop = stop.unwrap_or(source.covered_through().ok_or("empty journal")?.min(last));
+    if stop > last {
+        return Err(format!("convert only through {last}, then resume normal ingest").into());
+    }
+    let start = source.start_height();
+    check_range(&source, start, stop)?;
+    ensure_separate_directories(from, to)?;
+    if start == 0 && source.block_hash_at(0).unwrap().to_display_hex() != source.genesis_hash() {
         return Err("genesis block differs from journal identity".into());
     }
-    let mut writer = EventStore::open(to, old.genesis_hash(), start)?;
+
+    if descriptor.to == V5_STORE_VERSION {
+        return upgrade_to_v5(&source, to, start, stop, node).await;
+    }
+
+    let mut writer = EventStore::open(to, source.genesis_hash(), start)?;
     if writer.covered_through().is_some_and(|h| h > stop) {
         return Err("destination exceeds stop height".into());
     }
@@ -264,7 +317,7 @@ async fn upgrade(
         let prefix = Snapshot::open(to)?;
         for h in start..=end {
             let mut block = prefix.block(h)?;
-            compare(&source.block(h)?, &block, h)?;
+            compare(&source.block(h)?, &block, h, false)?;
             if let Some(node) = node.filter(|_| block.transaction_indices.contains(&None)) {
                 fill_positions(&mut block, h, node).await?;
                 let indices = block
@@ -291,7 +344,7 @@ async fn upgrade(
                 counts.node_blocks += 1;
             }
         }
-        if matches!(UPGRADE.path, UpgradePath::Rederive) {
+        if matches!(descriptor.path, UpgradePath::Rederive) {
             let records = block
                 .records
                 .as_ref()
@@ -326,10 +379,129 @@ async fn upgrade(
             writer.commit()?;
         }
     }
-    let mut report = receipt(&source, start, stop, counts)?;
+    let mut report = receipt(&source, STORE_VERSION, start, stop, counts, None)?;
     report["resume_height"] = resume.into();
     report["appended_blocks"] = (writer.next_height() - resume).into();
     report["repaired_blocks"] = repaired.into();
+    Ok(report)
+}
+
+async fn upgrade_to_v5(
+    source: &Snapshot,
+    to: &Path,
+    start: u64,
+    stop: u64,
+    node: Option<&zakura::NodeClient>,
+) -> Result<serde_json::Value, BoxError> {
+    let mode = if source.details() {
+        JournalMode::FullDetails
+    } else {
+        JournalMode::EventsOnly
+    };
+    let mut writer = PackedJournalStore::open(to, source.genesis_hash(), start, mode)?;
+    if writer.covered_through().is_some_and(|h| h > stop) {
+        return Err("destination exceeds stop height".into());
+    }
+    let mut counts = Counts::default();
+    let mut stream_hasher = Sha256::new();
+    let mut content_hasher = Sha256::new();
+
+    if let Some(end) = writer.covered_through() {
+        let prefix = Snapshot::open(to)?;
+        for h in start..=end {
+            let mut src_block = source
+                .block(h)
+                .map_err(|e| format!("source block {h}: {e}"))?;
+            if src_block.transaction_indices.contains(&None) {
+                if let Some(node) = node {
+                    fill_positions(&mut src_block, h, node).await?;
+                    counts.node_blocks += 1;
+                } else {
+                    return Err(format!(
+                        "cannot verify resumed v5 prefix at height {h} with unresolved source transaction indices; pass --zakura-cookie"
+                    )
+                    .into());
+                }
+            }
+            let existing = prefix.block(h)?;
+            compare(&src_block, &existing, h, true)?;
+            hash_canonical_block(&mut stream_hasher, h, &existing, true)?;
+            hash_canonical_block(&mut content_hasher, h, &existing, false)?;
+            counts.add(&existing);
+        }
+    }
+
+    let resume = writer.next_height();
+    for h in resume..=stop {
+        let mut block = source
+            .block(h)
+            .map_err(|e| format!("source block {h}: {e}"))?;
+        if block.transaction_indices.contains(&None) {
+            if let Some(node) = node {
+                fill_positions(&mut block, h, node).await?;
+                counts.node_blocks += 1;
+            } else {
+                return Err(format!(
+                    "v5 FullDetails requires complete transaction indices at height {h}; pass --zakura-cookie to resolve missing positions from the node"
+                )
+                .into());
+            }
+        }
+        match (&block.records, mode) {
+            (None, JournalMode::EventsOnly) => {
+                writer.append_events_block(h, block.hash, &block.events)?;
+            }
+            (Some(records), JournalMode::FullDetails) => {
+                let indexed: Vec<IndexedDisplayRecord> = block
+                    .transaction_indices
+                    .iter()
+                    .zip(records)
+                    .map(|(index, record)| {
+                        let tx_index = index
+                            .ok_or_else(|| format!("missing transaction index at height {h}"))?;
+                        IndexedDisplayRecord::plain(tx_index, record.clone())
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Result<_, _>>()?;
+                // Ensure the derived events equal the source events before writing v5.
+                let implied = implied_events(
+                    h,
+                    indexed.iter().map(|entry| (entry.tx_index, &entry.record)),
+                )?;
+                if implied != block.events {
+                    return Err(format!("source events contradict display records at {h}").into());
+                }
+                writer.append_details_block(h, block.hash, &indexed)?;
+            }
+            _ => return Err("journal products differ".into()),
+        }
+        hash_canonical_block(&mut stream_hasher, h, &block, true)?;
+        hash_canonical_block(&mut content_hasher, h, &block, false)?;
+        counts.add(&block);
+        if (h - resume + 1).is_multiple_of(1_000) || h == stop {
+            source.check_anchor(h)?;
+            writer.commit()?;
+        }
+    }
+
+    let sealed_segments = writer.verify_sealed_segments()?.len();
+    let tail_blocks = writer.verify_active_tail()?;
+    let stream_digest = hex::encode(stream_hasher.finalize());
+    let content_digest = hex::encode(content_hasher.finalize());
+    let mut report = receipt(
+        source,
+        V5_STORE_VERSION,
+        start,
+        stop,
+        counts,
+        Some(stream_digest),
+    )?;
+    report["content_sha256"] = content_digest.into();
+    report["resume_height"] = resume.into();
+    report["appended_blocks"] = (writer.next_height() - resume).into();
+    report["repaired_blocks"] = 0u64.into();
+    report["sealed_segments"] = sealed_segments.into();
+    report["verified_tail_blocks"] = tail_blocks.into();
     Ok(report)
 }
 
@@ -342,44 +514,134 @@ fn diff(
 ) -> Result<serde_json::Value, BoxError> {
     let left = Snapshot::open(old)?;
     let right = new.map(Snapshot::open).transpose()?;
-    let first = start.unwrap_or(left.store().start_height());
-    let last = stop.unwrap_or(left.store().covered_through().ok_or("empty journal")?);
+    let first = start.unwrap_or(left.start_height());
+    let last = stop.unwrap_or(left.covered_through().ok_or("empty journal")?);
     for s in std::iter::once(&left).chain(&right) {
-        let store = s.store();
-        if store.genesis_hash() != left.store().genesis_hash() || s.details() != left.details() {
+        if s.genesis_hash() != left.genesis_hash() || s.details() != left.details() {
             return Err("journal network or product mismatch".into());
         }
-        if start.is_none() && store.start_height() != first
-            || stop.is_none() && store.covered_through() != Some(last)
+        if start.is_none() && s.start_height() != first
+            || stop.is_none() && s.covered_through() != Some(last)
         {
             return Err("journal coverage differs".into());
         }
         check_range(s, first, last)?;
     }
     let mut counts = Counts::default();
+    let mut right_counts = right.as_ref().map(|_| Counts::default());
+    let mut left_hasher = Sha256::new();
+    let mut left_content_hasher = Sha256::new();
+    let mut right_hasher = right.as_ref().map(|_| Sha256::new());
+    let mut right_content_hasher = right.as_ref().map(|_| Sha256::new());
     for h in first..=last {
         let block = left.block(h).map_err(|e| format!("left block {h}: {e}"))?;
+        hash_canonical_block(&mut left_hasher, h, &block, true)?;
+        hash_canonical_block(&mut left_content_hasher, h, &block, false)?;
         if let Some(other) = &right {
-            compare(
-                &block,
-                &other
-                    .block(h)
-                    .map_err(|e| format!("right block {h}: {e}"))?,
+            let other_block = other
+                .block(h)
+                .map_err(|e| format!("right block {h}: {e}"))?;
+            let exact = left.version() == other.version();
+            compare(&block, &other_block, h, exact)?;
+            hash_canonical_block(right_hasher.as_mut().unwrap(), h, &other_block, true)?;
+            hash_canonical_block(
+                right_content_hasher.as_mut().unwrap(),
                 h,
+                &other_block,
+                false,
             )?;
+            right_counts.as_mut().unwrap().add(&other_block);
         }
         if rederive {
             verify_events(&block, h)?;
         }
         counts.add(&block);
     }
-    if let Some(other) = right {
+    if let Some(other) = &right {
         other.check_anchor(last)?;
+        other.verify_sealed_segments()?;
+        other.verify_active_tail()?;
     }
-    receipt(&left, first, last, counts)
+    left.verify_sealed_segments()?;
+    left.verify_active_tail()?;
+    let left_digest = hex::encode(left_hasher.finalize());
+    let left_content_digest = hex::encode(left_content_hasher.finalize());
+    let right_digest = right_hasher.map(|h| hex::encode(h.finalize()));
+    let right_content_digest = right_content_hasher.map(|h| hex::encode(h.finalize()));
+    if let Some(ref rc) = right_content_digest {
+        if rc != &left_content_digest {
+            return Err("canonical content digest mismatch between journals".into());
+        }
+    }
+    if counts.missing_indices == 0 {
+        if let Some(ref rs) = right_digest {
+            if rs != &left_digest {
+                return Err("canonical stream digest mismatch between journals".into());
+            }
+        }
+    }
+    let target_version = right.as_ref().map_or(left.version(), Snapshot::version);
+    let mut report = receipt(
+        &left,
+        target_version,
+        first,
+        last,
+        counts,
+        Some(left_digest),
+    )?;
+    report["content_sha256"] = left_content_digest.into();
+    if let Some(rs) = right_digest {
+        report["right_stream_sha256"] = rs.into();
+    }
+    if let Some(rc) = right_content_digest {
+        report["right_content_sha256"] = rc.into();
+    }
+    if let Some(rcounts) = right_counts {
+        report["right_counts"] = serde_json::to_value(rcounts)?;
+    }
+    Ok(report)
 }
 
-/// Check the configured journal before the deploy switches the publisher.
+/// Check a staged v5 packed journal read-only (offline preflight for migration).
+pub fn check_v5(journal: &Path, details: bool, full: bool) -> Result<serde_json::Value, BoxError> {
+    let store = PackedJournalStore::open_existing(journal)?;
+    let expected_mode = if details {
+        JournalMode::FullDetails
+    } else {
+        JournalMode::EventsOnly
+    };
+    if store.mode() != expected_mode {
+        return Err(format!(
+            "{}: journal mode {:?} disagrees with expected {:?}",
+            journal.display(),
+            store.mode(),
+            expected_mode
+        )
+        .into());
+    }
+    let height = store.covered_through();
+    let (verified_tail_blocks, verified_sealed_segments) = if full {
+        let sealed = store.verify_sealed_segments()?.len();
+        let tail = store.verify_active_tail()?;
+        (tail, sealed)
+    } else {
+        let (tail, last_sealed) = store.verify_quick()?;
+        (tail, usize::from(last_sealed.is_some()))
+    };
+    Ok(serde_json::json!({
+        "store_version": store.version(),
+        "mode": store.mode(),
+        "covered_through": height,
+        "sealed_segments": store.sealed_segment_count(),
+        "verified_sealed_segments": verified_sealed_segments,
+        "verified_tail_blocks": verified_tail_blocks,
+    }))
+}
+
+/// Check the configured live journal before deploy switches the publisher.
+///
+/// On PR5 live controllers still consume v4 journals, so `--check-journals`
+/// enforces v4 strictly and rejects v5 until PR6 cuts the live services over.
 pub fn check(journal: &Path, details: bool) -> Result<serde_json::Value, BoxError> {
     let store = EventStore::open_existing(journal).map_err(|e| {
         format!(
@@ -392,7 +654,7 @@ pub fn check(journal: &Path, details: bool) -> Result<serde_json::Value, BoxErro
     if let (true, Some(height)) = (details, height) {
         store.display_at(height)?;
     }
-    Ok(serde_json::json!({"store_version":store.version(),"covered_through":height}))
+    Ok(serde_json::json!({"store_version": store.version(), "covered_through": height}))
 }
 
 pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
@@ -430,7 +692,15 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
         Command::Check {
             journal,
             txid_display,
-        } => check(&journal, txid_display)?,
+            v5,
+            full,
+        } => {
+            if v5 {
+                check_v5(&journal, txid_display, full)?
+            } else {
+                check(&journal, txid_display)?
+            }
+        }
     };
     report["elapsed_seconds"] = started.elapsed().as_secs_f64().into();
     println!("{report}");
