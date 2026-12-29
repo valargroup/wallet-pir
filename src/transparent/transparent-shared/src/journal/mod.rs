@@ -3,6 +3,7 @@
 pub mod display_journal;
 pub mod events;
 pub mod format;
+pub mod packed;
 mod positions;
 pub mod upgrade;
 mod v3;

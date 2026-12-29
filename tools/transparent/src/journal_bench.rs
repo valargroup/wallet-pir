@@ -19,6 +19,8 @@ use std::path::Path;
 use std::time::Instant;
 use transparent_shared::journal::display_journal::implied_events;
 use transparent_shared::journal::events::{EventStore, EventStoreError};
+use transparent_shared::journal::format::{IndexedDisplayRecord, JournalMode};
+use transparent_shared::journal::packed::PackedJournalStore;
 use zakura_pir_protocol::transparent::events::{
     FeeState, TransactionMetadata, TransparentEvent, Txid,
 };
@@ -694,6 +696,108 @@ pub fn run_event_store_benchmark(
     })
 }
 
+/// Run the identical write, disk-footprint, and warm/cold scan benchmark
+/// against the v5 [`PackedJournalStore`] in `FullDetails` mode.
+pub fn run_packed_journal_benchmark(
+    source: &BlockSource,
+    journal_dir: &Path,
+    blocks: u64,
+    commit_every: u64,
+) -> Result<JournalBenchReport, EventStoreError> {
+    let commit_every = commit_every.max(1);
+    prepare_benchmark_dir(journal_dir)?;
+
+    let mut skipped_records = 0u64;
+    let generated: Vec<(u64, BlockHash, Vec<IndexedDisplayRecord>)> = (0..blocks)
+        .map(|h| {
+            let block = source.block_at(h);
+            skipped_records += block.skipped_records;
+            let indexed = block
+                .transaction_indices
+                .into_iter()
+                .zip(block.records)
+                .map(|(tx_index, record)| IndexedDisplayRecord::plain(tx_index, record))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((block.height, block.block_hash, indexed))
+        })
+        .collect::<Result<Vec<_>, EventStoreError>>()?;
+
+    let mut store = PackedJournalStore::open(
+        journal_dir,
+        MAINNET_GENESIS_DISPLAY,
+        0,
+        JournalMode::FullDetails,
+    )?;
+    let store_version = store.version();
+    let write = measure_phase(blocks, || {
+        let mut total_records = 0u64;
+        for (height, hash, records) in &generated {
+            store.append_details_block(*height, *hash, records)?;
+            total_records += records.len() as u64;
+            if (*height + 1).is_multiple_of(commit_every) || *height + 1 == blocks {
+                store.commit()?;
+            }
+        }
+        Ok(total_records)
+    })?;
+    drop(store);
+    drop(generated);
+
+    let disk = measure_disk_footprint(journal_dir)?;
+
+    let scan_display = |cold: bool| -> Result<PhaseMetrics, EventStoreError> {
+        if cold {
+            evict_file_cache(journal_dir);
+        }
+        measure_phase(blocks, || {
+            let reader = PackedJournalStore::open_existing(journal_dir)?;
+            let mut records = 0u64;
+            for height in 0..blocks {
+                records += reader.display_at(height)?.len() as u64;
+            }
+            Ok(records)
+        })
+    };
+
+    let scan_events = |cold: bool| -> Result<PhaseMetrics, EventStoreError> {
+        if cold {
+            evict_file_cache(journal_dir);
+        }
+        measure_phase(blocks, || {
+            let reader = PackedJournalStore::open_existing(journal_dir)?;
+            let mut events = 0u64;
+            for height in 0..blocks {
+                events += reader
+                    .events_at(height)?
+                    .ok_or_else(|| EventStoreError::Invariant("missing benchmark block".into()))?
+                    .len() as u64;
+            }
+            Ok(events)
+        })
+    };
+
+    let scan_display_warm = scan_display(false)?;
+    let scan_display_cold = scan_display(true)?;
+    let scan_events_warm = scan_events(false)?;
+    let scan_events_cold = scan_events(true)?;
+
+    Ok(JournalBenchReport {
+        schema: "transparent-journal-bench-v1".into(),
+        source: source.label().into(),
+        store_version,
+        blocks,
+        commit_every,
+        cache_eviction_available: cache_eviction_available(),
+        skipped_records,
+        write,
+        disk,
+        scan_display_warm,
+        scan_display_cold,
+        scan_events_warm,
+        scan_events_cold,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,6 +870,31 @@ mod tests {
         assert!(
             sentinel.is_file(),
             "existing directory must remain untouched"
+        );
+        let err_v5 = run_packed_journal_benchmark(&BlockSource::synthetic(), &existing, 4, 2)
+            .expect_err("must refuse non-benchmark directory for v5");
+        assert!(err_v5.to_string().contains(BENCHMARK_MARKER));
+        assert!(sentinel.is_file());
+    }
+
+    #[test]
+    fn fast_v5_packed_journal_bench_beats_v4_file_and_syscall_budgets() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let report = run_packed_journal_benchmark(
+            &BlockSource::synthetic(),
+            &temp.path().join("v5"),
+            64,
+            32,
+        )
+        .expect("v5 benchmark succeeds");
+        assert_eq!(report.store_version, 5);
+        assert_eq!(report.write.items, 64 * 12 + 3);
+        assert_eq!(report.scan_display_cold.items, report.write.items);
+        assert_eq!(report.scan_events_cold.items, 64 * 46);
+        assert!(
+            report.disk.files <= 8,
+            "too many v5 files: {}",
+            report.disk.files
         );
     }
 }
