@@ -76,8 +76,7 @@ Schema v10 is deployed; the [SSH cutover and public checks](https://github.com/v
 [qualification gates](remaining-work.md#schema-v10-qualification-and-republication).
 The source event journal is version 5 (packed range segments supporting
 `transparent-shard-v13` with legacy and post-quantum transparent lookup keys).
-Operators can [convert v4 journals to v5](deployment.md#convert-a-v4-journal-to-v5)
-before resuming ingest. Normal publication requires v5.
+Normal publication and ingest require v5 and reject legacy flat-file journals.
 
 ## Experiments
 

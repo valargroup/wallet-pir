@@ -1,14 +1,9 @@
-//! Reports what an event journal (v4 or v5) holds, without changing it.
+//! Reports what a v5 packed-segment Transparent journal holds, without changing it.
 //!
-//! The inventory a deployment record needs: the chain the journal is pinned
-//! to, the height it began at, the committed end, the event count, the bytes
-//! on disk, and how much sits past the checkpoint as an append that never
-//! committed. Opened through the read-only path, which is also what a publish
-//! uses, so the figures here are exactly what a publish would see.
-//!
-//! Given a node source, it also confirms the journal's first, last and
-//! optional anchor hashes against the node, and reports the node's tip so a
-//! reader can see how far behind the journal is.
+//! Opened through the read-only path, which is also what publication uses, so
+//! the figures here are exactly what a publish would see. Given a node source,
+//! it also confirms the journal's first, last and optional anchor hashes
+//! against the node, and reports the node's tip.
 
 use zakura_pir_publisher::transparent::filter as transparent_filter;
 
@@ -17,8 +12,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use transparent_publisher::ingest::state::StateReader;
 use transparent_publisher::ingest::zakura::NodeClient;
-use transparent_shared::journal::events::EventStore;
-use transparent_shared::journal::format::V5_STORE_VERSION;
 use transparent_shared::journal::packed::PackedJournalStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -26,7 +19,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Parser)]
 #[command(
     name = "journal-inventory",
-    about = "Describe an event journal read-only"
+    about = "Describe a v5 packed-segment event journal read-only"
 )]
 struct Cli {
     #[arg(long, default_value = "./transparent-event-data")]
@@ -46,14 +39,6 @@ struct Cli {
     out: Option<PathBuf>,
     #[arg(long)]
     source_sha: Option<String>,
-}
-
-fn file_len(path: &Path) -> u64 {
-    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
-}
-
-fn read_u64(bytes: &[u8]) -> u64 {
-    u64::from_le_bytes(bytes.try_into().expect("8 bytes"))
 }
 
 /// Hashes by height from whichever node interface is configured.
@@ -85,84 +70,6 @@ impl Node {
             Node::State(_) => "state",
             Node::Rpc(..) => "rpc",
             Node::None => "none",
-        }
-    }
-}
-
-enum OpenedJournal {
-    V4(EventStore),
-    V5(Box<PackedJournalStore>),
-}
-
-impl OpenedJournal {
-    fn open(dir: &Path) -> Result<Self, BoxError> {
-        let meta_path = dir.join("meta.json");
-        if meta_path.exists() {
-            let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
-            if raw.get("version").and_then(|v| v.as_u64()) == Some(u64::from(V5_STORE_VERSION)) {
-                return Ok(Self::V5(Box::new(PackedJournalStore::open_existing(dir)?)));
-            }
-        }
-        Ok(Self::V4(EventStore::open_existing(dir)?))
-    }
-
-    fn version(&self) -> u16 {
-        match self {
-            Self::V4(store) => store.version(),
-            Self::V5(store) => store.version(),
-        }
-    }
-
-    fn genesis_hash(&self) -> &str {
-        match self {
-            Self::V4(store) => store.genesis_hash(),
-            Self::V5(store) => store.genesis_hash(),
-        }
-    }
-
-    fn start_height(&self) -> u64 {
-        match self {
-            Self::V4(store) => store.start_height(),
-            Self::V5(store) => store.start_height(),
-        }
-    }
-
-    fn covered_through(&self) -> Option<u64> {
-        match self {
-            Self::V4(store) => store.covered_through(),
-            Self::V5(store) => store.covered_through(),
-        }
-    }
-
-    fn next_height(&self) -> u64 {
-        match self {
-            Self::V4(store) => store.next_height(),
-            Self::V5(store) => store.next_height(),
-        }
-    }
-
-    fn blocks_covered(&self) -> u64 {
-        match self {
-            Self::V4(store) => store.blocks_covered(),
-            Self::V5(store) => store.blocks_covered(),
-        }
-    }
-
-    fn events_stored(&self) -> u64 {
-        match self {
-            Self::V4(store) => store.events_stored(),
-            Self::V5(store) => store.events_stored(),
-        }
-    }
-
-    fn block_hash_display(&self, height: u64) -> Option<String> {
-        match self {
-            Self::V4(store) => store
-                .block_at(height)
-                .map(|entry| entry.block_hash.to_display_hex()),
-            Self::V5(store) => store
-                .block_at(height)
-                .map(|entry| entry.block_hash.to_display_hex()),
         }
     }
 }
@@ -207,38 +114,10 @@ fn v5_files_summary(dir: &Path, store: &PackedJournalStore) -> Result<serde_json
     }))
 }
 
-fn v4_files_summary(dir: &Path) -> serde_json::Value {
-    let checkpoint = std::fs::read(dir.join("checkpoint.bin"))
-        .ok()
-        .and_then(|bytes| {
-            (bytes.len() == 24).then(|| {
-                (
-                    read_u64(&bytes[0..8]),
-                    read_u64(&bytes[8..16]),
-                    read_u64(&bytes[16..24]),
-                )
-            })
-        });
-    let events_len = file_len(&dir.join("events.bin"));
-    let blocks_len = file_len(&dir.join("blocks.bin"));
-    let (committed_events, committed_blocks, _) = checkpoint.unwrap_or_default();
-    serde_json::json!({
-        "events_bin_bytes": events_len,
-        "blocks_bin_bytes": blocks_len,
-        "checkpoint": checkpoint.map(|(events, blocks, generation)| serde_json::json!({
-            "generation": generation,
-            "events_bytes": events,
-            "blocks_bytes": blocks,
-        })),
-        "uncommitted_event_bytes": events_len.saturating_sub(committed_events),
-        "uncommitted_block_bytes": blocks_len.saturating_sub(committed_blocks),
-    })
-}
-
 fn main() -> Result<(), BoxError> {
     let cli = Cli::parse();
     let dir = &cli.data_dir;
-    let store = OpenedJournal::open(dir)?;
+    let store = PackedJournalStore::open_existing(dir)?;
 
     let mut superseded: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
@@ -263,7 +142,9 @@ fn main() -> Result<(), BoxError> {
     let mut confirmations = Vec::new();
     let mut mismatches = 0;
     let mut confirm = |label: &str, height: u64| -> Result<(), BoxError> {
-        let journal = store.block_hash_display(height);
+        let journal = store
+            .block_at(height)
+            .map(|entry| entry.block_hash.to_display_hex());
         let node_hash = node.hash(height)?;
         let agrees = match (&journal, &node_hash) {
             (Some(a), Some(b)) => Some(a == b),
@@ -293,26 +174,14 @@ fn main() -> Result<(), BoxError> {
         mismatches += 1;
     }
 
-    let files = match &store {
-        OpenedJournal::V4(_) => v4_files_summary(dir),
-        OpenedJournal::V5(packed) => v5_files_summary(dir, packed)?,
-    };
-    let open_desc = match &store {
-        OpenedJournal::V4(_) => {
-            "EventStore::open_existing (read-only; the uncommitted tail is ignored)"
-        }
-        OpenedJournal::V5(_) => {
-            "PackedJournalStore::open_existing (read-only; the uncommitted tail is ignored)"
-        }
-    };
-
+    let files = v5_files_summary(dir, &store)?;
     let record = serde_json::json!({
         "schema": "transparent-journal-inventory-v1",
         "generated_at": chrono::Utc::now().to_rfc3339(),
         "tool_sha": cli.source_sha,
         "data_dir": dir,
         "store_version": store.version(),
-        "open": open_desc,
+        "open": "PackedJournalStore::open_existing (read-only; the uncommitted tail is ignored)",
         "network": transparent_filter::NETWORK,
         "genesis_hash": store.genesis_hash(),
         "genesis_agrees_with_node": genesis_agrees,

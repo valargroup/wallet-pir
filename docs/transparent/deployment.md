@@ -9,54 +9,12 @@ journals and shard manifests. Use matching wallets and new query-server state
 and cache directories. See [status](status.md) for live state and
 [remaining work](remaining-work.md) for open gates.
 
-### Convert a v4 journal to v5
-
-Build `pir-publisher` as shown below. Choose a finalized `STOP` that the v4
-journal covers, or omit `--stop-height` to convert through the v4 checkpoint.
-
-Use a fresh destination on a volume with room for both journals. Keep the v4
-source and its `display-v2x/` / `display-index/` sidecars together. Run these
-commands once for History and once for Details with separate directories. For
-Details add `--txid-display` to both `upgrade` and `ingest-events`. The flag on
-`upgrade` opens the v5 destination in `full-details` mode, validates every
-mandatory `tx_index`, derives events via `implied_events`, and verifies sealed
-segment `BLAKE3` digests.
-
-```sh
-pir-publisher journal upgrade --network mainnet --from "$OLD" --to "$NEW" --stop-height "$STOP"
-pir-publisher journal diff "$OLD" "$NEW" --stop-height "$STOP"
-pir-publisher ingest-events --state-dir "$STATE" --data-dir "$NEW" --start-height 0 --stop-height "$ANCHOR"
-```
-
-Run `pir-publisher journal diff --rederive "$NEW"` on Details. Every v5
-`full-details` record requires a known transaction position, so `upgrade`
-refuses missing `tx_index` values unless you pass
-`--zakura-cookie "$COOKIE" --zakura-rpc-url "$RPC"` during conversion.
-The publisher requests only affected blocks, checks their hashes and reads
-the transaction IDs. It never resolves previous outputs for this step.
-
-The source writer can keep appending. The converter checks the source
-anchor before each commit. Rerun the same command after interruption.
-The converter verifies the committed prefix before extending it. The
-upgrade and diff counts cover the entire requested range and report identical
-`content_sha256` digests (`content_sha256 == right_content_sha256`, plus
-`stream_sha256 == right_stream_sha256` when the v4 source has complete
-`display-index/` coverage) and `right_counts.missing_indices == 0`. Complete
-any missing v4 `display-index/` files before dispatching the offline
-`PrivateNetwork=yes` workflow. If a rollback changed the prefix, retain the
-failed copy and use a fresh destination on the new branch.
-
-For a timed run on the coordinator, stage a complete genesis copy under
-`/srv/transparent-journal-upgrade/{history,details}/v4` and create an empty
-sibling `v5` directory for each product. Dispatch
-`convert-transparent-journal.yml` on main with the release revision, the
-SHA-256 of `pir-publisher.tar.gz`, product and stop height. The workflow
-runs offline and uploads the conversion and comparison receipts. It never
-switches the live publisher. During prepare and dry runs, `pirctl` passes
-`--check-journals` to a candidate publisher whose `--help` lists it, so the
-candidate opens the configured journals read-only and verifies sealed segment
-digests before any restart. Builds before the flag skip the check and still
-deploy and roll back.
+During prepare and dry runs, `pirctl` passes `--check-journals` to a candidate
+publisher whose `--help` lists it, so the candidate opens the configured v5
+journals read-only and verifies active-tail frame CRCs and the newest sealed
+segment footer before any restart. Run `pir-publisher journal check --full "$JOURNAL"`
+for complete genesis-to-tip `BLAKE3` segment verification, and compare against
+an independent node sample with `pir-publisher journal diff`.
 
 ### Verify the upgrade
 

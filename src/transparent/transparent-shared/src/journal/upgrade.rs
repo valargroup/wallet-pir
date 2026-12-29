@@ -1,52 +1,15 @@
-//! Read committed journal blocks in current types across journal versions
-//! (v3, v4, and v5) without enabling legacy journals for publication or ingest.
+//! Read committed v5 packed-segment journal blocks and compute canonical
+//! equivalence streams for `journal diff` and verification tooling.
 
 use super::{
-    display_journal::{self, Envelope, IndexedEvents, V2X_DIR},
-    events::{EventStore, EventStoreError as Error},
-    format::{JournalMode, V5_STORE_VERSION},
+    events::EventStoreError as Error,
+    format::{IndexedEvents, JournalMode},
     packed::{PackedJournalStore, SealedSegmentReport},
-    v3,
 };
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use zakura_pir_protocol::transparent::{
-    events::{check_transaction_consistency, TransparentEvent},
-    filter::BlockHash,
-    shard::txid_v2x::TransparentDisplayRecordV2x,
-};
-
-pub enum UpgradePath {
-    Convert,
-    Rederive,
-    Rebuild { reason: &'static str },
-}
-
-pub enum Activation {
-    Nu8,
-}
-
-pub struct JournalUpgrade {
-    pub from: u16,
-    pub to: u16,
-    pub path: UpgradePath,
-    pub new_data_from: Option<Activation>,
-}
-
-/// Legacy v3 → v4 conversion descriptor (NU8 PQ activation).
-pub const UPGRADE: JournalUpgrade = JournalUpgrade {
-    from: 3,
-    to: 4,
-    path: UpgradePath::Convert,
-    new_data_from: Some(Activation::Nu8),
-};
-
-/// v4 → v5 conversion descriptor (flat sidecars → packed range segments).
-pub const V5_UPGRADE: JournalUpgrade = JournalUpgrade {
-    from: 4,
-    to: V5_STORE_VERSION,
-    path: UpgradePath::Convert,
-    new_data_from: None,
+    filter::BlockHash, shard::txid_v2x::TransparentDisplayRecordV2x,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,123 +20,57 @@ pub struct Block {
     pub records: Option<Vec<TransparentDisplayRecordV2x>>,
 }
 
-#[derive(serde::Deserialize)]
-struct VersionProbe {
-    version: u16,
-}
-
-enum SnapshotBackend {
-    Legacy {
-        store: EventStore,
-        details: bool,
-        legacy_history: bool,
-    },
-    Packed(Box<PackedJournalStore>),
-}
-
-/// Read-only, version-agnostic view over a v3, v4, or v5 journal for upgrade,
-/// diff, and verification tooling.
+/// Read-only view over a committed v5 packed-segment journal for diff and
+/// verification tooling.
 pub struct Snapshot {
-    backend: SnapshotBackend,
+    store: PackedJournalStore,
 }
 
 impl Snapshot {
     pub fn open(dir: &Path) -> Result<Self, Error> {
-        let meta_path = dir.join("meta.json");
-        if !meta_path.exists() {
-            return Err(Error::Invariant(format!(
-                "{} holds no event journal",
-                dir.display()
-            )));
-        }
-        let probe: VersionProbe = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
-        if probe.version == V5_STORE_VERSION {
-            let store = PackedJournalStore::open_existing(dir)?;
-            return Ok(Self {
-                backend: SnapshotBackend::Packed(Box::new(store)),
-            });
-        }
-        let store = EventStore::open_reader(dir, true)?;
-        let details = dir.join(V2X_DIR).try_exists()?;
-        let legacy_history = store.version() == 3 && dir.join("display-v1").try_exists()?;
-        Ok(Self {
-            backend: SnapshotBackend::Legacy {
-                store,
-                details,
-                legacy_history,
-            },
-        })
+        let store = PackedJournalStore::open_existing(dir)?;
+        Ok(Self { store })
     }
 
     pub fn version(&self) -> u16 {
-        match &self.backend {
-            SnapshotBackend::Legacy { store, .. } => store.version(),
-            SnapshotBackend::Packed(store) => store.version(),
-        }
+        self.store.version()
     }
 
     pub fn genesis_hash(&self) -> &str {
-        match &self.backend {
-            SnapshotBackend::Legacy { store, .. } => store.genesis_hash(),
-            SnapshotBackend::Packed(store) => store.genesis_hash(),
-        }
+        self.store.genesis_hash()
     }
 
     pub fn start_height(&self) -> u64 {
-        match &self.backend {
-            SnapshotBackend::Legacy { store, .. } => store.start_height(),
-            SnapshotBackend::Packed(store) => store.start_height(),
-        }
+        self.store.start_height()
     }
 
     pub fn covered_through(&self) -> Option<u64> {
-        match &self.backend {
-            SnapshotBackend::Legacy { store, .. } => store.covered_through(),
-            SnapshotBackend::Packed(store) => store.covered_through(),
-        }
+        self.store.covered_through()
     }
 
     pub fn block_hash_at(&self, height: u64) -> Option<BlockHash> {
-        match &self.backend {
-            SnapshotBackend::Legacy { store, .. } => store.block_at(height).map(|b| b.block_hash),
-            SnapshotBackend::Packed(store) => store.block_at(height).map(|b| b.block_hash),
-        }
+        self.store.block_at(height).map(|b| b.block_hash)
     }
 
     pub fn details(&self) -> bool {
-        match &self.backend {
-            SnapshotBackend::Legacy { details, .. } => *details,
-            SnapshotBackend::Packed(store) => store.mode() == JournalMode::FullDetails,
-        }
+        self.store.mode() == JournalMode::FullDetails
     }
 
     pub fn verify_sealed_segments(&self) -> Result<Vec<SealedSegmentReport>, Error> {
-        match &self.backend {
-            SnapshotBackend::Legacy { .. } => Ok(Vec::new()),
-            SnapshotBackend::Packed(store) => store.verify_sealed_segments(),
-        }
+        self.store.verify_sealed_segments()
     }
 
     pub fn verify_active_tail(&self) -> Result<u64, Error> {
-        match &self.backend {
-            SnapshotBackend::Legacy { .. } => Ok(0),
-            SnapshotBackend::Packed(store) => store.verify_active_tail(),
-        }
+        self.store.verify_active_tail()
     }
 
     pub fn check_anchor(&self, height: u64) -> Result<(), Error> {
-        let unchanged = match &self.backend {
-            SnapshotBackend::Legacy { store, .. } => store
-                .block_at(height)
-                .map(|entry| store.still_committed(height, entry))
-                .transpose()?
-                .unwrap_or(false),
-            SnapshotBackend::Packed(store) => store
-                .block_at(height)
-                .map(|entry| store.still_committed(height, entry))
-                .transpose()?
-                .unwrap_or(false),
-        };
+        let unchanged = self
+            .store
+            .block_at(height)
+            .map(|entry| self.store.still_committed(height, entry))
+            .transpose()?
+            .unwrap_or(false);
         if unchanged {
             Ok(())
         } else {
@@ -184,113 +81,37 @@ impl Snapshot {
     }
 
     pub fn block(&self, height: u64) -> Result<Block, Error> {
-        match &self.backend {
-            SnapshotBackend::Packed(store) => {
-                let entry = store
-                    .block_at(height)
-                    .ok_or_else(|| Error::Invariant("height outside checkpoint".into()))?;
-                let events = store
-                    .events_at(height)?
-                    .ok_or_else(|| Error::Invariant("missing v5 events".into()))?;
-                let (records, transaction_indices) = match store.mode() {
-                    JournalMode::EventsOnly => (None, Vec::new()),
-                    JournalMode::FullDetails => {
-                        let sources = store.display_sources_at(height)?;
-                        let indices = sources.iter().map(|s| Some(s.tx_index)).collect();
-                        let raw = sources.into_iter().map(|s| s.record).collect();
-                        (Some(raw), indices)
-                    }
-                };
-                Ok(Block {
-                    hash: entry.block_hash,
-                    transaction_indices,
-                    events,
-                    records,
-                })
+        let entry = self
+            .store
+            .block_at(height)
+            .ok_or_else(|| Error::Invariant("height outside checkpoint".into()))?;
+        let events = self
+            .store
+            .events_at(height)?
+            .ok_or_else(|| Error::Invariant("missing v5 events".into()))?;
+        let (records, transaction_indices) = match self.store.mode() {
+            JournalMode::EventsOnly => (None, Vec::new()),
+            JournalMode::FullDetails => {
+                let sources = self.store.display_sources_at(height)?;
+                let indices = sources.iter().map(|s| Some(s.tx_index)).collect();
+                let raw = sources.into_iter().map(|s| s.record).collect();
+                (Some(raw), indices)
             }
-            SnapshotBackend::Legacy {
-                store,
-                details,
-                legacy_history,
-            } => {
-                let hash = store
-                    .block_at(height)
-                    .ok_or_else(|| Error::Invariant("height outside checkpoint".into()))?
-                    .block_hash;
-                let mut events = store.events_at(height)?.expect("covered height");
-                let dir = store.directory();
-                let mut extra = Vec::new();
-                let records = if *details {
-                    if store.version() == 3 {
-                        let (records, oversized) = display_journal::read_envelope(
-                            dir,
-                            hash,
-                            Envelope::LegacyDetails,
-                            v3::lift,
-                        )?;
-                        extra = oversized;
-                        Some(records)
-                    } else {
-                        Some(display_journal::read_sources(dir, hash)?)
-                    }
-                } else {
-                    if *legacy_history
-                        && dir
-                            .join("display-v1")
-                            .join(format!("{}.bin", hash.to_display_hex()))
-                            .try_exists()?
-                    {
-                        extra = display_journal::read_envelope(
-                            dir,
-                            hash,
-                            Envelope::LegacyHistory,
-                            |_, _| Ok(()),
-                        )?
-                        .1;
-                    }
-                    None
-                };
-                if !extra.is_empty() {
-                    if extra
-                        .iter()
-                        .any(|(_, event)| u64::from(event.height()) != height)
-                    {
-                        return Err(Error::Invariant("oversized event has wrong height".into()));
-                    }
-                    events.extend(extra);
-                    // v3 split long scripts out of the normal output-then-input order.
-                    events.sort_by_key(|(_, event)| match event {
-                        TransparentEvent::Receive(r) => {
-                            (r.transaction_index, false, r.output_index)
-                        }
-                        TransparentEvent::Spend(s) => (s.transaction_index, true, s.input_index),
-                    });
-                }
-                check_transaction_consistency(events.iter().map(|(_, event)| event))?;
-                let transaction_indices = if let Some(records) = &records {
-                    display_journal::validate_events(records, &events)?;
-                    super::positions::read(dir, hash, records, &events)?
-                } else {
-                    Vec::new()
-                };
-                Ok(Block {
-                    hash,
-                    events,
-                    records,
-                    transaction_indices,
-                })
-            }
-        }
+        };
+        Ok(Block {
+            hash: entry.block_hash,
+            transaction_indices,
+            events,
+            records,
+        })
     }
 }
 
-/// Hashes one committed [`Block`] into a canonical SHA-256 stream shared across
-/// `journal upgrade` and `journal diff`.
+/// Hashes one committed [`Block`] into the canonical SHA-256 stream shared
+/// across v4→v5 migration receipts and v5 `journal diff`.
 ///
-/// When `include_positions` is `true`, each display record's optional `tx_index`
-/// is hashed into the stream (`stream_sha256`). When `false`, positions are
-/// omitted (`content_sha256`) so a v4 source with unresolved eventless positions
-/// can still prove content equivalence against a node-completed v5 destination.
+/// The wire encoding is frozen across PR5–PR7 so migration receipts remain
+/// reproducible after legacy v3/v4 code is retired.
 pub fn hash_canonical_block(
     hasher: &mut Sha256,
     height: u64,
@@ -341,20 +162,4 @@ pub fn hash_canonical_block(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn current_version_declares_its_upgrade() {
-        assert_eq!(UPGRADE.to, super::super::events::STORE_VERSION);
-        assert_eq!(UPGRADE.from + 1, UPGRADE.to);
-        assert_eq!(V5_UPGRADE.from, super::super::events::STORE_VERSION);
-        assert_eq!(V5_UPGRADE.to, V5_STORE_VERSION);
-        if let UpgradePath::Rebuild { reason } = UPGRADE.path {
-            assert!(!reason.trim().is_empty());
-        }
-    }
 }
