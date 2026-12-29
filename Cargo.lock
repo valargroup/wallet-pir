@@ -3896,6 +3896,7 @@ name = "transparent-shared"
 version = "0.1.0-rc.4"
 dependencies = [
  "axum",
+ "blake3",
  "hex",
  "memmap2",
  "pir-control",

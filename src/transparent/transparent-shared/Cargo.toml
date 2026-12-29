@@ -18,6 +18,7 @@ test-support = ["dep:zakura-pir-publisher"]
 pir-control = { path = "../../shared/pir-control" }
 pir-publication = { path = "../../shared/pir-publication" }
 axum = "0.7"
+blake3 = "1.8"
 pir-observability = { version = "=0.1.0", path = "../../shared/pir-observability", features = ["http"] }
 hex = "0.4"
 memmap2 = "0.9"
