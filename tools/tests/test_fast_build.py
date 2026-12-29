@@ -714,6 +714,27 @@ class FastBuildTests(unittest.TestCase):
             self.execute()
         self.assertEqual(self.calls, [])
 
+    def test_a_lockfile_change_reseeds_the_side_target_from_stable(self):
+        root = Path(self.directory.name)
+        stable = root / 'target'
+        fingerprints = stable / 'release-fast' / '.fingerprint'
+        fingerprints.mkdir(parents=True)
+        (fingerprints / 'unit').write_text('stable')
+        side = root / 'target-recovery-witness'
+        side_prints = side / 'release-fast' / '.fingerprint'
+        side_prints.mkdir(parents=True)
+        (side_prints / 'unit').write_text('stale-side')
+        env = {'CARGO_TARGET_DIR': str(stable)}
+        self.assertFalse(fast_build.side_lock_stale(env))
+        fast_build.write_side_lock_stamp(env)
+        self.assertFalse(fast_build.side_lock_stale(env))
+        (side / fast_build.LOCK_STAMP).write_text('0' * 64 + '\n')
+        self.assertTrue(fast_build.side_lock_stale(env))
+        refreshed = fast_build.refresh_recovery_target(env)
+        self.assertEqual(refreshed, side)
+        self.assertEqual((side / 'release-fast' / '.fingerprint' / 'unit').read_text(), 'stable')
+        self.assertFalse((side / fast_build.LOCK_STAMP).exists())
+
     def test_stable_operator_tests_keep_the_query_server_from_before_the_hint_relink(self):
         root = Path(self.directory.name)
         target = root / 'target' / 'release-fast'

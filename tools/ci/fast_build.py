@@ -23,7 +23,10 @@ feature sets cannot rebuild the warm closure. A shared diff that selects one
 recovery package still compiles that same recovery command. Those side compiles overlap the
 stable commands: the two Cargo writers use different target directories, and
 recovery keeps two build jobs and the fixture and hint commands keep four,
-so the pair stays inside the fast runner's memory cap.
+so the pair stays inside the fast runner's memory cap. A lockfile change
+rebuilds the stable graph first, then replaces the side target with those
+artifacts so recovery, fixtures and the hint command do not compile the same
+third-party crates again.
 Receiver, status, and
 RocksDB chain-node targets stay in qualification.
 The Enhance and Transparent reader targets stay on this command: dropping
@@ -40,6 +43,7 @@ than the query host's other partition. The remaining programs share a pool
 of at most three processes.
 """
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -540,6 +544,38 @@ def recovery_target_dir(environment=None):
     return base.parent / f'{base.name}-recovery-witness'
 
 
+LOCK_STAMP = '.wallet-pir-lock'
+
+
+def lock_digest(root=ROOT):
+    """Identity of the locked dependency graph the fast targets compiled."""
+    return hashlib.sha256((root / 'Cargo.lock').read_bytes()).hexdigest()
+
+
+def side_lock_stale(environment=None, root=ROOT):
+    """True when the side target was compiled against a different lockfile.
+
+    A missing stamp keeps the warm overlap: the first run after this check
+    records the lockfile, and later lockfile changes rebuild the stable graph
+    before the side commands reuse those artifacts.
+    """
+    env = os.environ if environment is None else environment
+    stamp = recovery_target_dir(env) / LOCK_STAMP
+    if not stamp.is_file():
+        return False
+    try:
+        return stamp.read_text().strip() != lock_digest(root)
+    except OSError:
+        return True
+
+
+def write_side_lock_stamp(environment=None, root=ROOT):
+    env = os.environ if environment is None else environment
+    destination = recovery_target_dir(env)
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / LOCK_STAMP).write_text(lock_digest(root) + '\n')
+
+
 def prepare_recovery_target(environment=None):
     """Create the recovery target, seeding it from the warm stable target once."""
     env = os.environ if environment is None else environment
@@ -559,6 +595,17 @@ def prepare_recovery_target(environment=None):
     if incremental.is_dir() and not incremental.is_symlink():
         shutil.rmtree(incremental)
     return destination
+
+
+def refresh_recovery_target(environment=None):
+    """Replace the side target with the stable artifacts rebuilt for this lockfile."""
+    env = os.environ if environment is None else environment
+    destination = recovery_target_dir(env)
+    if destination.is_symlink():
+        raise ValueError(f'recovery target must be a real directory: {destination}')
+    if destination.exists():
+        shutil.rmtree(destination)
+    return prepare_recovery_target(env)
 
 
 def preserve_query_server():
@@ -829,22 +876,26 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         recovery_command_index, fixtures_command_index, hint_command_index)
                     if index is not None]
     try:
-        if side_indices:
+        # A lockfile change leaves the side target on the previous graph.
+        # Rebuild the stable artifacts first, then copy them, so recovery,
+        # fixtures and the hint command do not compile those crates again.
+        refresh_side = bool(side_indices) and side_lock_stale(env)
+
+        def compile_side(side_env):
+            collected = []
+            for index in side_indices:
+                batch = run(commands[index], env=side_env, stage='compile:fast',
+                            collect_tests=not compile_only, test_details=True) or []
+                for artifact in batch:
+                    artifact['command_index'] = index
+                collected.extend(batch)
+            return collected
+
+        if side_indices and not refresh_side:
             side_dir = prepare_recovery_target(env)
             side_env = dict(env, CARGO_TARGET_DIR=str(side_dir))
-
-            def compile_side():
-                collected = []
-                for index in side_indices:
-                    batch = run(commands[index], env=side_env, stage='compile:fast',
-                                collect_tests=not compile_only, test_details=True) or []
-                    for artifact in batch:
-                        artifact['command_index'] = index
-                    collected.extend(batch)
-                return collected
-
             side_pool = ThreadPoolExecutor(max_workers=1)
-            side_future = side_pool.submit(compile_side)
+            side_future = side_pool.submit(compile_side, side_env)
         for index, command in enumerate(commands):
             if index in side_indices:
                 continue
@@ -853,9 +904,14 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
             for artifact in batch:
                 artifact['command_index'] = index
             artifacts.extend(batch)
-        if side_future is not None:
+        if refresh_side:
+            side_dir = refresh_recovery_target(env)
+            artifacts.extend(compile_side(dict(env, CARGO_TARGET_DIR=str(side_dir))) or [])
+        elif side_future is not None:
             artifacts.extend(side_future.result() or [])
             side_future = None
+        if side_indices:
+            write_side_lock_stamp(env)
         if compile_only:
             return
         _execute_programs(

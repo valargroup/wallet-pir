@@ -24,6 +24,7 @@
 //!
 //! The `recovery-witness` adapter compiles on a separate fast target so the
 //! stable command keeps one chain-reader feature set.
+//! NU9 transaction decoding stays in this reader so every publisher shares it.
 #![forbid(unsafe_code)]
 
 mod chain;

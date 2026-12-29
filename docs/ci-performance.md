@@ -237,7 +237,10 @@ recovery follow target, so their feature sets cannot rebuild the warm
 closure. A shared diff that selects one recovery package still compiles
 that same recovery command; only the selected recovery tests run. Those
 side compiles overlap the stable commands. Recovery keeps two
-build jobs; fixtures and the hint command keep four.
+build jobs; fixtures and the hint command keep four. After a lockfile
+change the stable commands rebuild first, then the side target is replaced
+with those artifacts so the side commands do not compile the same
+third-party crates again.
 Publisher chain-node fixtures stay
 in qualification. The reader's receiver, status, and RocksDB targets stay in
 full qualification; the reader's Enhance and Transparent targets stay on the
