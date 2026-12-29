@@ -58,7 +58,7 @@ use transparent_shard::display::{
     DisplayMapEntry, DisplaySealParams,
 };
 use transparent_shard::manifest::PublishedRevision;
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore;
 use transparent_shared::tx_detail::prebuild::Shipped;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -341,7 +341,7 @@ pub fn cache_floor(
 pub struct Controller {
     root: PathBuf,
     layout: DisplayRoot,
-    store: EventStore,
+    store: PackedJournalStore,
     source: Source,
     cache: DisplayCache,
     index: HeightIndex,
@@ -388,7 +388,7 @@ impl Controller {
     /// recorded rollback, or from the recent start without one.
     pub fn open(
         root: &Path,
-        store: EventStore,
+        store: PackedJournalStore,
         source: Source,
         settings: Settings,
     ) -> Result<Self, BoxError> {
@@ -546,7 +546,7 @@ impl Controller {
         self.fence.clone()
     }
 
-    pub fn store(&self) -> &EventStore {
+    pub fn store(&self) -> &PackedJournalStore {
         &self.store
     }
 

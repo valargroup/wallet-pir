@@ -462,15 +462,14 @@ async fn v4_to_v5_upgrade_and_diff_preserve_events_display_and_eventless_indices
         );
         assert_eq!(diff_report["right_counts"]["missing_indices"], 0);
 
-        // PR5 live deploy preflight (`check`) stays v4-only and refuses v5 until PR6 cutover.
-        assert!(check(v5_dir.path(), details).is_err());
+        // PR6 live deploy preflight (`check`) strictly requires v5 and refuses v4.
+        assert!(check(v4_dir.path(), details).is_err());
 
-        // Staged offline v5 preflight (`check_v5`) passes for matching mode and refuses mismatch.
-        let check_report = check_v5(v5_dir.path(), details, false).unwrap();
+        let check_report = check(v5_dir.path(), details).unwrap();
         assert_eq!(check_report["store_version"], 5);
         assert_eq!(check_report["covered_through"], 2);
         assert_eq!(check_report["verified_tail_blocks"], 2);
-        assert!(check_v5(v5_dir.path(), !details, false).is_err());
+        assert!(check(v5_dir.path(), !details).is_err());
 
         // Resuming an already-complete v4→v5 upgrade verifies the prefix and appends 0 blocks.
         let resumed = upgrade(
@@ -596,7 +595,44 @@ async fn v4_and_v5_produce_byte_for_byte_identical_history_and_details_publicati
     let v4_store = EventStore::open_existing(v4_dir.path()).unwrap();
     let v5_store = PackedJournalStore::open_existing(v5_dir.path()).unwrap();
 
-    // 1. History publication byte-for-byte parity.
+    // 1. History publication byte-for-byte parity (live publish rejects v4 directly,
+    // so wrap the legacy v4 view to prove identical shard output bytes against v5).
+    struct LegacyV4ParityView<'a>(&'a EventStore);
+    impl crate::ingest::journal::EventJournal for LegacyV4ParityView<'_> {
+        fn journal_version(&self) -> u16 {
+            V5_STORE_VERSION
+        }
+        fn genesis_hash(&self) -> &str {
+            self.0.genesis_hash()
+        }
+        fn start_height(&self) -> u64 {
+            self.0.start_height()
+        }
+        fn covered_through(&self) -> Option<u64> {
+            self.0.covered_through()
+        }
+        fn events_stored(&self) -> u64 {
+            self.0.events_stored()
+        }
+        fn block_at(&self, height: u64) -> Option<transparent_shared::journal::events::BlockEntry> {
+            self.0.block_at(height)
+        }
+        fn events_at(
+            &self,
+            height: u64,
+        ) -> Result<
+            Option<
+                Vec<(
+                    zakura_pir_publisher::transparent::filter::LookupKey,
+                    zakura_pir_protocol::transparent::events::TransparentEvent,
+                )>,
+            >,
+            transparent_shared::journal::events::EventStoreError,
+        > {
+            self.0.events_at(height)
+        }
+    }
+
     let hist_v4 = tempdir().unwrap();
     let hist_v5 = tempdir().unwrap();
     let zero = BlockHash::from_internal_bytes([0; 32]);
@@ -615,7 +651,8 @@ async fn v4_and_v5_produce_byte_for_byte_identical_history_and_details_publicati
         directory_choice: DirectoryChoice::All,
         range_profile: RANGE_PROFILE_V2.name.to_string(),
     };
-    let map_v4 = publish(&opts(hist_v4.path()), &v4_store, zero).unwrap();
+    assert!(publish(&opts(hist_v4.path()), &v4_store, zero).is_err());
+    let map_v4 = publish(&opts(hist_v4.path()), &LegacyV4ParityView(&v4_store), zero).unwrap();
     let map_v5 = publish(&opts(hist_v5.path()), &v5_store, zero).unwrap();
     assert_eq!(map_v4, map_v5);
     assert_eq!(

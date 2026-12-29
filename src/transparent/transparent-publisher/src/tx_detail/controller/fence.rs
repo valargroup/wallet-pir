@@ -163,9 +163,17 @@ mod tests {
         let cookie = root.join("cookie");
         std::fs::write(&cookie, "fixture:fixture").unwrap();
         let rpc = crate::ingest::zakura::connect("http://127.0.0.1:9", &cookie).unwrap();
-        let mut store = EventStore::open(root.join("journal"), &"aa".repeat(32), 100).unwrap();
+        let mut store = PackedJournalStore::open(
+            root.join("journal"),
+            &"aa".repeat(32),
+            100,
+            transparent_shared::journal::format::JournalMode::FullDetails,
+        )
+        .unwrap();
         for height in 100..=102 {
-            store.append_block(height, hash(height), &[]).unwrap();
+            store
+                .append_details_block(height, hash(height), &[])
+                .unwrap();
         }
         store.commit().unwrap();
         let fence = Arc::new(RollbackFence::detached(root, 100));
@@ -177,7 +185,7 @@ mod tests {
     }
 
     fn committed_files(root: &Path) -> Vec<Vec<u8>> {
-        ["events.bin", "blocks.bin", "checkpoint.bin"]
+        ["segments/seg-000000.bin", "blocks.idx", "checkpoint.bin"]
             .into_iter()
             .map(|name| std::fs::read(root.join("journal").join(name)).unwrap())
             .collect()

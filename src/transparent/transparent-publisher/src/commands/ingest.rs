@@ -25,7 +25,8 @@ use crate::ingest::zakura::NodeClient;
 use clap::Parser;
 use std::path::PathBuf;
 use std::time::Instant;
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::format::JournalMode;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 #[derive(Parser, Clone)]
 #[command(
@@ -91,7 +92,7 @@ struct Cli {
     /// Blocks between progress lines.
     #[arg(long, default_value_t = 1_000, value_parser = clap::value_parser!(u64).range(1..))]
     log_every: u64,
-    /// Write each block's txid display source sidecar (`display-v2x/`)
+    /// Open the v5 journal in FullDetails mode and store per-block txid display records.
     /// before its checkpoint: every transparent output, and every transparent
     /// input with the value and script of the output it spends, from the
     /// previous outputs the fee already resolves. Published entries are
@@ -100,23 +101,35 @@ struct Cli {
     txid_display: bool,
 }
 
-/// The display sidecar each appended block carries.
+/// Appends one extracted block to the v5 journal (`FullDetails` or `EventsOnly`).
 fn append(
-    store: &mut EventStore,
+    store: &mut PackedJournalStore,
     cli: &Cli,
     height: u64,
     built: crate::ingest::blocks::BuiltEvents,
 ) -> Result<(), BoxError> {
     if cli.txid_display {
-        store.append_indexed_block(
+        let implied = transparent_shared::journal::format::implied_events(
+            height,
+            built
+                .transaction_indices
+                .iter()
+                .copied()
+                .zip(&built.display),
+        )?;
+        if implied != built.events {
+            return Err(
+                format!("extracted events contradict display records at height {height}").into(),
+            );
+        }
+        store.append_indexed_display(
             height,
             built.block_hash,
-            &built.events,
             &built.display,
             &built.transaction_indices,
         )?;
     } else {
-        store.append_block(height, built.block_hash, &built.events)?;
+        store.append_events_block(height, built.block_hash, &built.events)?;
     }
     Ok(())
 }
@@ -126,7 +139,11 @@ fn append(
 /// A backfill of sealed history should never need this, but a run interrupted
 /// near the tip can resume across a reorg. Walking back one block at a time is
 /// what makes that a rollback rather than a silently divergent journal.
-async fn reconcile(zakura: &NodeClient, store: &mut EventStore, tip: u64) -> Result<(), BoxError> {
+async fn reconcile(
+    zakura: &NodeClient,
+    store: &mut PackedJournalStore,
+    tip: u64,
+) -> Result<(), BoxError> {
     loop {
         let Some(covered) = store.covered_through() else {
             return Ok(());
@@ -159,7 +176,11 @@ async fn reconcile(zakura: &NodeClient, store: &mut EventStore, tip: u64) -> Res
 
 /// Rolls coverage back to the highest block the node's database still agrees
 /// with. The state-backed twin of [`reconcile`].
-fn reconcile_state(reader: &StateReader, store: &mut EventStore, tip: u64) -> Result<(), BoxError> {
+fn reconcile_state(
+    reader: &StateReader,
+    store: &mut PackedJournalStore,
+    tip: u64,
+) -> Result<(), BoxError> {
     loop {
         let Some(covered) = store.covered_through() else {
             return Ok(());
@@ -231,7 +252,12 @@ async fn run_state_backfill(cli: Cli, state_dir: PathBuf) -> Result<(), BoxError
         );
     }
 
-    let mut store = EventStore::open(&cli.data_dir, &genesis_hash, cli.start_height)?;
+    let mode = if cli.txid_display {
+        JournalMode::FullDetails
+    } else {
+        JournalMode::EventsOnly
+    };
+    let mut store = PackedJournalStore::open(&cli.data_dir, &genesis_hash, cli.start_height, mode)?;
     // The secondary sees only what the primary has flushed, so this tip trails
     // the node's by a little. That is the right bound to stop at: a height the
     // secondary cannot see yet is one this run cannot read.
@@ -362,7 +388,12 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
         );
     }
 
-    let mut store = EventStore::open(&cli.data_dir, &genesis_hash, cli.start_height)?;
+    let mode = if cli.txid_display {
+        JournalMode::FullDetails
+    } else {
+        JournalMode::EventsOnly
+    };
+    let mut store = PackedJournalStore::open(&cli.data_dir, &genesis_hash, cli.start_height, mode)?;
     let node_tip = zakura.tip_height().await?;
     let stop = cli.stop_height.unwrap_or(node_tip);
     if stop > node_tip {

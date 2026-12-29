@@ -61,14 +61,11 @@ enum Command {
         #[arg(long)]
         stop_height: Option<u64>,
     },
-    /// Check a journal against this binary without opening a writer.
+    /// Check a live v5 packed journal against this binary without opening a writer.
     Check {
         journal: PathBuf,
         #[arg(long)]
         txid_display: bool,
-        /// Check a staged v5 packed journal (live PR5 deploy preflight remains v4-only).
-        #[arg(long)]
-        v5: bool,
         /// Verify every sealed segment BLAKE3 digest in addition to the active tail and newest footer.
         #[arg(long)]
         full: bool,
@@ -602,9 +599,14 @@ fn diff(
     Ok(report)
 }
 
-/// Check a staged v5 packed journal read-only (offline preflight for migration).
+/// Check a v5 packed journal read-only with optional full sealed-segment hashing.
 pub fn check_v5(journal: &Path, details: bool, full: bool) -> Result<serde_json::Value, BoxError> {
-    let store = PackedJournalStore::open_existing(journal)?;
+    let store = PackedJournalStore::open_existing(journal).map_err(|e| {
+        format!(
+            "{}: {e}. For v4 use convert-transparent-journal.yml before deploy",
+            journal.display()
+        )
+    })?;
     let expected_mode = if details {
         JournalMode::FullDetails
     } else {
@@ -638,23 +640,13 @@ pub fn check_v5(journal: &Path, details: bool, full: bool) -> Result<serde_json:
     }))
 }
 
-/// Check the configured live journal before deploy switches the publisher.
+/// Check the configured live v5 journal before deploy switches the publisher.
 ///
-/// On PR5 live controllers still consume v4 journals, so `--check-journals`
-/// enforces v4 strictly and rejects v5 until PR6 cuts the live services over.
+/// Uses bounded quick verification (all committed active-tail frames plus the
+/// newest sealed segment footer) so deploy preflight stays fast under strict
+/// timeouts while strictly refusing legacy v3/v4 journals.
 pub fn check(journal: &Path, details: bool) -> Result<serde_json::Value, BoxError> {
-    let store = EventStore::open_existing(journal).map_err(|e| {
-        format!(
-            "{}: {e}. For v3 use convert-transparent-journal.yml before deploy",
-            journal.display()
-        )
-    })?;
-    // The publisher starts on an empty journal too, so only a covered tip is read.
-    let height = store.covered_through();
-    if let (true, Some(height)) = (details, height) {
-        store.display_at(height)?;
-    }
-    Ok(serde_json::json!({"store_version": store.version(), "covered_through": height}))
+    check_v5(journal, details, false)
 }
 
 pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
@@ -692,15 +684,8 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
         Command::Check {
             journal,
             txid_display,
-            v5,
             full,
-        } => {
-            if v5 {
-                check_v5(&journal, txid_display, full)?
-            } else {
-                check(&journal, txid_display)?
-            }
-        }
+        } => check_v5(&journal, txid_display, full)?,
     };
     report["elapsed_seconds"] = started.elapsed().as_secs_f64().into();
     println!("{report}");

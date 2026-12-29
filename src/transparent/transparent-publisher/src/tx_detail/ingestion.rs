@@ -14,7 +14,8 @@ use crate::ingest::zakura::NodeClient;
 use pir_pipeline::ingestion::{BlockId, ChainObservation, Ingestion};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
-use transparent_shared::journal::events::{EventStore, EventStoreError};
+use transparent_shared::journal::events::EventStoreError;
+use transparent_shared::journal::packed::PackedJournalStore;
 use zakura_pir_publisher::transparent::filter::BlockHash;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,7 +37,7 @@ fn transient(error: impl std::fmt::Display) -> IngestError {
 
 pub struct DetailIngestion {
     rpc: NodeClient,
-    store: EventStore,
+    store: PackedJournalStore,
     outputs: OutputCache,
     fence: Arc<RollbackFence>,
     view: Arc<Mutex<WriterView>>,
@@ -48,7 +49,7 @@ impl DetailIngestion {
     /// committed journal and wakes on `notify`.
     pub fn new(
         rpc: NodeClient,
-        store: EventStore,
+        store: PackedJournalStore,
         fence: Arc<RollbackFence>,
         view: Arc<Mutex<WriterView>>,
         notify: watch::Sender<u64>,
@@ -98,10 +99,22 @@ impl DetailIngestion {
         {
             return Err(transient("block became noncanonical during extraction"));
         }
-        self.store.append_indexed_block(
+        let implied = transparent_shared::journal::format::implied_events(
+            height,
+            built
+                .transaction_indices
+                .iter()
+                .copied()
+                .zip(&built.display),
+        )?;
+        if implied != built.events {
+            return Err(IngestError::Store(EventStoreError::Invariant(format!(
+                "extracted events contradict display records at height {height}"
+            ))));
+        }
+        self.store.append_indexed_display(
             height,
             built.block_hash,
-            &built.events,
             &built.display,
             &built.transaction_indices,
         )?;
@@ -222,7 +235,6 @@ mod tests {
     use pir_pipeline::ingestion::{catch_up, CanonicalChain, ChainFuture, Outcome};
     use std::collections::BTreeMap;
     use std::path::Path;
-    use zakura_pir_protocol::transparent::events::{ReceiveEvent, TransparentEvent, Txid};
 
     const GENESIS: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
     const START: u64 = 100;
@@ -242,55 +254,70 @@ mod tests {
         }
     }
 
-    /// `meta.json`, `events.bin`, `blocks.bin` and `checkpoint.bin` as a
-    /// version-4 writer committed them: one legacy receive per block.
-    fn write_v4_journal(dir: &Path) {
-        std::fs::create_dir_all(dir).unwrap();
-        let (mut events, mut blocks) = (vec![], vec![]);
+    /// `meta.json`, `segments/seg-000000.bin`, `blocks.idx` and `checkpoint.bin`
+    /// as a version-5 writer committed them: one empty FullDetails block per height.
+    fn write_v5_journal(dir: &Path) {
+        use transparent_shared::journal::format::{
+            encode_block_frame, BlockIndexEntry, BlockPayload, CheckpointRecord, RecordExtensions,
+            DEFAULT_SEGMENT_BLOCKS, V5_STORE_VERSION,
+        };
+        std::fs::create_dir_all(dir.join("segments")).unwrap();
+        let (mut seg, mut idx) = (vec![], vec![]);
         for height in START..=TIP {
-            let script = [0x76, 0xa9, 0x14, height as u8];
-            let event = TransparentEvent::Receive(ReceiveEvent {
-                metadata: None,
-                height: height as u32,
-                txid: Txid([height as u8; 32]),
-                transaction_index: 0,
-                output_index: 0,
-                value: 1_000,
-                coinbase: false,
-                pq: false,
-            });
-            let raw = event.to_bytes().unwrap();
-            blocks.extend_from_slice(hash(height).internal_bytes());
-            blocks.extend_from_slice(&(events.len() as u64).to_le_bytes());
-            blocks.extend_from_slice(&1u64.to_le_bytes());
-            events.push(0u8);
-            events.extend_from_slice(&(script.len() as u32).to_le_bytes());
-            events.extend_from_slice(&script);
-            events.extend_from_slice(&(raw.len() as u16).to_le_bytes());
-            events.extend_from_slice(&raw);
+            let bhash = hash(height);
+            let frame = encode_block_frame(
+                height,
+                bhash,
+                &BlockPayload::FullDetails(vec![]),
+                &RecordExtensions::empty(),
+            )
+            .unwrap();
+            let entry = BlockIndexEntry {
+                block_hash: bhash,
+                segment_id: 0,
+                frame_offset: seg.len() as u64,
+                frame_len: frame.len() as u32,
+                event_count: 0,
+                record_count: 0,
+            };
+            seg.extend_from_slice(&frame);
+            idx.extend_from_slice(&entry.encode());
         }
-        let meta = format!(r#"{{"version":4,"genesis_hash":"{GENESIS}","start_height":{START}}}"#);
+        let meta = format!(
+            r#"{{"version":{V5_STORE_VERSION},"genesis_hash":"{GENESIS}","start_height":{START},"mode":"full-details","segment_blocks":{DEFAULT_SEGMENT_BLOCKS}}}"#
+        );
         std::fs::write(dir.join("meta.json"), meta).unwrap();
-        std::fs::write(dir.join("events.bin"), &events).unwrap();
-        std::fs::write(dir.join("blocks.bin"), &blocks).unwrap();
-        let checkpoint = [events.len() as u64, blocks.len() as u64, 1]
-            .into_iter()
-            .flat_map(u64::to_le_bytes)
-            .collect::<Vec<_>>();
-        std::fs::write(dir.join("checkpoint.bin"), checkpoint).unwrap();
+        std::fs::write(dir.join("segments").join("seg-000000.bin"), &seg).unwrap();
+        std::fs::write(dir.join("blocks.idx"), &idx).unwrap();
+        let checkpoint = CheckpointRecord {
+            blocks_len: idx.len() as u64,
+            tail_segment_id: 0,
+            tail_segment_len: seg.len() as u64,
+            generation: 1,
+        };
+        std::fs::write(dir.join("checkpoint.bin"), checkpoint.encode()).unwrap();
     }
 
     /// Every committed file's bytes; the writer's lock file holds none.
     fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
-        std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.file_name().unwrap() != "writer.lock")
-            .map(|path| {
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                (name, std::fs::read(&path).unwrap())
-            })
-            .collect()
+        let mut out = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name == "writer.lock" {
+                continue;
+            }
+            if path.is_dir() {
+                for sub in std::fs::read_dir(&path).unwrap() {
+                    let sp = sub.unwrap().path();
+                    let sname = format!("{name}/{}", sp.file_name().unwrap().to_string_lossy());
+                    out.insert(sname, std::fs::read(&sp).unwrap());
+                }
+            } else {
+                out.insert(name, std::fs::read(&path).unwrap());
+            }
+        }
+        out
     }
 
     fn writer(journal: &Path, root: &Path) -> (DetailIngestion, watch::Receiver<u64>) {
@@ -317,11 +344,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_existing_version_four_journal_resumes_in_place_at_an_unchanged_tip() {
+    async fn an_existing_version_five_journal_resumes_in_place_at_an_unchanged_tip() {
         let temp = tempfile::tempdir().unwrap();
         let (journal, root) = (temp.path().join("journal"), temp.path().join("root"));
         std::fs::create_dir_all(&root).unwrap();
-        write_v4_journal(&journal);
+        write_v5_journal(&journal);
         let before = files(&journal);
 
         let (mut ingestion, updates) = writer(&journal, &root);
@@ -355,7 +382,7 @@ mod tests {
 
         // A restart reopens the same journal with its version and identity.
         let (mut reopened, _) = writer(&journal, &root);
-        assert_eq!(reopened.store.version(), 4);
+        assert_eq!(reopened.store.version(), 5);
         assert_eq!(reopened.store.genesis_hash(), GENESIS);
         catch_up(&mut reopened, &Canonical, &observation(GENESIS, 1))
             .await

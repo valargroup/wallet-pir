@@ -128,13 +128,13 @@ fn bootstrap_at(
     layout: &DisplayRoot,
     through: u64,
 ) -> Vec<SealRecord> {
-    let store = EventStore::open_existing(journal).unwrap();
+    let store = PackedJournalStore::open_existing(journal).unwrap();
     bootstrap(&store, root, layout, through).unwrap().seals
 }
 
 fn layout(journal: &Path, max_archive_shards: u64) -> DisplayRoot {
     fixture::layout(
-        &EventStore::open_existing(journal).unwrap(),
+        &PackedJournalStore::open_existing(journal).unwrap(),
         101,
         max_archive_shards,
     )
@@ -422,7 +422,7 @@ async fn reorgs_rebuild_recent_and_a_sealed_fork_halts() {
     );
     assert!(root.join(HALTED_FILE).exists());
     assert_eq!(std::fs::read(root.join("active.json")).unwrap(), active);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     assert_eq!(store.covered_through(), Some(122));
     assert_eq!(
         store.block_at(floor).unwrap().block_hash.to_display_hex(),
@@ -623,12 +623,7 @@ async fn a_restart_after_a_rollback_rewrites_what_it_replaced() {
         let mut store = open_writer(&journal).unwrap();
         store.rollback_to(Some(120)).unwrap();
         for (h, (hash, sources)) in (121..).zip(fork(2, 121, 122)) {
-            let events =
-                transparent_shared::journal::display_journal::synthetic_events(h, &sources)
-                    .unwrap();
-            store
-                .append_block_with_display(h, hash, &events, &sources)
-                .unwrap();
+            store.append_synthetic_display(h, hash, &sources).unwrap();
         }
         store.commit().unwrap();
     }
@@ -826,7 +821,7 @@ fn plan_start_leaves_room_for_bootstrap_and_replay_seals() {
     let temp = tempfile::tempdir().unwrap();
     let journal = temp.path().join("journal");
     fixture::write_journal(&journal, 100, 220, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let params = fixture::params();
     let plan = plan_start(&store, &params, 4, 3, 6).unwrap();
     let start = plan["start"].as_u64().unwrap();
@@ -915,7 +910,7 @@ async fn restart_bench_prepares_the_same_publication_on_every_pass() {
     let temp = tempfile::tempdir().unwrap();
     let journal = temp.path().join("journal");
     fixture::write_journal(&journal, 0, 8, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let root = temp.path().join("root");
     bootstrap(&store, &root, &fixture::layout(&store, 1, 16), 7).unwrap();
     let passes = crate::tx_detail::offline::bench_restore(&root, 2)
@@ -952,7 +947,7 @@ async fn prepared_root(
 ) {
     let journal = temp.join("journal");
     fixture::write_journal(&journal, 0, 8, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let root = temp.join("root");
     bootstrap(&store, &root, &fixture::layout(&store, 1, 16), 7).unwrap();
     let active = ActiveRecord::load(&root).unwrap();
@@ -1327,7 +1322,7 @@ async fn restart_bench_refuses_a_root_another_process_owns() {
     let temp = tempfile::tempdir().unwrap();
     let journal = temp.path().join("journal");
     fixture::write_journal(&journal, 0, 8, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let root = temp.path().join("root");
     bootstrap(&store, &root, &fixture::layout(&store, 1, 16), 7).unwrap();
     let revision = root.join("distribution-revision.json");
@@ -1518,17 +1513,22 @@ mod live {
         let journal = temp.path().join("journal");
         {
             let blocks = chain.read().unwrap();
-            let mut store =
-                EventStore::open(&journal, &hash(&blocks[0]).to_display_hex(), 0).unwrap();
+            let mut store = PackedJournalStore::open(
+                &journal,
+                &hash(&blocks[0]).to_display_hex(),
+                0,
+                transparent_shared::journal::format::JournalMode::FullDetails,
+            )
+            .unwrap();
             for (h, raw) in blocks.iter().enumerate() {
                 store
-                    .append_block_with_display(h as u64, hash(raw), &[], &[])
+                    .append_details_block(h as u64, hash(raw), &[])
                     .unwrap();
             }
             store.commit().unwrap();
         }
         let root = temp.path().join("root");
-        let store = EventStore::open_existing(&journal).unwrap();
+        let store = PackedJournalStore::open_existing(&journal).unwrap();
         let layout = fixture::layout(&store, 1, 4);
         // Bootstrap short of the journal end: replay shows the rest, then the
         // controller follows the node without operator action.
@@ -1548,7 +1548,7 @@ mod live {
         let source = Source::Replay(replay, Some(live));
         let mut controller = Controller::open(
             &root,
-            EventStore::open_existing(&journal).unwrap(),
+            PackedJournalStore::open_existing(&journal).unwrap(),
             source,
             settings,
         )

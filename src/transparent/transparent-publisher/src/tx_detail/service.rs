@@ -10,7 +10,7 @@ use pir_pipeline::ingestion::{ChainFeed, IngestionExecutor};
 use pir_pipeline::service::{Http, Shutdown, Tasks};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf};
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore;
 /// Live publication of every prepared holding over HTTPS. The node and its
 /// polling come from the root chain settings.
 #[derive(Clone, Deserialize)]
@@ -36,7 +36,7 @@ pub async fn run<E: pir_pipeline::publisher::PublisherExecutor + IngestionExecut
     if rpc.block_hash_display(0).await? != writer.genesis_hash() {
         return Err("the node's genesis differs from the journal's".into());
     }
-    let store = EventStore::open_existing(&config.journal)?;
+    let store = PackedJournalStore::open_existing(&config.journal)?;
     let distribution = super::distribution::Distribution::new(&config.root, rpc.clone())?;
     let view = std::sync::Arc::default();
     let (notify, updates) = tokio::sync::watch::channel(0u64);

@@ -2108,12 +2108,13 @@ async fn http_consumers_answer_from_successive_stored_publications() {
         snapshot_dir: None,
     };
     let reader = Arc::new(tokio::sync::Mutex::new(
-        EventStore::open_existing(&config.data_dir).unwrap(),
+        PackedJournalStore::open_existing(&config.data_dir).unwrap(),
     ));
-    let mut writer = EventStore::open(
+    let mut writer = PackedJournalStore::open(
         &config.data_dir,
         transparent_filter::MAINNET_GENESIS_DISPLAY,
         0,
+        JournalMode::EventsOnly,
     )
     .unwrap();
     let (notify, _) = tokio::sync::watch::channel(0);
@@ -2150,7 +2151,7 @@ async fn http_consumers_answer_from_successive_stored_publications() {
             event.value = 60_000;
         }
         writer
-            .append_block(
+            .append_events_block(
                 height,
                 BlockHash::from_internal_bytes([height as u8; 32]),
                 &added,

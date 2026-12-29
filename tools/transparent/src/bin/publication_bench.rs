@@ -40,7 +40,8 @@ use transparent_filter::{BlockHash, ScriptBytes};
 use transparent_publisher::history::publication::{self, DirectoryChoice, PublishOptions};
 use transparent_publisher::history::shard_filters::ShardFilters;
 use transparent_publisher::ingest::snapshot::Snapshot;
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::format::JournalMode;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 #[derive(Parser)]
 struct Cli {
@@ -209,7 +210,7 @@ fn block_hash(height: u64) -> BlockHash {
 }
 
 /// Appends journal heights up to `through`, one durable block at a time.
-fn extend(store: &mut EventStore, day: &[Block], through: u64) {
+fn extend(store: &mut PackedJournalStore, day: &[Block], through: u64) {
     while store.next_height() <= through {
         let height = store.next_height();
         // Height START is the single archive block; the day replays after it.
@@ -222,7 +223,7 @@ fn extend(store: &mut EventStore, day: &[Block], through: u64) {
             block_events(block, height, (offset / day.len()) as u32)
         };
         store
-            .append_block(height, block_hash(height), &events)
+            .append_events_block(height, block_hash(height), &events)
             .unwrap();
         if height.is_multiple_of(512) || height == through {
             store.commit().unwrap();
@@ -267,7 +268,13 @@ fn main() {
     let day_sha256 = hex::encode(Sha256::digest(std::fs::read(&cli.day).unwrap()));
     std::fs::create_dir_all(&cli.work).unwrap();
     let journal_dir = cli.work.join("journal");
-    let mut store = EventStore::open(&journal_dir, MAINNET_GENESIS, START).unwrap();
+    let mut store = PackedJournalStore::open(
+        &journal_dir,
+        MAINNET_GENESIS,
+        START,
+        JournalMode::EventsOnly,
+    )
+    .unwrap();
     let initial = START + (cli.initial_copies * day.len() as f64).round() as u64;
     if store.covered_through().is_some_and(|end| end > initial) {
         store.rollback_to(Some(initial)).unwrap();

@@ -27,7 +27,7 @@ where
     // Reserve a revision before exposing any state. A restarted controller
     // cannot replay a former current pointer, even if it reuses its map.
     let distribution_revision = advance_distribution_revision(&config.publication_root)?;
-    let existing = EventStore::open_existing(&config.data_dir)?;
+    let existing = PackedJournalStore::open_existing(&config.data_dir)?;
     if existing.start_height() != 0 || existing.genesis_hash() != rpc.block_hash_display(0).await? {
         return Err("journal identity does not match genesis RPC history".into());
     }
@@ -36,10 +36,11 @@ where
     let store = if config.follow_journal {
         existing
     } else {
-        let genesis = existing.genesis_hash().to_string();
-        let start = existing.start_height();
         drop(existing);
-        EventStore::open(&config.data_dir, &genesis, start)?
+        PackedJournalStore::open_existing_writable(
+            &config.data_dir,
+            transparent_shared::journal::format::JournalMode::EventsOnly,
+        )?
     };
     let store = Arc::new(tokio::sync::Mutex::new(store));
     let active_path = config.publication_root.join("active.json");

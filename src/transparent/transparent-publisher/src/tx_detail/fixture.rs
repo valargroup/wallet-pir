@@ -14,7 +14,8 @@ use transparent_shard::display::{DisplaySealParams, TXID_2K8};
 use transparent_shard::txid::{DisplayOutput, DisplayRecord};
 use transparent_shard::txid_v1::TransparentDisplayRecord;
 use transparent_shard::txid_v2x::{DisplayInput, TransparentDisplayRecordV2x};
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::format::JournalMode;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 /// The published entry of a non-coinbase transaction spending one P2PKH
 /// output into `outputs` P2PKH outputs; more than two set the entry's
@@ -112,14 +113,12 @@ pub(crate) const GENESIS: &str = "0000000000000000000000000000000000000000000000
 
 /// Writes blocks `[start, through]` of chain `tag` and closes the journal.
 pub(crate) fn write_journal(dir: &Path, start: u64, through: u64, tag: u8) {
-    let mut store = EventStore::open(dir, GENESIS, start).unwrap();
+    let mut store =
+        PackedJournalStore::open(dir, GENESIS, start, JournalMode::FullDetails).unwrap();
     for height in start..=through {
         let sources = chain_sources(tag, height);
-        let events =
-            transparent_shared::journal::display_journal::synthetic_events(height, &sources)
-                .unwrap();
         store
-            .append_block_with_display(height, block_hash(tag, height), &events, &sources)
+            .append_synthetic_display(height, block_hash(tag, height), &sources)
             .unwrap();
     }
     store.commit().unwrap();

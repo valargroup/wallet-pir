@@ -21,7 +21,7 @@ on:
       data_dir:
         description: The journal the set was published from, for reconstruction
         required: false
-        default: /srv/transparent-activity/full-v4/journal
+        default: /srv/transparent-activity/full-v5/journal
         type: string
       rebuild:
         description: Shards to rebuild from the journal and compare, sampled by seed; 0 skips reconstruction
@@ -84,7 +84,7 @@ jobs:
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
           [[ "$REBUILD_ALL" == true ]] || fail "export_oracle needs rebuild_all"
-          [[ "$DATA_DIR" == /srv/transparent-activity/full-v4/journal ]] ||
+          [[ "$DATA_DIR" == /srv/transparent-activity/full-v5/journal ]] ||
             fail "export_oracle needs the v4 History journal, not $DATA_DIR"
           [[ "$SHARD_DIR" =~ ^/srv/transparent-activity/full-v13/publications/initial-[0-9]+$ ]] ||
             fail "export_oracle needs an initial v13 publication, not $SHARD_DIR"

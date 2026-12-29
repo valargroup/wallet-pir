@@ -212,7 +212,7 @@ concurrency:
 
 env:
   UNIT: transparent-event-ingest
-  DATA_DIR: /srv/transparent-activity/full-v4/journal
+  DATA_DIR: /srv/transparent-activity/full-v5/journal
   BIN: /opt/wallet-pir-tools/releases/${{ github.sha }}/pir-publisher
   SHARD_DIR: /srv/transparent-activity/full-v13/backfill-shards
 

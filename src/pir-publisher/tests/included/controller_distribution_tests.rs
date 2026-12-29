@@ -48,8 +48,13 @@ fn publication(root: &Path) -> (PathBuf, ShardSet) {
 }
 fn publication_fixture(root: &Path, through: u64, bounded: bool) -> (PathBuf, ShardSet) {
     let journal_dir = root.join("journal");
-    let mut journal =
-        EventStore::open(&journal_dir, transparent_filter::MAINNET_GENESIS_DISPLAY, 0).unwrap();
+    let mut journal = PackedJournalStore::open(
+        &journal_dir,
+        transparent_filter::MAINNET_GENESIS_DISPLAY,
+        0,
+        JournalMode::EventsOnly,
+    )
+    .unwrap();
     for h in 0..=through {
         // Keep the occupied recent row used by the independent answer oracle.
         // Full qualification retains the original mixed deployed geometries.
@@ -89,7 +94,7 @@ fn publication_fixture(root: &Path, through: u64, bounded: bool) -> (PathBuf, Sh
             events.push(other);
         }
         journal
-            .append_block(
+            .append_events_block(
                 h,
                 if h == 0 {
                     BlockHash::from_display_hex(transparent_filter::MAINNET_GENESIS_DISPLAY)
@@ -1149,7 +1154,7 @@ async fn full_history_http_holdings_include_archive_runtimes() {
 async fn unified_host_stops_every_product_when_a_publisher_major_changes() {
     use crate::tx_detail::{distribution::Distribution, fixture, publisher::bootstrap};
     use pir_query_server::transparent::history::process::{run, run_with, HistoryProcess};
-    use transparent_shared::journal::events::EventStore;
+    use transparent_shared::journal::packed::PackedJournalStore;
     let root = tempfile::tempdir().unwrap();
 
     // History publisher.
@@ -1189,7 +1194,7 @@ async fn unified_host_stops_every_product_when_a_publisher_major_changes() {
     // Display publisher.
     let journal = root.path().join("journal");
     fixture::write_journal(&journal, 0, 8, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let display_root = root.path().join("display-publisher");
     let initial = bootstrap(&store, &display_root, &fixture::layout(&store, 1, 16), 7).unwrap();
     let node = axum::Router::new().route(
@@ -2590,7 +2595,7 @@ async fn a_restored_publication_goes_live_under_a_newer_revision_than_its_withdr
     assert!(!withdrawn.eligible());
 
     let store = Arc::new(tokio::sync::Mutex::new(
-        EventStore::open_existing(&startup.config.data_dir).unwrap(),
+        PackedJournalStore::open_existing(&startup.config.data_dir).unwrap(),
     ));
     serve_restored(
         &startup.config,

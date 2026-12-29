@@ -5,7 +5,7 @@ use pir_pipeline::publisher::PublicationInput;
 pub(super) struct HistoryPublication {
     pub(super) config: Config,
     pub(super) rpc: NodeClient,
-    pub(super) store: Arc<tokio::sync::Mutex<EventStore>>,
+    pub(super) store: Arc<tokio::sync::Mutex<PackedJournalStore>>,
     pub(super) authority: Authority,
     pub(super) shutdown: pir_pipeline::service::Shutdown,
     pub(super) server: tokio::task::JoinHandle<std::io::Result<()>>,

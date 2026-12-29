@@ -120,27 +120,22 @@ is not repeated. Decoding refuses:
 Input scripts are bounded at 2 MB each and the record at 64 MiB. These are
 ceilings that stop an ingest loudly, not consensus bounds.
 
-`event-ingest --txid-display` (`--txid-display-inputs` is the same flag) writes
-one immutable sidecar per block under `display-v2x/<block hash>.bin`:
-- envelope magic `TPIRTX2X`, a 256 MiB block ceiling and a SHA-256 trailer;
-- the sidecar is synced and linked before its block is appended to the event
-  journal;
+`pir-publisher ingest-events --txid-display` (`--txid-display-inputs` is the
+same flag) opens the v5 packed-segment journal in `full-details` mode and writes
+each block as one Castagnoli CRC32C-checked frame inside
+`segments/seg-NNNNNN.bin`:
+- magic `TPJ5`, a 256 MiB block ceiling, mandatory per-record `tx_index: u16`,
+  a sorted `tx_directory` for `O(log T)` transaction lookups, and extensible
+  TLV fields;
 - inputs come from the previous outputs extraction already resolves for fees
   and spend events, so no lookup is added;
-- each spend event must match its listed input, and every indexable input
-  must have one;
-- extraction also derives each entry, so a source no entry can be made from
-  stops the display ingest. History and filter ingest build no source records,
-  so these ceilings never stop them.
-
-Reading a block's entries rechecks its source records against the recovered
-event projection.
-
-Earlier v1 sidecars (`display-v1/`) are no longer written. They are still read
-for one purpose: the existing history journal keeps the events of scripts above
-the journal's 10,000-byte ceiling in them. `events_at` takes those events from
-a block's v2x sidecar, or else its v1 sidecar, skipping v1 display records
-unread. A v1 journal has no source records and cannot be published as v2.
+- extraction derives every display entry and cross-checks `implied_events`
+  against extracted events before appending, so a source no entry can be made
+  from stops display ingest. History (`events-only`) journals build no source
+  records, so these ceilings never stop them;
+- history events for `full-details` journals derive deterministically from the
+  stored `IndexedDisplayRecord` entries via `implied_events`, eliminating
+  separate `display-v2x/` and `display-index/` per-block sidecar directories.
 
 History publications no longer carry display tables. Three things were
 removed; none was in production use:

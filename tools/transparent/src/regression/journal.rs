@@ -1,19 +1,19 @@
-//! Use the publisher's read-only v4 journal view. The regression reducer
+//! Use the publisher's read-only v5 packed journal view. The regression reducer
 //! computes expected wallet state independently of the wallet client.
-pub use transparent_shared::journal::events::EventStore;
+pub use transparent_shared::journal::packed::PackedJournalStore as EventStore;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use transparent_events::TransparentEvent;
+    use transparent_shared::journal::format::JournalMode;
     use zakura_pir_protocol::transparent::{
         events as transparent_events,
-        filter::{LookupKey, ScriptBytes, PQ_LOOKUP_KEY_BYTES},
+        filter::{BlockHash, LookupKey, ScriptBytes, PQ_LOOKUP_KEY_BYTES},
     };
-    const KEY_KIND_LEGACY: u8 = 0;
-    const KEY_KIND_PQ: u8 = 1;
+
     #[test]
-    fn reads_journal_v4_legacy_and_pq_records_and_rejects_kind_mismatch() {
+    fn reads_journal_v5_legacy_and_pq_records_and_rejects_kind_mismatch() {
         let dir = tempfile::tempdir().unwrap();
         let legacy_event = TransparentEvent::Receive(transparent_events::ReceiveEvent {
             metadata: None,
@@ -36,48 +36,45 @@ mod tests {
             pq: true,
         });
         let pq_key = LookupKey::pq(0, 1, [0x42; 32]);
-        // Use a 34-byte legacy script so flipping the kind byte to KEY_KIND_PQ
-        // exercises the kind/flag invariant rather than failing the length check first.
+        // Use a 34-byte legacy script so pairing it with a PQ event exercises
+        // the kind/flag invariant rather than failing a length check first.
         let legacy_key = LookupKey::Legacy(ScriptBytes::new(vec![0x51; PQ_LOOKUP_KEY_BYTES]));
 
-        let mut records = Vec::new();
-        for (kind, key_bytes, event) in [
-            (KEY_KIND_LEGACY, legacy_key.raw_bytes(), &legacy_event),
-            (KEY_KIND_PQ, pq_key.raw_bytes(), &pq_event),
-        ] {
-            records.push(kind);
-            records.extend_from_slice(&(key_bytes.len() as u32).to_le_bytes());
-            records.extend_from_slice(key_bytes);
-            let encoded = event.to_bytes().unwrap();
-            records.extend_from_slice(&(encoded.len() as u16).to_le_bytes());
-            records.extend_from_slice(&encoded);
-        }
-        std::fs::write(dir.path().join("events.bin"), &records).unwrap();
-        let mut block = vec![0; 32];
-        block.extend_from_slice(&0u64.to_le_bytes());
-        block.extend_from_slice(&2u64.to_le_bytes());
-        std::fs::write(dir.path().join("blocks.bin"), &block).unwrap();
-        std::fs::write(
-            dir.path().join("meta.json"),
-            r#"{"version":4,"genesis_hash":"test","start_height":0}"#,
-        )
-        .unwrap();
-        let mut cp = (records.len() as u64).to_le_bytes().to_vec();
-        cp.extend_from_slice(&48u64.to_le_bytes());
-        cp.extend_from_slice(&1u64.to_le_bytes());
-        std::fs::write(dir.path().join("checkpoint.bin"), cp).unwrap();
+        let mut writer = EventStore::open(dir.path(), "test", 0, JournalMode::EventsOnly).unwrap();
+        writer
+            .append_events_block(
+                0,
+                BlockHash::from_internal_bytes([0; 32]),
+                &[
+                    (legacy_key.clone(), legacy_event),
+                    (pq_key.clone(), pq_event),
+                ],
+            )
+            .unwrap();
+        writer.commit().unwrap();
+        drop(writer);
 
         let store = EventStore::open_existing(dir.path()).unwrap();
         let read = store.events_at(0).unwrap().unwrap();
-        assert_eq!(read, vec![(legacy_key, legacy_event), (pq_key, pq_event)]);
+        assert_eq!(
+            read,
+            vec![(legacy_key.clone(), legacy_event), (pq_key, pq_event)]
+        );
 
-        // Flipping the 34-byte legacy key kind byte to PQ must fail the kind/flag check.
-        let mut corrupted = records;
-        corrupted[0] = KEY_KIND_PQ;
-        std::fs::write(dir.path().join("events.bin"), &corrupted).unwrap();
-        let err = EventStore::open_existing(dir.path())
-            .unwrap()
-            .events_at(0)
+        // Pairing a 34-byte legacy key with a PQ event must fail the kind/flag
+        // check immediately at write time.
+        let mut bad_pq_event = pq_event;
+        if let TransparentEvent::Receive(ref mut recv) = bad_pq_event {
+            recv.height = 1;
+        }
+        let mut bad_writer =
+            EventStore::open(dir.path(), "test", 0, JournalMode::EventsOnly).unwrap();
+        let err = bad_writer
+            .append_events_block(
+                1,
+                BlockHash::from_internal_bytes([1; 32]),
+                &[(legacy_key, bad_pq_event)],
+            )
             .unwrap_err();
         assert!(
             err.to_string().contains("disagrees with event PQ flag"),
