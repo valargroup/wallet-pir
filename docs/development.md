@@ -92,16 +92,17 @@ and the stable fast compile links library tests in a separate command that names
 only those libraries. `--lib` would otherwise still build the empty harnesses.
 The hint command keeps `--lib` beside its own targets so the wallet client stays
 warm. The fixtures command names only the Transparent publisher library. Recovery
-witness packages stay off the stable command. The recovery follow target and the hint command compile in a separate target
-directory so their feature sets cannot rebuild the warm closure. Publisher
-fixtures compile in their own target so recovery-witness unification cannot
-rebuild the chain reader under the fixtures command. A shared diff that
+witness packages stay off the stable command. The recovery follow target,
+publisher fixtures and the hint command compile in a separate target directory
+so their feature sets cannot rebuild the warm closure. A shared diff that
 selects one recovery package still compiles that same recovery command; only
 the selected recovery tests run. Those side compiles
 overlap the stable commands. Recovery keeps two build jobs; fixtures and the
-hint command keep four. After a lockfile change the stable commands rebuild
-first, then the side targets are replaced with those artifacts so the side
-commands do not compile the same third-party crates again. The publisher host and the end-to-end test package use the same fast
+hint command keep four. Fixtures compile before recovery on that side
+target, so the fixtures feature set stays warm. After a lockfile change the
+stable commands rebuild first, then the side target is replaced with those
+artifacts so the side commands do not compile the same third-party crates
+again. The publisher host and the end-to-end test package use the same fast
 compile profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,

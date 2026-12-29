@@ -26,6 +26,7 @@
 //! stable command keeps one chain-reader feature set.
 //! NU9 transaction decoding stays in this reader so every publisher shares it.
 //! Fast feedback rebuilds this reader and its consumers together.
+//! Publisher fixtures compile before recovery on the shared side target.
 #![forbid(unsafe_code)]
 
 mod chain;

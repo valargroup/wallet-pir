@@ -28,6 +28,7 @@ class WorkerRoles(unittest.TestCase):
         # History roles run pir-query-server with inputs kept read-only.
         # The rendered unit must keep that binary and those read-only paths.
         # History workers stay on pir-query-server.
+        # Read-only inputs stay outside the writable state directories.
         for (service, role), settings in SETTINGS.items():
             with self.subTest(service=service):
                 spec = REGISTRY[service]

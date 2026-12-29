@@ -736,10 +736,6 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(refreshed, side)
         self.assertEqual((side / 'release-fast' / '.fingerprint' / 'unit').read_text(), 'stable')
         self.assertFalse((side / fast_build.LOCK_STAMP).exists())
-        fixtures = fast_build.prepare_fixtures_target(env)
-        self.assertEqual(fixtures, root / 'target-fixtures')
-        self.assertEqual((fixtures / 'release-fast' / '.fingerprint' / 'unit').read_text(), 'stable')
-        self.assertNotEqual(fixtures, side)
 
     def test_stable_operator_tests_keep_the_query_server_from_before_the_hint_relink(self):
         root = Path(self.directory.name)

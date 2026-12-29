@@ -231,17 +231,17 @@ second command that links those two harnesses without history and detail.
 Shared features the other roots contribute are pinned there, so those roots
 are not linked again and shared crates are not compiled again. The hint
 command stays off the stable target, so operator tests from the stable
-command keep that command's query-server binary. The hint command compiles in the same separate target directory as the
+command keep that command's query-server binary. Publisher fixture tests
+and the hint command compile in the same separate target directory as the
 recovery follow target, so their feature sets cannot rebuild the warm
-closure. Publisher fixture tests compile in their own target so
-recovery-witness unification cannot rebuild the chain reader under that
-command. A shared diff that selects one recovery package still compiles
+closure. A shared diff that selects one recovery package still compiles
 that same recovery command; only the selected recovery tests run. Those
 side compiles overlap the stable commands. Recovery keeps two
-build jobs; fixtures and the hint command keep four. After a lockfile
-change the stable commands rebuild first, then the side targets are replaced
-with those artifacts so the side commands do not compile the same
-third-party crates again.
+build jobs; fixtures and the hint command keep four. Fixtures compile
+before recovery on that side target, so the fixtures feature set stays
+warm. After a lockfile change the stable commands rebuild first, then the
+side target is replaced with those artifacts so the side commands do not
+compile the same third-party crates again.
 Publisher chain-node fixtures stay
 in qualification. The reader's receiver, status, and RocksDB targets stay in
 full qualification; the reader's Enhance and Transparent targets stay on the
