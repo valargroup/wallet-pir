@@ -9,6 +9,7 @@
 pub mod assignment;
 #[cfg(feature = "benchmarks")]
 pub mod compact_blocks;
+pub mod journal_bench;
 pub mod regression;
 
 use zakura_pir_client::transparent::{engine::store::TableKey, filter::LookupKey};

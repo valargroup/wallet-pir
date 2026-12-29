@@ -44,6 +44,7 @@
       "assignment_planning",
       "compact_export",
       "compact_recovery",
+      "journal_bench",
       "parent_filters",
       "regression_runner",
       "service_tools",
