@@ -8,16 +8,16 @@ use super::metadata::{
 };
 use super::segment::{
     has_any_segment_files, has_sealed_footer_trailer, open_segment_writable, prune_segments_above,
-    read_sealed_segment_footer, seal_segment_file, segment_path, segments_dir,
-    truncate_segment_cow, verify_sealed_segment_file, SegmentReadCache,
+    seal_segment_file, segment_path, segments_dir, truncate_segment_cow,
+    verify_sealed_segment_file, SegmentReadCache,
 };
 use crate::journal::events::{EventStoreError, Refreshed};
 use crate::journal::format::{
     decode_block_display_records, decode_block_events, decode_block_frame,
     decode_block_transaction_by_index, encode_block_frame_with_counts, hash_segment_index_entries,
-    lookup_hash_in_footer, verify_block_frame_identity, BlockFrame, BlockIndexEntry, BlockPayload,
-    CheckpointRecord, IndexedDisplayRecord, JournalMode, RecordExtensions, SegmentHashEntry,
-    BLOCK_INDEX_ENTRY_BYTES, DEFAULT_SEGMENT_BLOCKS,
+    verify_block_frame_identity, BlockFrame, BlockIndexEntry, BlockPayload, CheckpointRecord,
+    IndexedDisplayRecord, JournalMode, RecordExtensions, SegmentHashEntry, BLOCK_INDEX_ENTRY_BYTES,
+    DEFAULT_SEGMENT_BLOCKS,
 };
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -211,19 +211,28 @@ impl PackedJournalStore {
             .truncate(false)
             .open(dir.join(BLOCKS_INDEX_FILE))?;
 
-        // Guard against destructive recovery when `checkpoint.bin` was lost on
-        // a directory that already holds index or segment data.
-        if read_checkpoint_optional(&dir)?.is_none() {
-            let has_data = index.metadata()?.len() > 0 || has_any_segment_files(&dir)?;
-            if has_data {
+        // Guard against destructive recovery when `checkpoint.bin` was lost or
+        // reset to an empty generation-0 record while index or segment data exists.
+        let has_data = index.metadata()?.len() > 0 || has_any_segment_files(&dir)?;
+        match read_checkpoint_optional(&dir)? {
+            None => {
+                if has_data {
+                    return Err(EventStoreError::Invariant(format!(
+                        "{} is missing {CHECKPOINT_FILE} while holding journal data; refusing destructive recovery",
+                        dir.display()
+                    )));
+                }
+                if writable {
+                    write_checkpoint(&dir, CheckpointRecord::default())?;
+                }
+            }
+            Some(cp) if cp.blocks_len == 0 && cp.generation == 0 && has_data => {
                 return Err(EventStoreError::Invariant(format!(
-                    "{} is missing {CHECKPOINT_FILE} while holding journal data; refusing destructive recovery",
+                    "{} has an empty generation-0 {CHECKPOINT_FILE} while holding journal data; refusing destructive recovery",
                     dir.display()
                 )));
             }
-            if writable {
-                write_checkpoint(&dir, CheckpointRecord::default())?;
-            }
+            Some(_) => {}
         }
 
         let writer = lock.map(|lock| WriterState {
@@ -431,20 +440,6 @@ impl PackedJournalStore {
             .map(|(offset, _)| self.meta.start_height + offset as u64)
     }
 
-    /// Binary-searches one sealed segment's on-disk sorted `SegmentFooter` for
-    /// `hash` in `O(log segment_blocks)` without holding a hash map in RAM.
-    pub fn height_by_hash_in_sealed_segment(
-        &self,
-        segment_id: u32,
-        hash: BlockHash,
-    ) -> Result<Option<u64>, EventStoreError> {
-        if segment_id >= self.sealed_segment_count() {
-            return Ok(None);
-        }
-        let footer = read_sealed_segment_footer(&self.dir, segment_id, self.meta.segment_blocks)?;
-        Ok(lookup_hash_in_footer(&footer, hash))
-    }
-
     /// Appends one block to a [`JournalMode::EventsOnly`] journal.
     pub fn append_events_block(
         &mut self,
@@ -603,6 +598,8 @@ impl PackedJournalStore {
                     last_height,
                     prev_frames_len,
                     index_blake3,
+                    &self.blocks[first_ord..=last_ord],
+                    self.meta.mode,
                     hashes,
                     rolling_hasher,
                 )
@@ -950,6 +947,18 @@ impl PackedJournalStore {
             )));
         }
 
+        let segment_entries = self.blocks.get(first_ord..=last_ord).ok_or_else(|| {
+            EventStoreError::Invariant(format!(
+                "missing blocks.idx slice for sealed segment {seg_id}"
+            ))
+        })?;
+        let expected_index_blake3 = hash_segment_index_entries(segment_entries);
+        if footer.index_blake3 != expected_index_blake3 {
+            return Err(EventStoreError::Invariant(format!(
+                "sealed segment {seg_id} blocks.idx BLAKE3 digest mismatch"
+            )));
+        }
+
         for hash_entry in &footer.hashes {
             let indexed = self.block_at(hash_entry.height).ok_or_else(|| {
                 EventStoreError::Invariant(format!(
@@ -1013,6 +1022,12 @@ impl PackedJournalStore {
                     if records.len() as u32 != entry.record_count {
                         return Err(EventStoreError::Invariant(format!(
                             "active tail record count mismatch at height {height}"
+                        )));
+                    }
+                    let events = decode_block_events(&bytes)?;
+                    if events.len() as u32 != entry.event_count {
+                        return Err(EventStoreError::Invariant(format!(
+                            "active tail event count mismatch at height {height}"
                         )));
                     }
                 }

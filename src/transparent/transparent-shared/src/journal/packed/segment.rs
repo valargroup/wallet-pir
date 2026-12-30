@@ -4,9 +4,9 @@
 use super::metadata::SEGMENTS_DIR;
 use crate::journal::events::EventStoreError;
 use crate::journal::format::{
-    decode_segment_footer_parts, encode_segment_footer_with_hasher, SegmentFooter,
-    SegmentHashEntry, FOOTER_HEADER_BYTES, HASH_ENTRY_BYTES, SEGMENT_FOOTER_MAGIC,
-    SEGMENT_FOOTER_TRAILER_BYTES,
+    decode_segment_footer_parts, encode_segment_footer_with_hasher, verify_block_frame_identity,
+    BlockIndexEntry, JournalMode, SegmentFooter, SegmentHashEntry, FOOTER_HEADER_BYTES,
+    HASH_ENTRY_BYTES, SEGMENT_FOOTER_MAGIC, SEGMENT_FOOTER_TRAILER_BYTES,
 };
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -133,10 +133,61 @@ pub(super) fn has_sealed_footer_trailer(file: &File) -> std::io::Result<bool> {
     Ok(magic == SEGMENT_FOOTER_MAGIC)
 }
 
+/// Streams every frame in `[0..frames_len]`, verifying each frame's CRC-32C and
+/// `(height, block_hash, mode)` identity before feeding its bytes into `BLAKE3`.
+///
+/// Used when sealing falls back to reading from disk (after a restart or
+/// rollback mid-segment) so a corrupted unsealed tail frame can never be baked
+/// into a valid sealed-segment `BLAKE3` digest.
+fn verify_and_hash_segment_frames(
+    file: &File,
+    segment_id: u32,
+    first_height: u64,
+    entries: &[BlockIndexEntry],
+    mode: JournalMode,
+    frames_len: u64,
+) -> Result<blake3::Hasher, EventStoreError> {
+    let mut hasher = blake3::Hasher::new();
+    let mut expected_offset = 0u64;
+    let mut frame_buf = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let height = first_height + idx as u64;
+        if entry.segment_id != segment_id {
+            return Err(EventStoreError::Invariant(format!(
+                "segment {segment_id} entry at height {height} references segment {}",
+                entry.segment_id
+            )));
+        }
+        if entry.frame_offset != expected_offset {
+            return Err(EventStoreError::Invariant(format!(
+                "segment {segment_id} frame gap or overlap at height {height}: expected offset {expected_offset}, got {}",
+                entry.frame_offset
+            )));
+        }
+        let frame_len = usize::try_from(entry.frame_len)
+            .map_err(|_| EventStoreError::Invariant("frame length overflow".into()))?;
+        frame_buf.resize(frame_len, 0);
+        file.read_exact_at(&mut frame_buf, entry.frame_offset)?;
+        verify_block_frame_identity(&frame_buf, height, entry.block_hash, mode)?;
+        hasher.update(&frame_buf);
+        expected_offset = expected_offset
+            .checked_add(u64::from(entry.frame_len))
+            .ok_or_else(|| EventStoreError::Invariant("segment frame extent overflow".into()))?;
+    }
+    if expected_offset != frames_len {
+        return Err(EventStoreError::Invariant(format!(
+            "segment {segment_id} verified frame extent {expected_offset} disagrees with frames_len {frames_len}"
+        )));
+    }
+    Ok(hasher)
+}
+
 /// Seals a completed segment by appending the sorted-hash `SegmentFooter` and
 /// syncing the file to disk. Uses the writer's incremental rolling `BLAKE3`
 /// hasher when available to avoid re-reading the segment from disk; falls back
-/// to streaming `[0..frames_len]` in bounded 64 KiB chunks otherwise.
+/// to reading and CRC/identity-checking every frame in `[0..frames_len]`
+/// before hashing otherwise.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn seal_segment_file(
     file: &mut File,
     segment_id: u32,
@@ -144,6 +195,8 @@ pub(super) fn seal_segment_file(
     last_height: u64,
     frames_len: u64,
     index_blake3: [u8; 32],
+    entries: &[BlockIndexEntry],
+    mode: JournalMode,
     hashes: Vec<SegmentHashEntry>,
     rolling_hasher: Option<blake3::Hasher>,
 ) -> Result<[u8; 32], EventStoreError> {
@@ -152,7 +205,14 @@ pub(super) fn seal_segment_file(
     }
     let hasher = match rolling_hasher {
         Some(hasher) => hasher,
-        None => hash_file_prefix(file, frames_len)?,
+        None => verify_and_hash_segment_frames(
+            file,
+            segment_id,
+            first_height,
+            entries,
+            mode,
+            frames_len,
+        )?,
     };
     let (footer_bytes, digest) = encode_segment_footer_with_hasher(
         segment_id,
@@ -166,51 +226,6 @@ pub(super) fn seal_segment_file(
     file.write_all(&footer_bytes)?;
     file.sync_all()?;
     Ok(digest)
-}
-
-/// Reads and validates the `SegmentFooter` of a sealed segment without
-/// re-hashing all frame bytes (suitable for O(log N) binary hash lookups).
-pub(super) fn read_sealed_segment_footer(
-    root: &Path,
-    segment_id: u32,
-    max_segment_blocks: u64,
-) -> Result<SegmentFooter, EventStoreError> {
-    let file = File::open(segment_path(root, segment_id))?;
-    let file_len = file.metadata()?.len();
-    let min_len = (SEGMENT_FOOTER_TRAILER_BYTES + FOOTER_HEADER_BYTES) as u64;
-    if file_len < min_len {
-        return Err(EventStoreError::Invariant(format!(
-            "segment file {segment_id} is too short for a sealed footer"
-        )));
-    }
-    let trailer_start = file_len - SEGMENT_FOOTER_TRAILER_BYTES as u64;
-    let mut trailer = [0u8; SEGMENT_FOOTER_TRAILER_BYTES];
-    file.read_exact_at(&mut trailer, trailer_start)?;
-    let body_len = u32::from_le_bytes(trailer[0..4].try_into().expect("4 bytes")) as u64;
-    let max_body_len = max_segment_blocks
-        .checked_mul(HASH_ENTRY_BYTES as u64)
-        .and_then(|n| n.checked_add(FOOTER_HEADER_BYTES as u64))
-        .ok_or_else(|| EventStoreError::Invariant("segment footer size bound overflow".into()))?;
-    if body_len > max_body_len {
-        return Err(EventStoreError::Invariant(format!(
-            "segment {segment_id} footer length {body_len} exceeds geometry bound {max_body_len}"
-        )));
-    }
-    let body_start = trailer_start.checked_sub(body_len).ok_or_else(|| {
-        EventStoreError::Invariant(format!(
-            "segment {segment_id} footer length exceeds segment size"
-        ))
-    })?;
-    let mut body = vec![0u8; body_len as usize];
-    file.read_exact_at(&mut body, body_start)?;
-    let footer = decode_segment_footer_parts(&body, &trailer)?;
-    if footer.segment_id != segment_id {
-        return Err(EventStoreError::Invariant(format!(
-            "segment file {segment_id} carries footer for segment {}",
-            footer.segment_id
-        )));
-    }
-    Ok(footer)
 }
 
 /// Streams a sealed segment file through `BLAKE3` in bounded chunks, verifies
