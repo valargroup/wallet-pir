@@ -89,7 +89,7 @@ pub(super) async fn handle_discovery_chunk(
 }
 
 /// Serves `GET /discovery/v1/spill/:spill_sha256` with the immutable canonical public
-/// spill file (`spill_entries_count * 1,768 B`), returning `400` for malformed hex,
+/// spill file (`spill_entries_count * 1,858 B`), returning `400` for malformed hex,
 /// `409` for evicted/unknown spill digests, or `503` while catching up.
 pub(super) async fn handle_discovery_spill(
     State(host): State<IronwoodHost>,
