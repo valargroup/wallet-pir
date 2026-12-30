@@ -26,8 +26,8 @@ pub use frame::{
 };
 pub use segment_footer::{
     decode_segment_footer, decode_segment_footer_parts, encode_segment_footer,
-    encode_segment_footer_with_hasher, lookup_hash_in_footer, verify_segment_footer,
-    FOOTER_HEADER_BYTES, HASH_ENTRY_BYTES,
+    encode_segment_footer_with_hasher, hash_segment_index_entries, lookup_hash_in_footer,
+    verify_segment_footer, FOOTER_HEADER_BYTES, HASH_ENTRY_BYTES,
 };
 pub use types::{
     BlockFrame, BlockIndexEntry, BlockPayload, CheckpointRecord, IndexedDisplayRecord, JournalMode,

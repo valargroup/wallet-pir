@@ -7,6 +7,7 @@
 //! [segment_id: u32]
 //! [first_height: u64]
 //! [last_height: u64]
+//! [index_blake3: 32B]   // BLAKE3 over this segment's contiguous slice of blocks.idx entries
 //! [entry_count: u32]
 //! [sorted_hashes: entry_count * (block_hash[32] || height u64)]
 //! [footer_body_len: u32]
@@ -15,13 +16,25 @@
 //! ```
 
 use super::types::{
-    SegmentFooter, SegmentHashEntry, SEGMENT_FOOTER_MAGIC, SEGMENT_FOOTER_TRAILER_BYTES,
+    BlockIndexEntry, SegmentFooter, SegmentHashEntry, SEGMENT_FOOTER_MAGIC,
+    SEGMENT_FOOTER_TRAILER_BYTES,
 };
 use crate::journal::events::EventStoreError;
 use zakura_pir_protocol::transparent::filter::BlockHash;
 
-pub const FOOTER_HEADER_BYTES: usize = 4 + 8 + 8 + 4;
+pub const FOOTER_HEADER_BYTES: usize = 4 + 8 + 8 + 32 + 4;
 pub const HASH_ENTRY_BYTES: usize = 32 + 8;
+
+/// Computes the canonical `BLAKE3` digest over a segment's contiguous slice of
+/// `blocks.idx` entries so sealed-segment verification covers `frame_offset`,
+/// `frame_len`, `event_count`, and `record_count` without decoding every frame.
+pub fn hash_segment_index_entries(entries: &[BlockIndexEntry]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    for entry in entries {
+        hasher.update(&entry.encode());
+    }
+    hasher.finalize().into()
+}
 
 fn malformed(reason: &str) -> EventStoreError {
     EventStoreError::Invariant(format!("invalid v5 segment footer: {reason}"))
@@ -34,6 +47,7 @@ pub fn encode_segment_footer_with_hasher(
     segment_id: u32,
     first_height: u64,
     last_height: u64,
+    index_blake3: [u8; 32],
     mut hashes: Vec<SegmentHashEntry>,
     mut frame_hasher: blake3::Hasher,
 ) -> Result<(Vec<u8>, [u8; 32]), EventStoreError> {
@@ -74,6 +88,7 @@ pub fn encode_segment_footer_with_hasher(
     body.extend_from_slice(&segment_id.to_le_bytes());
     body.extend_from_slice(&first_height.to_le_bytes());
     body.extend_from_slice(&last_height.to_le_bytes());
+    body.extend_from_slice(&index_blake3);
     body.extend_from_slice(&(hashes.len() as u32).to_le_bytes());
     for entry in &hashes {
         body.extend_from_slice(&entry.block_hash);
@@ -100,12 +115,20 @@ pub fn encode_segment_footer(
     segment_id: u32,
     first_height: u64,
     last_height: u64,
+    index_blake3: [u8; 32],
     hashes: Vec<SegmentHashEntry>,
     segment_frames_bytes: &[u8],
 ) -> Result<(Vec<u8>, [u8; 32]), EventStoreError> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(segment_frames_bytes);
-    encode_segment_footer_with_hasher(segment_id, first_height, last_height, hashes, hasher)
+    encode_segment_footer_with_hasher(
+        segment_id,
+        first_height,
+        last_height,
+        index_blake3,
+        hashes,
+        hasher,
+    )
 }
 
 /// Decodes and validates a segment footer from its separated `body` and 44-byte
@@ -127,7 +150,8 @@ pub fn decode_segment_footer_parts(
     let segment_id = u32::from_le_bytes(body[0..4].try_into().expect("4 bytes"));
     let first_height = u64::from_le_bytes(body[4..12].try_into().expect("8 bytes"));
     let last_height = u64::from_le_bytes(body[12..20].try_into().expect("8 bytes"));
-    let count = u32::from_le_bytes(body[20..24].try_into().expect("4 bytes")) as usize;
+    let index_blake3: [u8; 32] = body[20..52].try_into().expect("32 bytes");
+    let count = u32::from_le_bytes(body[52..56].try_into().expect("4 bytes")) as usize;
     let expected_body_len = count
         .checked_mul(HASH_ENTRY_BYTES)
         .and_then(|n| FOOTER_HEADER_BYTES.checked_add(n))
@@ -170,6 +194,7 @@ pub fn decode_segment_footer_parts(
         segment_id,
         first_height,
         last_height,
+        index_blake3,
         hashes,
         blake3_digest,
     })
@@ -236,12 +261,15 @@ mod tests {
                 height: 102,
             },
         ];
-        let (footer_bytes, digest) = encode_segment_footer(0, 100, 102, entries, frames).unwrap();
+        let index_blake3 = [0xab; 32];
+        let (footer_bytes, digest) =
+            encode_segment_footer(0, 100, 102, index_blake3, entries, frames).unwrap();
         let mut full_segment = frames.to_vec();
         full_segment.extend_from_slice(&footer_bytes);
 
         let verified = verify_segment_footer(&full_segment).unwrap();
         assert_eq!(verified.blake3_digest, digest);
+        assert_eq!(verified.index_blake3, index_blake3);
         assert_eq!(
             lookup_hash_in_footer(&verified, BlockHash::from_internal_bytes([0x10; 32])),
             Some(101)
@@ -269,13 +297,14 @@ mod tests {
                 height: 100,
             },
         ];
-        assert!(encode_segment_footer(0, 100, 101, dup_entries, frames).is_err());
+        assert!(encode_segment_footer(0, 100, 101, [0x11; 32], dup_entries, frames).is_err());
 
         // Also verify decode rejects a manually constructed footer with duplicate heights.
         let mut body = Vec::new();
         body.extend_from_slice(&0u32.to_le_bytes());
         body.extend_from_slice(&100u64.to_le_bytes());
         body.extend_from_slice(&101u64.to_le_bytes());
+        body.extend_from_slice(&[0x11; 32]);
         body.extend_from_slice(&2u32.to_le_bytes());
         body.extend_from_slice(&[0x10; 32]);
         body.extend_from_slice(&100u64.to_le_bytes());
