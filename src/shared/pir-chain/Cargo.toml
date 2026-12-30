@@ -16,7 +16,7 @@ default = []
 transparent = []
 enhance = []
 status = []
-## NU9 Ironwood Variant 2 delivery decoding for PKI registration and payment discovery.
+## NU9 Hinoki Ironwood JoinSplit `(4, 1)` delivery decoding for PKI registration and payment discovery.
 ironwood = []
 ## Receiver indexing; it checks Ironwood tree roots with Orchard's field encoding.
 receiver = ["dep:zakura-pir-protocol", "dep:orchard"]
