@@ -174,14 +174,6 @@ mod tests {
             zcash_transaction_wire::TransactionView::parse_prefix_with_pq_shielded(payment)
                 .unwrap();
         assert!(rest.is_empty());
-        let first_cmx = *joinsplit
-            .v7()
-            .unwrap()
-            .ironwood_joinsplit()
-            .unwrap()
-            .joinsplits[0]
-            .outputs[0]
-            .cmx;
         let mut merkle = Sha256::new();
         merkle.update(coinbase.txid());
         merkle.update(joinsplit.txid());
@@ -193,7 +185,10 @@ mod tests {
         let mut counts = [0, 0, 7];
         let compact = block.compact(9, &mut counts).unwrap();
         assert_eq!(compact.transactions[1].ironwood_actions.len(), 2);
-        assert_eq!(compact.transactions[1].ironwood_actions[0].cmx, first_cmx);
+        assert_eq!(
+            compact.transactions[1].ironwood_actions[0].cmx,
+            payment[374..406]
+        );
         assert_eq!(compact.ironwood_tree_size, 9);
         assert_eq!(counts[2], 9);
     }

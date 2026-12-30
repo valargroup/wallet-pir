@@ -93,8 +93,8 @@ pub enum ProtocolError {
         entries_count: u32,
     },
 
-    /// Discovery row count exceeded `DISCOVERY_ROW_ENTRIES_COUNT_MAX` (`3`).
-    #[error("invalid discovery row entries count {entries_count} (max 3)")]
+    /// Discovery row count exceeded `DISCOVERY_ROW_ENTRIES_COUNT_MAX` (`4`).
+    #[error("invalid discovery row entries count {entries_count} (max 4)")]
     InvalidDiscoveryRowCount {
         /// Observed out-of-range discovery row occupancy count.
         entries_count: u32,
@@ -160,8 +160,8 @@ pub enum ProtocolError {
         reason: &'static str,
     },
 
-    /// NU9 Ironwood opaque payload length violated `payload_len == OPAQUE_PAYLOAD_LEN (1,952)`.
-    #[error("invalid NU9 opaque payload length {payload_len} (must be 1952)")]
+    /// NU9 Ironwood opaque payload length violated `payload_len == OPAQUE_PAYLOAD_LEN (1,690)`.
+    #[error("invalid NU9 opaque payload length {payload_len} (must be 1690)")]
     InvalidOpaquePayloadLength {
         /// Observed invalid opaque payload entry length.
         payload_len: u32,

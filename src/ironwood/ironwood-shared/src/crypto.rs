@@ -56,7 +56,7 @@ pub struct EnhancePirHandoff {
     pub ephemeral_key: [u8; 32],
     /// Compact `encCiphertext[0..52]` prefix (52 bytes).
     pub enc_ciphertext_prefix: [u8; COMPACT_CIPHERTEXT_PREFIX_BYTES as usize],
-    /// Verbatim `1,600 B` opaque payload (`kem_ct(1,568) || tag(32)`).
+    /// Verbatim `1,690 B` opaque payload (`compact_kemeleon_ct(1,658) || tag(32)`).
     pub opaque_payload: [u8; DISCOVERY_ACTION_BYTES as usize],
     /// `BLAKE2b-256("ZTxIdIrnPaylLeaf", opaque_payload)`.
     pub payload_leaf_hash: [u8; 32],
@@ -77,10 +77,10 @@ pub struct HybridNoteActionContext<'a> {
 }
 
 /// Authenticated result returned when direct ML-KEM trial decryption succeeds on a fixed
-/// `1,600`-byte opaque action payload.
+/// `1,690`-byte opaque output payload.
 #[derive(Clone, Eq, PartialEq)]
 pub struct DirectTrialDecryption {
-    /// 32-byte ML-KEM-1024 shared secret from decapsulating `opaque_payload[0..1568]`.
+    /// 32-byte ML-KEM-1024 shared secret from decoding and decapsulating `opaque_payload[0..1658]`.
     pub kem_shared_secret: [u8; KEM_SHARED_SECRET_BYTES as usize],
     /// 32-byte hybrid note key `K = BLAKE2b-256("ZcashIwDlvHybKDF", ...)`.
     pub note_key: [u8; 32],
@@ -253,8 +253,11 @@ pub fn derive_bound_hybrid_note_key(
 // Direct ML-KEM trial decryption
 // ---------------------------------------------------------------------------
 
-/// Extracts the leading 1,568-byte ML-KEM-1024 ciphertext (`opaque_payload[0..1568]`)
-/// from a fixed `1,600`-byte opaque payload without copying.
+/// Extracts the leading 1,658-byte compact Kemeleon-encoded ML-KEM-1024 ciphertext
+/// (`opaque_payload[0..1658]`) from a fixed `1,690`-byte opaque payload without copying.
+///
+/// Recipients decode this compact Kemeleon ciphertext (`common` `kemeleon::decode_compact`)
+/// to a raw 1,568-byte ML-KEM-1024 ciphertext before decapsulation.
 pub fn extract_trial_kem_ciphertext(
     opaque_payload: &[u8],
 ) -> Option<&[u8; KEM_CIPHERTEXT_BYTES as usize]> {
@@ -267,7 +270,7 @@ pub fn extract_trial_kem_ciphertext(
 }
 
 /// Derives `(kem_shared_secret, note_key)` for direct ML-KEM trial decryption of any fixed
-/// `1,600`-byte `opaque_payload` (`kem_ct(1,568) || aux(32)`).
+/// `1,690`-byte `opaque_payload` (`compact_kemeleon_ct(1,658) || aux(32)`).
 pub fn derive_trial_hybrid_note_key<F>(
     context: &HybridNoteActionContext<'_>,
     opaque_payload: &[u8],

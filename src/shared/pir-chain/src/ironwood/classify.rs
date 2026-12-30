@@ -1,6 +1,5 @@
-//! Typed classification of fixed `1,952`-byte NU9 Ironwood opaque action payloads into
-//! `ZKR1` PKI registrations and non-`"ZKR1"` Payment Discovery payloads (`1,920 B` Kemeleon
-//! ML-KEM-1024 ciphertext + `32 B` `tag_0` discovery key).
+//! Typed classification of fixed `1,690`-byte NU9 Hinoki `IronwoodJoinSplit` opaque
+//! output payloads into `ZKR1` PKI registrations and non-`"ZKR1"` Payment Discovery payloads.
 
 use super::fips203::validate_fips203_ek;
 use super::{
@@ -10,16 +9,16 @@ use super::{
     RegistrationPayload,
 };
 
-/// Classifies one raw opaque action payload as a `ZKR1` PKI key registration payload.
+/// Classifies one raw opaque output payload as a `ZKR1` PKI key registration payload.
 ///
 /// Classification rules:
 /// - Entries shorter than 4 bytes or not starting with ASCII `"ZKR1"` return
 ///   [`RegistrationParseOutcome::Ignored`].
-/// - `"ZKR1"` entries whose length differs from 1,600 bytes return
+/// - `"ZKR1"` entries whose length differs from 1,690 bytes return
 ///   [`RegistrationParseOutcome::Malformed`] with [`MalformedRegistrationReason::InvalidLength`].
-/// - 1,600-byte `"ZKR1"` entries whose trailing 28 bytes are not all `0x00` return
+/// - 1,690-byte `"ZKR1"` entries whose trailing 118 bytes are not all `0x00` return
 ///   [`RegistrationParseOutcome::Malformed`] with [`MalformedRegistrationReason::NonZeroPadding`].
-/// - 1,600-byte zero-padded `"ZKR1"` entries are checked under FIPS 203 § 7.2 via
+/// - 1,690-byte zero-padded `"ZKR1"` entries are checked under FIPS 203 § 7.2 via
 ///   [`validate_fips203_ek`], returning [`RegistrationParseOutcome::Valid`] on success or
 ///   [`RegistrationParseOutcome::Malformed`] with
 ///   [`MalformedRegistrationReason::InvalidFips203Modulus`] on failure.
@@ -78,11 +77,11 @@ pub fn extract_registrations(
     (registrations, malformed_count)
 }
 
-/// Parses one fixed Payment Discovery payload (`1,600` bytes: `kem_ct(1,568) || tag(32)`,
+/// Parses one fixed Payment Discovery payload (`1,690` bytes: `compact_kemeleon_ct(1,658) || tag(32)`,
 /// not prefixed with `"ZKR1"`) and stamps it with canonical coordinates, global
-/// commitment-tree `action_pos`, and 148-byte compact action fields.
+/// commitment-tree `action_pos`, and 148-byte compact output fields.
 ///
-/// Returns `None` for any payload whose length is not exactly 1,600 bytes or that begins
+/// Returns `None` for any payload whose length is not exactly 1,690 bytes or that begins
 /// with `"ZKR1"` (ensuring valid and malformed `"ZKR1"` entries are never indexed as
 /// discovery).
 #[allow(clippy::too_many_arguments)]
@@ -114,15 +113,15 @@ pub fn parse_discovery_payload(
         enc_ciphertext_prefix,
         kem_ciphertext: opaque_payload[..ciphertext_end]
             .try_into()
-            .expect("discovery kem_ct is 1,920 bytes"),
+            .expect("discovery kem_ct is 1,658 bytes"),
         tag: opaque_payload[ciphertext_end..]
             .try_into()
             .expect("discovery tag is 32 bytes"),
     })
 }
 
-/// Extracts all fixed 1,600-byte non-`"ZKR1"` Payment Discovery entries from canonical raw
-/// opaque payload actions, preserving input order and excluding all `"ZKR1"`-prefixed
+/// Extracts all fixed 1,690-byte non-`"ZKR1"` Payment Discovery entries from canonical raw
+/// opaque payload outputs, preserving input order and excluding all `"ZKR1"`-prefixed
 /// entries (both valid and malformed).
 pub fn extract_discoveries(actions: &[RawOpaquePayloadAction]) -> Vec<DiscoveryPayload> {
     actions

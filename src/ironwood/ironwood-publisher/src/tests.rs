@@ -438,8 +438,8 @@ fn discovery_bucket_segments_overflow_reorg_and_genesis_parity() {
     let built_a = live.build_span_tables(0).unwrap();
     assert_eq!(built_a.n_buckets, 1);
     assert_eq!(built_a.segments.len(), 1);
-    assert_eq!(built_a.pir_entries_count, 3);
-    assert_eq!(built_a.spill_entries_count, 6);
+    assert_eq!(built_a.pir_entries_count, 4);
+    assert_eq!(built_a.spill_entries_count, 5);
     assert_eq!(built_a.entries_count, 9);
 
     // Reorg back to 50 -> rolls back to 6 entries and closes catch-up gate.
@@ -469,8 +469,8 @@ fn discovery_bucket_segments_overflow_reorg_and_genesis_parity() {
     assert_eq!(live.running_hash(), fresh.running_hash());
     assert_eq!(live_built.segments.len(), 1);
     assert_eq!(live_built, fresh_built);
-    assert_eq!(live_built.pir_entries_count, 3);
-    assert_eq!(live_built.spill_entries_count, 4);
+    assert_eq!(live_built.pir_entries_count, 4);
+    assert_eq!(live_built.spill_entries_count, 3);
 
     assert!(matches!(
         live.reorg_to(52),
@@ -899,17 +899,8 @@ mod chain_tests {
             data_tables_capacity_max: None,
             discovery_epochs_capacity_max: None,
             native_p8: false,
-            grpc_url: None,
         };
         valid.validate().unwrap();
-
-        let mut with_grpc = valid.clone();
-        with_grpc.grpc_url = Some("https://nu9-devnet.valargroup.dev".to_owned());
-        with_grpc.validate().unwrap();
-
-        let mut bad_grpc = valid.clone();
-        bad_grpc.grpc_url = Some("ftp://invalid.example".to_owned());
-        assert!(bad_grpc.validate().is_err());
 
         let mut relative_dir = valid.clone();
         relative_dir.data_dir = "relative/path".into();
@@ -999,8 +990,8 @@ mod chain_tests {
         let active_disc = coord.store().active_discovery().unwrap();
         let ep0 = &active_disc.epochs[0].descriptor;
         assert_eq!(ep0.entries_count, 33);
-        assert_eq!(ep0.pir_entries_count, 3);
-        assert_eq!(ep0.spill_entries_count, 30);
+        assert_eq!(ep0.pir_entries_count, 4);
+        assert_eq!(ep0.spill_entries_count, 29);
         assert!(active_disc.epochs[0].spill_object.is_some());
 
         // 3. Shorter canonical fork rollback clears catch-up and publishes at tip 106 (PIR-M3).
@@ -1050,110 +1041,5 @@ mod chain_tests {
         assert!(err.is_err());
         assert!(!coord.store().is_registry_catching_up());
         assert!(coord.store().is_discovery_catching_up());
-    }
-
-    #[tokio::test]
-    async fn ingests_real_nu9_devnet_hinoki_tx_into_discovery_pir_keyed_on_tag0() {
-        use ironwood_shared::pir::{MockPirBackend, PirBackend};
-        use ironwood_shared::{
-            encode_discovery_reply_frame, parse_discovery_query_frame, DiscoveryScanVerifier,
-            DiscoveryTag, QueryScratchPool,
-        };
-        use zakura_server_chain::ironwood::{
-            build_block_payloads_from_compact, decode_compact_block,
-            decode_raw_transaction_ironwood_bundle, DecodedCompactBlock,
-        };
-
-        let compact = decode_compact_block(include_bytes!(
-            "../../../shared/pir-chain/tests/nu9-devnet-block-4795922.compact.bin"
-        ))
-        .unwrap();
-        let raw_tx = include_bytes!("../../../shared/pir-chain/tests/nu9-devnet-tx-4795922-1.bin");
-        let decoded_tx = decode_raw_transaction_ironwood_bundle(raw_tx).unwrap();
-
-        let single_tx_compact = DecodedCompactBlock {
-            height: compact.height,
-            hash: compact.hash,
-            prev_hash: compact.prev_hash,
-            ironwood_tree_size: Some(1_702_590),
-            vtx: vec![compact.vtx[0].clone()],
-        };
-        let mut raw_map = HashMap::new();
-        raw_map.insert(decoded_tx.txid, raw_tx.to_vec());
-        let devnet_block = build_block_payloads_from_compact(&single_tx_compact, &raw_map).unwrap();
-        assert_eq!(devnet_block.discoveries.len(), 2);
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = IronwoodPublicationStore::open(dir.path()).unwrap();
-        let reg = RegistryPublisher::new(RegistryConfig::unbounded(
-            "test",
-            TEST_GENESIS,
-            compact.height,
-        ))
-        .unwrap();
-        let disc =
-            DiscoveryPublisher::new(DiscoveryConfig::unbounded(TEST_GENESIS, compact.height))
-                .unwrap();
-        let mut coord = IronwoodChainCoordinator::new(
-            reg,
-            disc,
-            IronwoodPirEngine::mock(PirDomain::Registry, TEST_GENESIS),
-            IronwoodPirEngine::mock(PirDomain::Discovery, TEST_GENESIS),
-            store,
-        );
-
-        let source = MockChainSource::new();
-        let expected_tag0 = DiscoveryTag::from_bytes(devnet_block.discoveries[0].tag);
-        let expected_tag1 = DiscoveryTag::from_bytes(devnet_block.discoveries[1].tag);
-        let expected_ct0 = devnet_block.discoveries[0].kem_ciphertext;
-        let expected_pos0 = devnet_block.discoveries[0].action_pos;
-        source.put(devnet_block);
-
-        let out = coord
-            .sync_to_tip(&source, compact.height + 2)
-            .await
-            .unwrap();
-        assert!(!out.discovery_catching_up);
-        assert!(out.discovery_published);
-
-        let active = coord.store().active_discovery().unwrap();
-        let dmap = &active.map;
-        assert_eq!(dmap.anchor_height, compact.height);
-        assert_eq!(dmap.total_entries_count, 2);
-
-        let backend = MockPirBackend::discovery(TEST_GENESIS);
-        let verifier = DiscoveryScanVerifier::new(TEST_GENESIS, backend.clone());
-        let pending = verifier
-            .prepare_bucket_lookups(dmap, 0, expected_tag0)
-            .unwrap();
-        assert_eq!(pending.len(), 1);
-
-        let seg = &active.epochs[0].segments[0];
-        let rows = coord.store().read_object(&seg.rows_object).unwrap();
-        let public = coord.store().read_object(&seg.setup_object).unwrap();
-        let row_counts: &[u8; ironwood_shared::TABLE_ROWS_COUNT as usize] =
-            seg.row_counts.as_slice().try_into().unwrap();
-        let prepared = backend.prepare_discovery_table(&rows, row_counts).unwrap();
-        let (hdr, raw_q) =
-            parse_discovery_query_frame(&pending[0].request_frame, pending[0].session_id())
-                .unwrap();
-        let pool = QueryScratchPool::new(1).unwrap();
-        let mut scratch = pool.try_acquire().unwrap();
-        let raw_rep = backend
-            .evaluate_query(&prepared.data, raw_q, scratch.as_mut_slice())
-            .unwrap();
-        let reply = encode_discovery_reply_frame(&hdr, &raw_rep).unwrap();
-        let found = verifier
-            .complete_bucket_lookups(
-                &pending,
-                &[(public.as_slice(), reply.as_slice())],
-                expected_tag0,
-            )
-            .unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].tag, expected_tag0);
-        assert_eq!(found[0].kem_ciphertext, expected_ct0);
-        assert_eq!(found[0].action_pos, expected_pos0);
-        assert_ne!(expected_tag0, expected_tag1);
     }
 }

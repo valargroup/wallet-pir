@@ -19,7 +19,7 @@ pub const fn discovery_running_hash_initial() -> [u8; 32] {
 }
 
 /// Computes the next sequential Payment Discovery `running_hash` by absorbing one
-/// accepted `1,768 B` [`DiscoveryEntry`].
+/// accepted `1,858 B` [`DiscoveryEntry`].
 pub fn discovery_running_hash_update(prev: &[u8; 32], entry: &DiscoveryEntry) -> [u8; 32] {
     let encoded = entry.to_bytes();
     let mut hasher = Sha256::new();
@@ -46,7 +46,7 @@ pub struct DiscoveryBlockAction<'a> {
     pub ephemeral_key: [u8; 32],
     /// Compact `encCiphertext[0..52]` prefix (52 bytes).
     pub enc_ciphertext_prefix: [u8; COMPACT_CIPHERTEXT_PREFIX_BYTES as usize],
-    /// Raw opaque payload bytes (fixed `1,600` bytes).
+    /// Raw opaque payload bytes (fixed `1,690` bytes).
     pub opaque_bytes: &'a [u8],
 }
 
@@ -56,7 +56,7 @@ pub struct DiscoveryBlockAction<'a> {
 pub struct DiscoveryConfig {
     /// 32-byte genesis block hash in protocol byte order scoping placement hashing.
     pub genesis_hash: [u8; 32],
-    /// Consensus activation height for fixed `1,600 B` non-`"ZKR1"` discovery payloads.
+    /// Consensus activation height for fixed `1,690 B` non-`"ZKR1"` discovery payloads.
     pub activation_height: u32,
     /// Optional maximum number of adaptive spans (`None` = dynamic growth).
     pub epochs_capacity_max: Option<u32>,
@@ -119,7 +119,7 @@ pub struct DiscoveryIngestOutcome {
     pub height: u32,
     /// Active adaptive span identifier covering `height`, or `None` pre-activation.
     pub epoch_id: Option<u32>,
-    /// Valid `1,600 B` discovery entries accepted into the active span.
+    /// Valid `1,690 B` discovery entries accepted into the active span.
     pub accepted_entries_count: u32,
     /// Zero-tag or otherwise malformed discovery entries rejected in this block.
     pub malformed_actions_count: u32,
@@ -157,7 +157,7 @@ pub struct BuiltDiscoverySpan {
     pub pir_entries_count: u32,
     /// Entries stored inside the canonical public spill file.
     pub spill_entries_count: u32,
-    /// Encoded canonical public spill file (`spill_entries_count * 1,768 B`).
+    /// Encoded canonical public spill file (`spill_entries_count * 1,858 B`).
     pub spill_bytes: Vec<u8>,
     /// SHA-256 digest of `spill_bytes`.
     pub spill_sha256: [u8; 32],

@@ -296,8 +296,8 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
 
     let payload = encode_discovery_action(&entry0.kem_ciphertext, entry0.tag);
     assert_eq!(payload.len(), DISCOVERY_ACTION_BYTES as usize);
-    assert_eq!(&payload[..1_920], &entry0.kem_ciphertext);
-    assert_eq!(&payload[1_920..1_952], entry0.tag.as_bytes());
+    assert_eq!(&payload[..1_658], &entry0.kem_ciphertext);
+    assert_eq!(&payload[1_658..1_690], entry0.tag.as_bytes());
     assert_eq!(entry0.tag.to_hex().len(), 64);
     assert_eq!(
         DiscoveryTag::from_hex(&entry0.tag.to_hex()).unwrap(),
@@ -305,21 +305,21 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     );
     assert!(DiscoveryTag::from_hex(&"10".repeat(16)).is_err());
 
-    // DiscoveryEntry is 2,120 B with action_pos + 148 B compact action prefix.
+    // DiscoveryEntry is 1,858 B with action_pos + 148 B compact output prefix.
     let encoded_entry = entry0.to_bytes();
-    assert_eq!(encoded_entry.len(), 2_120);
-    assert_eq!(&encoded_entry[..1_952], &payload);
-    assert_eq!(&encoded_entry[1_952..1_956], &100u32.to_le_bytes());
-    assert_eq!(&encoded_entry[1_956..1_960], &0u32.to_le_bytes());
-    assert_eq!(&encoded_entry[1_960..1_964], &0u32.to_le_bytes());
+    assert_eq!(encoded_entry.len(), 1_858);
+    assert_eq!(&encoded_entry[..1_690], &payload);
+    assert_eq!(&encoded_entry[1_690..1_694], &100u32.to_le_bytes());
+    assert_eq!(&encoded_entry[1_694..1_698], &0u32.to_le_bytes());
+    assert_eq!(&encoded_entry[1_698..1_702], &0u32.to_le_bytes());
     assert_eq!(
-        &encoded_entry[1_964..1_972],
+        &encoded_entry[1_702..1_710],
         &entry0.action_pos.to_le_bytes()
     );
-    assert_eq!(&encoded_entry[1_972..2_004], &entry0.nullifier);
-    assert_eq!(&encoded_entry[2_004..2_036], &entry0.cmx);
-    assert_eq!(&encoded_entry[2_036..2_068], &entry0.ephemeral_key);
-    assert_eq!(&encoded_entry[2_068..2_120], &entry0.enc_ciphertext_prefix);
+    assert_eq!(&encoded_entry[1_710..1_742], &entry0.nullifier);
+    assert_eq!(&encoded_entry[1_742..1_774], &entry0.cmx);
+    assert_eq!(&encoded_entry[1_774..1_806], &entry0.ephemeral_key);
+    assert_eq!(&encoded_entry[1_806..1_858], &entry0.enc_ciphertext_prefix);
     assert_eq!(DiscoveryEntry::decode(&encoded_entry), entry0);
 
     let handoff = entry0.to_enhance_handoff();
@@ -345,7 +345,11 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     }
     assert_eq!(parse_discovery_action(&[]), DiscoveryActionOutcome::Ignored);
     assert_eq!(
-        parse_discovery_action(&[0u8; 1_568]),
+        parse_discovery_action(&[0u8; 1_600]),
+        DiscoveryActionOutcome::Ignored
+    );
+    assert_eq!(
+        parse_discovery_action(&[0u8; 1_952]),
         DiscoveryActionOutcome::Ignored
     );
     let mut zkr1_bad_pad = [0u8; OPAQUE_PAYLOAD_LEN as usize];
@@ -356,7 +360,7 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
         DiscoveryActionOutcome::Ignored
     );
 
-    // Row encoding sorts by (tag, height, tx_index, action_index) and pads 1,120 trailing bytes.
+    // Row encoding sorts by (tag, height, tx_index, action_index) and pads 760 trailing bytes.
     let mut row = [0x55u8; ROW_BYTES as usize];
     encode_discovery_row(
         &mut row,
@@ -371,7 +375,7 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     assert_eq!(decoded.entry(2), Some(&entry1));
     assert_eq!(decoded.matching_entries(entry0.tag).count(), 2);
 
-    // Non-zero byte in trailing 1,120-byte pad fails closed.
+    // Non-zero byte in trailing 760-byte pad fails closed.
     let mut bad_pad = row;
     bad_pad[(DISCOVERY_ROW_ENTRIES_COUNT_MAX * DISCOVERY_ENTRY_BYTES) as usize] = 1;
     assert!(decode_discovery_row(&bad_pad).is_err());
@@ -392,7 +396,7 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     assert_eq!(discovery_n_buckets_for(4_096), 2);
     assert_eq!(discovery_n_buckets_for(4_097), 4);
 
-    // Per-tag cap K = 3: 8 duplicate-tag entries keep 3 in segment 0 and place 5 in public spill.
+    // Per-tag cap K = 4: 8 duplicate-tag entries keep 4 in segment 0 and place 4 in public spill.
     let dup_entries: Vec<DiscoveryEntry> = (0..8u32)
         .map(|i| make_discovery_entry(0x77, 100, i, 0))
         .collect();
@@ -400,12 +404,12 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     let built = build_discovery_scope_tables(&genesis, 0, &dup_entries).unwrap();
     assert_eq!(built.n_buckets, 1);
     assert_eq!(built.segments.len(), 1);
-    assert_eq!(built.pir_entries_count, 3);
-    assert_eq!(built.spill_entries.len(), 5);
-    assert_eq!(built.total_entries(), 3);
+    assert_eq!(built.pir_entries_count, 4);
+    assert_eq!(built.spill_entries.len(), 4);
+    assert_eq!(built.total_entries(), 4);
     assert_eq!(built.total_indexed_entries(), 8);
     let decoded_spill =
-        decode_spill_file(&built.spill_bytes, 5, &built.spill_sha256, 100, 100).unwrap();
+        decode_spill_file(&built.spill_bytes, 4, &built.spill_sha256, 100, 100).unwrap();
     assert_eq!(decoded_spill, built.spill_entries);
 
     // Adaptive count-or-day span sealing triggers (2,048 entries, or non-empty and 3,456 blocks).
@@ -480,12 +484,34 @@ fn hybrid_kdf_opaque_payload_digest_fees_and_p6_outgoing_ock_recovery() {
     assert_ne!(tag0, tag_c0);
     assert_ne!(tag_c0, tag_c1);
 
-    // Fixed 1,600 B Variant 2 payload hashing (no length prefix) and rejection of other sizes.
+    // Fixed 1,690 B Hinoki Variant 1 payload hashing (no length prefix), frozen common#1456
+    // vectors, and rejection of retired 1,600 B / 1,952 B widths.
     assert!(opaque_payload_entry_hash(&[]).is_err());
     assert!(ironwood_opaque_payload_digest_from_entries(&[&[]]).is_err());
+    assert_eq!(
+        hex::encode(opaque_payload_entry_hash(&[1u8; OPAQUE_PAYLOAD_LEN as usize]).unwrap()),
+        "ef17bf1353ed2753b6ea9ab984488570f6549d08629d98dfa4cd9a43e9248ee9"
+    );
+    assert_eq!(
+        hex::encode(
+            ironwood_opaque_payload_digest_from_entries(&[&[1u8; OPAQUE_PAYLOAD_LEN as usize][..]])
+                .unwrap()
+        ),
+        "fc10a5e6c8534f3138e7cf82d51a8c868c52efc64d7cc6221c92715d1d7a6989"
+    );
+    assert_eq!(
+        hex::encode(
+            ironwood_opaque_payload_digest_from_entries(&[
+                &[1u8; OPAQUE_PAYLOAD_LEN as usize][..],
+                &[2u8; OPAQUE_PAYLOAD_LEN as usize][..],
+            ])
+            .unwrap()
+        ),
+        "09fae0b3a41b1c87c6a9224097692417812e63d80d6dfd74afa32ed5a4bd6d61"
+    );
 
-    let opaque_payload = encode_discovery_action(&[0x22u8; KEM_CIPHERTEXT_BYTES as usize], tag0);
-    let other_payload = encode_discovery_action(&[0x44u8; KEM_CIPHERTEXT_BYTES as usize], tag_c0);
+    let opaque_payload = encode_discovery_action(&[0x22u8; 1_658], tag0);
+    let other_payload = encode_discovery_action(&[0x44u8; 1_658], tag_c0);
     let bundle_digest =
         ironwood_opaque_payload_digest_from_entries(&[&opaque_payload[..], &other_payload[..]])
             .unwrap();
@@ -551,7 +577,7 @@ fn hybrid_kdf_opaque_payload_digest_fees_and_p6_outgoing_ock_recovery() {
     assert_eq!(zip317_opaque_payload_logical_actions(1).unwrap(), 4);
     assert_eq!(zip317_opaque_payload_total_logical_actions(1).unwrap(), 5);
     assert_eq!(zip317_opaque_payload_total_logical_actions(8).unwrap(), 40);
-    assert_eq!(REGISTRATION_ACTION_BYTES, 1_952);
+    assert_eq!(REGISTRATION_ACTION_BYTES, 1_690);
     assert_eq!(SOLO_REGISTRATION_FEE_ZAT, 5_000);
     assert_eq!(FULL_BATCH_REGISTRATION_FEE_ZAT, 40_000);
     assert_eq!(zip317_registration_bundle_fee_zat(1).unwrap(), 5_000);
@@ -610,7 +636,7 @@ fn direct_mlkem_trial_decryption_discovery_filler_and_tamper_rejection() {
         &discovery_enc_ct,
         recipient_decaps,
     )
-    .expect("1,600 B discovery payload must trial-decrypt");
+    .expect("1,690 B discovery payload must trial-decrypt");
     assert_eq!(decrypted.kem_shared_secret, true_ss);
     assert_eq!(decrypted.note_key, discovery_note_key);
     assert_eq!(decrypted.note_plaintext, note_plaintext);
@@ -623,7 +649,7 @@ fn direct_mlkem_trial_decryption_discovery_filler_and_tamper_rejection() {
     .is_none());
 
     let mut tampered_tag = discovery_payload;
-    tampered_tag[1_568] ^= 0x01;
+    tampered_tag[1_658] ^= 0x01;
     assert!(try_trial_decrypt_opaque_payload(
         &ctx,
         &tampered_tag,
@@ -633,7 +659,7 @@ fn direct_mlkem_trial_decryption_discovery_filler_and_tamper_rejection() {
     .is_none());
 
     let mut tampered_tag_tail = discovery_payload;
-    tampered_tag_tail[1_599] ^= 0x01;
+    tampered_tag_tail[1_689] ^= 0x01;
     assert!(try_trial_decrypt_opaque_payload(
         &ctx,
         &tampered_tag_tail,
@@ -673,7 +699,7 @@ fn direct_mlkem_trial_decryption_discovery_filler_and_tamper_rejection() {
         filler_note_key
     );
 
-    for unsupported_len in [0usize, 1_568, 1_599, 1_601, 2_048] {
+    for unsupported_len in [0usize, 1_568, 1_600, 1_658, 1_689, 1_691, 1_952, 2_048] {
         let unsupported = vec![0x11u8; unsupported_len];
         let mut called = false;
         assert!(
@@ -973,15 +999,15 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
         Err(ClientError::PublicSetupDigestMismatch)
     );
 
-    // Option A: 8 duplicate-tag entries keep K=3 in segment 0 and 5 in the public spill file.
+    // Option A: 8 duplicate-tag entries keep K=4 in segment 0 and 4 in the public spill file.
     let target_tag = DiscoveryTag::from_bytes([0x42u8; 32]);
     let dup_entries: Vec<DiscoveryEntry> = (0..8u32)
         .map(|i| make_discovery_entry(0x42, 101 + (i / 3), i, 0))
         .collect();
     let built = build_discovery_scope_tables(&genesis, 0, &dup_entries).unwrap();
     assert_eq!(built.segments.len(), 1);
-    assert_eq!(built.pir_entries_count, 3);
-    assert_eq!(built.spill_entries.len(), 5);
+    assert_eq!(built.pir_entries_count, 4);
+    assert_eq!(built.spill_entries.len(), 4);
 
     let disc_backend = MockPirBackend::discovery(genesis);
     let mut prepared_segs = Vec::new();
@@ -1060,11 +1086,11 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
     let mut found = dverifier
         .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag)
         .unwrap();
-    assert_eq!(found.len(), 3);
+    assert_eq!(found.len(), 4);
     let spilled = dverifier
         .verify_and_scan_spill_file(&ep_desc, &built.spill_bytes, target_tag)
         .unwrap();
-    assert_eq!(spilled.len(), 5);
+    assert_eq!(spilled.len(), 4);
     found.extend(spilled);
     assert_eq!(found.len(), 8);
     let mut expected_sorted = dup_entries.clone();
@@ -1084,24 +1110,24 @@ fn priority2_spill_stress_chunks_rank_change_tag_profile_and_redaction() {
         .map(|i| make_discovery_entry(0x55, 200, i, 0))
         .collect();
     let built33 = build_discovery_scope_tables(&genesis, 0, &dup33).unwrap();
-    assert_eq!(built33.pir_entries_count, 3);
-    assert_eq!(built33.spill_entries.len(), 30);
+    assert_eq!(built33.pir_entries_count, 4);
+    assert_eq!(built33.spill_entries.len(), 29);
     assert!(built33.spill_bytes.len() <= DISCOVERY_SPILL_BYTES_MAX as usize);
     assert_eq!(
-        decode_spill_file(&built33.spill_bytes, 30, &built33.spill_sha256, 200, 200)
+        decode_spill_file(&built33.spill_bytes, 29, &built33.spill_sha256, 200, 200)
             .unwrap()
             .len(),
-        30
+        29
     );
 
     let dup_max: Vec<DiscoveryEntry> = (0..DISCOVERY_SPAN_ENTRIES_HARD_MAX)
         .map(|i| make_discovery_entry(0x66, 201, i / 4, i % 4))
         .collect();
     let built_max = build_discovery_scope_tables(&genesis, 1, &dup_max).unwrap();
-    assert_eq!(built_max.pir_entries_count, 3);
+    assert_eq!(built_max.pir_entries_count, 4);
     assert_eq!(
         built_max.spill_entries.len() as u32,
-        DISCOVERY_SPAN_ENTRIES_HARD_MAX - 3
+        DISCOVERY_SPAN_ENTRIES_HARD_MAX - 4
     );
     assert!(built_max.spill_bytes.len() <= DISCOVERY_SPILL_BYTES_MAX as usize);
 

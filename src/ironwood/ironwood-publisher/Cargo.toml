@@ -26,7 +26,7 @@ ironwood-shared = { path = "../ironwood-shared", features = ["store"] }
 pir-control = { path = "../../shared/pir-control" }
 pir-pipeline = { path = "../../shared/pir-pipeline", optional = true }
 pir-node-rpc = { path = "../../shared/pir-node-rpc", optional = true }
-zakura-server-chain = { path = "../../shared/pir-chain", default-features = false, features = ["ironwood", "rpc", "grpc"], optional = true }
+zakura-server-chain = { path = "../../shared/pir-chain", default-features = false, features = ["ironwood", "rpc"], optional = true }
 axum = { version = "0.7", optional = true }
 base64 = "0.22"
 hex = "0.4"

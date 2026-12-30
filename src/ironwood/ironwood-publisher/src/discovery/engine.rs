@@ -11,8 +11,8 @@ use crate::error::DiscoveryError;
 
 /// Single-owner NU9 Payment Discovery PIR publisher engine (`/discovery/v1`).
 ///
-/// Ingests fixed `1,600 B` non-`"ZKR1"` NU9 opaque action payloads paired with global
-/// `action_pos` and `148 B` compact action fields (`1,768 B` entries), partitions blocks into
+/// Ingests fixed `1,690 B` non-`"ZKR1"` NU9 Hinoki JoinSplit opaque payloads paired with global
+/// `action_pos` and `148 B` compact output fields (`1,858 B` entries), partitions blocks into
 /// adaptive count-or-day spans (sealing at `2,048` indexed actions OR `3,456` consecutive blocks),
 /// builds deterministic `4k8` bucket-row segment tables,
 /// supports inclusive `h_common` rollback across `1,000`-block reorgs without mutating

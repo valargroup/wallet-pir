@@ -8,8 +8,8 @@
 
 /// FIPS 203 ML-KEM-1024 encapsulation key length in bytes (`384 * 4 + 32`).
 pub const KEY_BYTES: u32 = 1_568;
-/// Kemeleon-encoded ML-KEM-1024 ciphertext length in bytes (`1,920 B` inside the `1,952 B` payload).
-pub const KEM_CIPHERTEXT_BYTES: u32 = 1_920;
+/// Compact Kemeleon-encoded ML-KEM-1024 ciphertext length in bytes (`common #1452`/`#1456`).
+pub const KEM_CIPHERTEXT_BYTES: u32 = 1_658;
 /// FIPS 203 ML-KEM shared secret length in bytes.
 pub const KEM_SHARED_SECRET_BYTES: u32 = 32;
 /// Ironwood receiver diversifier `d` length in bytes.
@@ -59,72 +59,73 @@ pub const ML_KEM_1024_SEED_BYTES: u32 = 32;
 // NU9 Opaque Action Payloads for Ironwood & economic bounds
 // ---------------------------------------------------------------------------
 
-/// Fixed byte length of every NU9 Ironwood JoinSplit / Variant 2 opaque action payload.
-pub const OPAQUE_PAYLOAD_LEN: u32 = 1_952;
-/// Magic header for NU9 v1 per-action PKI key registration (`"ZKR1" || ek || 0x00^380`).
+/// Fixed byte length of every NU9 Hinoki `IronwoodJoinSplit` (`(4, 1)`) opaque output payload
+/// (`1,658 B` compact Kemeleon ciphertext + `32 B` discovery tag).
+pub const OPAQUE_PAYLOAD_LEN: u32 = 1_690;
+/// Magic header for NU9 v1 per-output PKI key registration (`"ZKR1" || ek || 0x00^118`).
 pub const REGISTRATION_MAGIC: [u8; 4] = *b"ZKR1";
-/// Registration action header width in bytes (`"ZKR1"` magic only).
+/// Registration payload header width in bytes (`"ZKR1"` magic only).
 pub const REGISTRATION_HEADER_BYTES: u32 = 4;
-/// Mandatory trailing zero-padding bytes in a `ZKR1` registration action (`1,952 - 4 - 1,568 = 380`).
+/// Mandatory trailing zero-padding bytes in a `ZKR1` registration payload (`1,690 - 4 - 1,568`).
 pub const REGISTRATION_PADDING_BYTES: u32 =
     OPAQUE_PAYLOAD_LEN - REGISTRATION_HEADER_BYTES - KEY_BYTES;
-/// Exact byte length of one valid `ZKR1` registration action (`4 + 1,568 + 380 = 1,952`).
+/// Exact byte length of one valid `ZKR1` registration payload (`4 + 1,568 + 118 = 1,690`).
 pub const REGISTRATION_ACTION_BYTES: u32 =
     REGISTRATION_HEADER_BYTES + KEY_BYTES + REGISTRATION_PADDING_BYTES;
 /// ZIP 248 Ironwood `bundleType` identifier.
 pub const IRONWOOD_BUNDLE_TYPE: u32 = 4;
-/// Regtest placeholder `bundleVariant` for NU9 Opaque Action Payloads for Ironwood.
-pub const IRONWOOD_OPAQUE_PAYLOAD_VARIANT_REGTEST: u32 = 2;
+/// Hinoki `IronwoodJoinSplit` `bundleVariant` identifier (`(4, 1)`, matching `common #1456`).
+pub const IRONWOOD_OPAQUE_PAYLOAD_VARIANT_REGTEST: u32 = 1;
 /// Regtest placeholder NU9 consensus branch ID.
 pub const NU9_BRANCH_ID_REGTEST: u32 = 0x3d9f_4c21;
-/// ZIP 218 per-block Ironwood action limit (`OrchardProtocolBlockActionLimit`).
+/// ZIP 218 per-block Ironwood action/output limit (`OrchardProtocolBlockActionLimit`).
 pub const ZIP218_BLOCK_ACTIONS_MAX: u32 = 330;
-/// Worst-case NU9 opaque action payload bytes per block under ZIP 218 (`330 * 1,952 = 644,160 B`).
+/// Worst-case NU9 opaque output payload bytes per block under ZIP 218 (`330 * 1,690 = 557,700 B`).
 pub const ZIP218_BLOCK_OPAQUE_PAYLOAD_BYTES_MAX: u32 =
     ZIP218_BLOCK_ACTIONS_MAX * OPAQUE_PAYLOAD_LEN;
-/// ZIP 317 opaque action payload fee quantum in bytes (`1 + ceil(1,952 / 500) = 5` LA/action).
+/// ZIP 317 opaque payload fee quantum in bytes (`1 + ceil(1,690 / 500) = 5` LA/output).
 pub const ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES: u32 = 500;
 /// ZIP 317 marginal fee per logical action in zatoshis (ZIP 2009 mainnet value).
 pub const ZIP317_MARGINAL_FEE_ZAT: u64 = 1_000;
 /// BLAKE2b-256 16-byte personalization for hashing one opaque payload leaf.
 pub const OPAQUE_PAYLOAD_ENTRY_HASH_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnPaylLeaf";
-/// BLAKE2b-256 16-byte personalization for the NU9 Variant 2 opaque payload list digest.
+/// BLAKE2b-256 16-byte personalization for the NU9 Hinoki Variant 1 opaque payload list digest.
 pub const OPAQUE_PAYLOAD_DIGEST_PERSONALIZATION: [u8; 16] = *b"ZTxIdIrnPaylList";
-/// Maximum `ZKR1` registration actions batched into one NU9 Ironwood bundle.
+/// Maximum `ZKR1` registration outputs batched into one NU9 Ironwood bundle.
 pub const BUNDLE_REGISTRATION_ACTIONS_MAX: u32 = 8;
 /// Optional per-block `ZKR1` cap (`32 KiB/block`).
 pub const BLOCK_OPAQUE_BYTES_MAX: u32 = 32_768;
 
 // ---------------------------------------------------------------------------
-// Payment Discovery (`2,120 B` entries, `4k8` bucket-row segment tables)
+// Payment Discovery (`1,858 B` entries, `4k8` bucket-row segment tables)
 // ---------------------------------------------------------------------------
 
-/// Full 32-byte (`256`-bit) SHA-256 discovery tag (`tag_0`) length in bytes carried alongside `kem_ct`.
+/// Full 32-byte (`256`-bit) discovery tag length in bytes carried alongside compact Kemeleon `kem_ct`.
 pub const DISCOVERY_TAG_BYTES: u32 = 32;
-/// Trailing tag / random-filler byte width appended after `kem_ct` in fixed `1,952`-byte bundles.
+/// Trailing tag / random-filler byte width appended after compact Kemeleon `kem_ct` in `1,690`-byte payloads.
 pub const DISCOVERY_TRAILING_METADATA_BYTES: u32 = DISCOVERY_TAG_BYTES;
-/// Exact byte length of one fixed discovery entry (`kem_ct(1,920) || tag(32) = 1,952`).
-pub const DISCOVERY_ACTION_BYTES: u32 = 1_952;
-/// Width of block height, tx index, and action index fields in `DiscoveryEntry` (`u32 LE` each).
+/// Exact byte length of one fixed discovery entry (`compact_kemeleon_ct(1,658) || tag(32) = 1,690`).
+pub const DISCOVERY_ACTION_BYTES: u32 = 1_690;
+/// Width of block height, tx index, and output (`action_index`) fields in `DiscoveryEntry` (`u32 LE` each).
 pub const DISCOVERY_COORD_BYTES: u32 = 4;
 /// Width of global Ironwood note commitment-tree `action_pos` (`u64 LE`).
 pub const DISCOVERY_ACTION_POS_BYTES: u32 = 8;
 /// Compact `encCiphertext[0..52]` prefix width retained in `DiscoveryEntry`.
 pub const COMPACT_CIPHERTEXT_PREFIX_BYTES: u32 = 52;
-/// Compact Ironwood action width (`nullifier(32) || cmx(32) || epk(32) || enc_prefix(52)`).
+/// Compact Ironwood output width (`nullifier(32) || cmx(32) || epk(32) || enc_prefix(52)`).
 pub const DISCOVERY_COMPACT_ACTION_BYTES: u32 = 32 + 32 + 32 + COMPACT_CIPHERTEXT_PREFIX_BYTES;
 /// Fixed PIR discovery entry size in bytes:
-/// `kem_ct(1,920) || tag(32) || height(4) || tx_index(4) || action_index(4)
+/// `compact_kemeleon_ct(1,658) || tag(32) || height(4) || tx_index(4) || action_index(4)
 ///  || action_pos(8) || nullifier(32) || cmx(32) || ephemeral_key(32) || enc_prefix(52)`.
-pub const DISCOVERY_ENTRY_BYTES: u32 = 2_120;
-/// Maximum Discovery entries packed into one `8,192 B` row (`3 * 2,120 = 6,360 B`).
-pub const DISCOVERY_ROW_ENTRIES_COUNT_MAX: u32 = 3;
-/// Byte span of the 3 entry slots in one Discovery row (`3 * 2,120 = 6,360`).
-pub const DISCOVERY_ROW_ENTRIES_BYTES: u32 = 6_360;
-/// Mandatory trailing zero-padding byte count per Discovery row (`8,192 - 6,360 = 1,832`).
-pub const DISCOVERY_ROW_PADDING_BYTES: u32 = 1_832;
+pub const DISCOVERY_ENTRY_BYTES: u32 = 1_858;
+/// Maximum Discovery entries packed into one `8,192 B` row (`4 * 1,858 = 7,432 B`).
+pub const DISCOVERY_ROW_ENTRIES_COUNT_MAX: u32 = 4;
+/// Byte span of the 4 entry slots in one Discovery row (`4 * 1,858 = 7,432`).
+pub const DISCOVERY_ROW_ENTRIES_BYTES: u32 = 7_432;
+/// Mandatory trailing zero-padding byte count per Discovery row (`8,192 - 7,432 = 760`).
+pub const DISCOVERY_ROW_PADDING_BYTES: u32 = 760;
 /// Target indexed discovery actions that seals the current adaptive span
-/// (50% of one `4,096`-row table at mean load `lambda <= 0.50` for 3 slots/row).
+/// (50% of one `4,096`-row table at mean load `lambda <= 0.50` for 4 slots/row).
 pub const DISCOVERY_SPAN_ENTRIES_TARGET: u32 = 2_048;
 /// Maximum consecutive blocks in one adaptive Discovery PIR span (1 day at 25 s spacing).
 pub const DISCOVERY_SPAN_BLOCKS_MAX: u32 = 3_456;
@@ -137,9 +138,9 @@ pub const DISCOVERY_MAX_BUCKETS: u32 = 64;
 pub const DISCOVERY_MAX_SEEDS: u32 = 64;
 /// Maximum overflow segments per bucket before remaining entries spill into the public spill file.
 pub const DISCOVERY_MAX_SEGMENTS: u32 = 8;
-/// Per-tag primary PIR table admission cap per span (`K = 3`, Option A, matching row capacity).
-pub const DISCOVERY_TAG_CAP_PER_SPAN: u32 = 3;
-/// Hard upper bound on one span's canonical public spill file (`2,377 * 2,120 = 5,039,240 B`).
+/// Per-tag primary PIR table admission cap per span (`K = 4`, Option A).
+pub const DISCOVERY_TAG_CAP_PER_SPAN: u32 = 4;
+/// Hard upper bound on one span's canonical public spill file (`2,377 * 1,858 = 4,416,466 B`).
 pub const DISCOVERY_SPILL_BYTES_MAX: u32 = DISCOVERY_SPAN_ENTRIES_HARD_MAX * DISCOVERY_ENTRY_BYTES;
 /// Number of span/table descriptors stored per immutable map chunk (Receiver-style Head + Chunks).
 pub const MAP_CHUNK_DESCRIPTORS_MAX: u32 = 256;
@@ -262,10 +263,10 @@ pub const DISCOVERY_SESSION_ID_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/ses
 // Onboarding & registration fee constants
 // ---------------------------------------------------------------------------
 
-/// ZIP 317 conventional fee for 1 `ZKR1` action under the fixed `1,952`-byte opaque payload
-/// (`(1 + ceil(1,952 / 500)) * 1,000 = 5,000 zat`).
+/// ZIP 317 conventional fee for 1 `ZKR1` output under the fixed `1,690`-byte opaque payload
+/// (`(1 + ceil(1,690 / 500)) * 1,000 = 5,000 zat`).
 pub const SOLO_REGISTRATION_FEE_ZAT: u64 = 5 * ZIP317_MARGINAL_FEE_ZAT;
-/// ZIP 317 conventional fee for a full 8-action `ZKR1` bundle (`40,000 zat`).
+/// ZIP 317 conventional fee for a full 8-output `ZKR1` bundle (`40,000 zat`).
 pub const FULL_BATCH_REGISTRATION_FEE_ZAT: u64 =
     BUNDLE_REGISTRATION_ACTIONS_MAX as u64 * SOLO_REGISTRATION_FEE_ZAT;
 /// Minimum confirmations before displaying an everyday 79 B short PQ receiver.
@@ -276,14 +277,15 @@ pub const PERMANENT_QR_CONFIRMATIONS_MIN: u32 = FINALITY_DEPTH_BLOCKS;
 // Compile-time structural invariants enforcing wire, fee, and table geometry consistency.
 const _: () = {
     assert!(SHORT_RECEIVER_BYTES == RECEIVER_BYTES + DIGEST_BYTES + RANK_INDEX_BYTES);
-    assert!(OPAQUE_PAYLOAD_LEN == 1_952);
-    assert!(KEM_CIPHERTEXT_BYTES == 1_920);
-    assert!(REGISTRATION_PADDING_BYTES == 380);
+    assert!(OPAQUE_PAYLOAD_LEN == 1_690);
+    assert!(KEM_CIPHERTEXT_BYTES == 1_658);
+    assert!(REGISTRATION_PADDING_BYTES == 118);
     assert!(
         REGISTRATION_ACTION_BYTES
             == REGISTRATION_HEADER_BYTES + KEY_BYTES + REGISTRATION_PADDING_BYTES
     );
     assert!(REGISTRATION_ACTION_BYTES == OPAQUE_PAYLOAD_LEN);
+    assert!(IRONWOOD_OPAQUE_PAYLOAD_VARIANT_REGTEST == 1);
     assert!(ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES == 500);
     assert!(
         SOLO_REGISTRATION_FEE_ZAT
@@ -311,16 +313,16 @@ const _: () = {
                 + DISCOVERY_ACTION_POS_BYTES
                 + DISCOVERY_COMPACT_ACTION_BYTES
     );
-    assert!(DISCOVERY_ENTRY_BYTES == 2_120);
-    assert!(DISCOVERY_ROW_ENTRIES_COUNT_MAX == 3);
+    assert!(DISCOVERY_ENTRY_BYTES == 1_858);
+    assert!(DISCOVERY_ROW_ENTRIES_COUNT_MAX == 4);
     assert!(DISCOVERY_ROW_ENTRIES_BYTES == DISCOVERY_ROW_ENTRIES_COUNT_MAX * DISCOVERY_ENTRY_BYTES);
-    assert!(DISCOVERY_ROW_ENTRIES_BYTES == 6_360);
+    assert!(DISCOVERY_ROW_ENTRIES_BYTES == 7_432);
     assert!(DISCOVERY_ROW_PADDING_BYTES == ROW_BYTES - DISCOVERY_ROW_ENTRIES_BYTES);
-    assert!(DISCOVERY_ROW_PADDING_BYTES == 1_832);
+    assert!(DISCOVERY_ROW_PADDING_BYTES == 760);
     assert!(DISCOVERY_SPAN_ENTRIES_TARGET == 2_048);
     assert!(DISCOVERY_SPAN_ENTRIES_HARD_MAX == 2_377);
-    assert!(DISCOVERY_TAG_CAP_PER_SPAN == 3);
-    assert!(DISCOVERY_SPILL_BYTES_MAX == 5_039_240);
+    assert!(DISCOVERY_TAG_CAP_PER_SPAN == 4);
+    assert!(DISCOVERY_SPILL_BYTES_MAX == 4_416_466);
     assert!(MAP_CHUNK_DESCRIPTORS_MAX == 256);
     assert!(REGISTRY_RANK_INDEX_RECORD_BYTES == 36);
     assert!(DISCOVERY_MAX_BUCKETS.is_power_of_two());

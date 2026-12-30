@@ -80,23 +80,11 @@ impl Transaction {
     /// transaction. At most [`super::MAX_BLOCK_BYTES`] are read.
     pub(crate) fn zcash_deserialize(input: &mut &[u8]) -> io::Result<Self> {
         let limited = &input[..input.len().min(super::MAX_BLOCK_BYTES as usize)];
-        match TransactionView::parse_prefix_with_pq_shielded(limited) {
-            Ok((view, rest)) => {
-                let transaction = Self::from_view(&view)?;
-                *input = &input[limited.len() - rest.len()..];
-                Ok(transaction)
-            }
-            Err(err) => {
-                if super::v7_variant2::looks_like_v7(limited)
-                    && let Ok((transaction, rest)) =
-                        super::v7_variant2::parse_v7_variant2_prefix(limited)
-                {
-                    *input = &input[limited.len() - rest.len()..];
-                    return Ok(transaction);
-                }
-                Err(io::Error::other(err))
-            }
-        }
+        let (view, rest) =
+            TransactionView::parse_prefix_with_pq_shielded(limited).map_err(io::Error::other)?;
+        let transaction = Self::from_view(&view)?;
+        *input = &input[limited.len() - rest.len()..];
+        Ok(transaction)
     }
     pub(super) fn set_txid(&mut self, txid: Hash) {
         self.txid = txid;

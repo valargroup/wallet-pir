@@ -10,7 +10,7 @@ use ironwood_shared::{
 };
 use pir_node_rpc::RpcClient;
 use zakura_server_chain::ironwood::{
-    read_block_payloads, read_block_payloads_via_rpc, GrpcIronwoodClient, IronwoodBlockPayloads,
+    read_block_payloads, read_block_payloads_via_rpc, IronwoodBlockPayloads,
 };
 use zakura_server_chain::NodeClient;
 
@@ -26,7 +26,7 @@ pub trait IronwoodChainSource: Send + Sync {
     /// Returns the protocol-order 32-byte block hash at canonical `height`.
     fn block_hash_at(&self, height: u32) -> ChainFuture<'_, [u8; 32]>;
 
-    /// Reads and decodes canonical NU9 Ironwood Variant 2 opaque action payloads at `height`.
+    /// Reads and decodes canonical NU9 Hinoki Ironwood Variant 1 (`(4, 1)`) JoinSplit opaque payloads at `height`.
     fn block_payloads(&self, height: u32) -> ChainFuture<'_, IronwoodBlockPayloads>;
 }
 
@@ -58,16 +58,6 @@ impl IronwoodChainSource for RpcClient {
 
     fn block_payloads(&self, height: u32) -> ChainFuture<'_, IronwoodBlockPayloads> {
         Box::pin(async move { Ok(read_block_payloads_via_rpc(self, height).await?) })
-    }
-}
-
-impl IronwoodChainSource for GrpcIronwoodClient {
-    fn block_hash_at(&self, height: u32) -> ChainFuture<'_, [u8; 32]> {
-        Box::pin(async move { Ok(self.block_hash_at(height).await?) })
-    }
-
-    fn block_payloads(&self, height: u32) -> ChainFuture<'_, IronwoodBlockPayloads> {
-        Box::pin(async move { Ok(self.ironwood_block_payloads(height).await?) })
     }
 }
 

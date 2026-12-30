@@ -1,4 +1,4 @@
-//! Payment Discovery `8,192 B` row codec (`3 × 2,120 B` slots + `1,832 B` trailing
+//! Payment Discovery `8,192 B` row codec (`4 × 1,858 B` slots + `760 B` trailing
 //! `0x00` pad) with canonical `(tag, height, tx_index, action_index)` sorting and strict
 //! zero-tag / negative-space verification.
 
@@ -12,7 +12,7 @@ use crate::protocol::{
 
 /// Encodes `0..=4` non-zero-tag [`DiscoveryEntry`] items into a canonical `8,192`-byte
 /// discovery PIR row, sorted ascending by `(tag, height, tx_index, action_index)`, with strict
-/// `0x00` padding on unoccupied slots and trailing `1,120` bytes (`7,072..8,192`).
+/// `0x00` padding on unoccupied slots and trailing `760` bytes (`7,432..8,192`).
 pub fn encode_discovery_row(
     row_out: &mut [u8; ROW_BYTES as usize],
     entries: &[DiscoveryEntry],
@@ -47,7 +47,7 @@ pub fn encode_discovery_row(
 }
 
 /// Verifies strict `0x00` padding on one `8,192`-byte Discovery row across all
-/// unoccupied slots (`occupied_slots_count..4`) and trailing `1,120` bytes (`7,072..8,192`).
+/// unoccupied slots (`occupied_slots_count..4`) and trailing `760` bytes (`7,432..8,192`).
 pub fn verify_discovery_row_zero_padding(
     row: &[u8; ROW_BYTES as usize],
     occupied_slots_count: u32,
@@ -133,7 +133,7 @@ impl DecodedDiscoveryRow {
 
 /// Decodes a decrypted `8,192`-byte Discovery PIR row, enforcing contiguous slot
 /// packing, non-zero tags, ascending `(tag, height, tx_index, action_index)` order, and strict
-/// `0x00` negative-space padding on unoccupied slots and trailing `1,120` bytes.
+/// `0x00` negative-space padding on unoccupied slots and trailing `760` bytes.
 pub fn decode_discovery_row(
     row: &[u8; ROW_BYTES as usize],
 ) -> Result<DecodedDiscoveryRow, ProtocolError> {

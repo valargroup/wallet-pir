@@ -435,8 +435,8 @@ async fn registry_and_discovery_full_http_round_trips() {
     assert_eq!(disc_map.epochs.len(), 1);
     assert_eq!(disc_map.chunks_count, 1);
     assert_eq!(disc_map.epochs[0].entries_count, 9);
-    assert_eq!(disc_map.epochs[0].pir_entries_count, 4);
-    assert_eq!(disc_map.epochs[0].spill_entries_count, 5);
+    assert_eq!(disc_map.epochs[0].pir_entries_count, 5);
+    assert_eq!(disc_map.epochs[0].spill_entries_count, 4);
     assert_eq!(disc_map.epochs[0].tables.len(), 1);
 
     // Discovery chunk route.
@@ -526,7 +526,7 @@ async fn registry_and_discovery_full_http_round_trips() {
     let mut matches = disc_verifier
         .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag)
         .unwrap();
-    assert_eq!(matches.len(), 3);
+    assert_eq!(matches.len(), 4);
 
     // Fetch and verify the canonical immutable public spill file uniformly.
     let spill_hex = hex::encode(disc_map.epochs[0].spill_sha256);
@@ -541,11 +541,11 @@ async fn registry_and_discovery_full_http_round_trips() {
         CACHE_CONTROL_IMMUTABLE
     );
     let spill_bytes = spill_resp.bytes().await.unwrap();
-    assert_eq!(spill_bytes.len(), 5 * (DISCOVERY_ENTRY_BYTES as usize));
+    assert_eq!(spill_bytes.len(), 4 * (DISCOVERY_ENTRY_BYTES as usize));
     let spill_matches = disc_verifier
         .verify_and_scan_spill_file(&disc_map.epochs[0], &spill_bytes, target_tag)
         .unwrap();
-    assert_eq!(spill_matches.len(), 5);
+    assert_eq!(spill_matches.len(), 4);
     assert_eq!(
         client
             .get(format!(

@@ -209,9 +209,11 @@ impl ChainVerifier for NoChainVerifier {
 #[derive(Deserialize)]
 struct StatusEnvelope {
     network: Option<NetworkStatus>,
-    // Fallback fields for `split-chain-rpc` `/generation` / `/health` endpoints.
+    // Fallback fields for `split-chain-rpc` `/generation` / `/healthz` endpoints.
+    #[serde(alias = "ready")]
     ok: Option<bool>,
     current_generation: Option<String>,
+    #[serde(alias = "devnet_tip")]
     upstream_tip: Option<u64>,
 }
 

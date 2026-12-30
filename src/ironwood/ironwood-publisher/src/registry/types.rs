@@ -101,9 +101,9 @@ pub struct RegistryMetrics {
     pub blocks_ingested_count: u64,
     /// Total non-`ZKR1` or pre-activation actions ignored during ingestion.
     pub actions_ignored_count: u64,
-    /// Total `ZKR1`-prefixed actions skipped due to length `!= 1,600 B`.
+    /// Total `ZKR1`-prefixed outputs skipped due to length `!= 1,690 B`.
     pub actions_malformed_length_count: u64,
-    /// Total `ZKR1`-prefixed `1,600 B` actions skipped due to non-zero trailing 28-byte padding.
+    /// Total `ZKR1`-prefixed `1,690 B` outputs skipped due to non-zero trailing 118-byte padding.
     pub actions_malformed_padding_count: u64,
     /// Total `ZKR1` actions skipped due to failing FIPS 203 § 7.2 modulus checks.
     pub actions_invalid_fips203_count: u64,

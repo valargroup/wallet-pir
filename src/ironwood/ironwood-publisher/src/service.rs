@@ -18,7 +18,6 @@ use pir_pipeline::publisher::{
 };
 use pir_pipeline::service::{Http, Shutdown, Tasks};
 use serde::{Deserialize, Serialize};
-use zakura_server_chain::ironwood::GrpcIronwoodClient;
 use zakura_server_chain::NodeClient;
 
 use crate::chain_sync::IronwoodChainCoordinator;
@@ -52,10 +51,6 @@ pub struct IronwoodPublisherConfig {
     /// `native-reinspiring` Cargo feature); when `false`, uses the mock PIR engine.
     #[serde(default)]
     pub native_p8: bool,
-    /// Optional fallback `CompactTxStreamer` gRPC endpoint (e.g. `https://nu9-devnet.valargroup.dev`).
-    /// When set, the Ironwood publisher syncs blocks and tip heights over gRPC instead of node JSON-RPC.
-    #[serde(default)]
-    pub grpc_url: Option<String>,
 }
 
 impl IronwoodPublisherConfig {
@@ -90,14 +85,6 @@ impl IronwoodPublisherConfig {
             return Err(
                 "native_p8 = true requires building with the `native-reinspiring` feature".into(),
             );
-        }
-        if let Some(url) = &self.grpc_url {
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
-                return Err(format!(
-                    "Ironwood publisher grpc_url must start with http:// or https://: {url}"
-                )
-                .into());
-            }
         }
         Ok(())
     }
@@ -136,15 +123,15 @@ impl IronwoodPublisherConfig {
 
 /// Validates and declares the Ironwood publisher to `pir-publisher` without opening
 /// credentials, sockets, or durable state.
-///
-/// When `config.grpc_url` is set, the publisher syncs independently over `CompactTxStreamer`
-/// gRPC and does not require root `zakurad` JSON-RPC chain settings.
 pub fn configure<E: PublisherExecutor + IngestionExecutor>(
     config: IronwoodPublisherConfig,
     chain: Option<&ChainSettings>,
     _executor: E,
 ) -> BoxResult<PublisherDefinition<Router>> {
     config.validate()?;
+    let chain = chain
+        .cloned()
+        .ok_or("enabled ironwood publisher needs the root chain settings")?;
     let resources = PublisherResources {
         listeners: vec![config.listen],
         writable_paths: vec![config.data_dir.clone()],
@@ -154,16 +141,6 @@ pub fn configure<E: PublisherExecutor + IngestionExecutor>(
             rule: ReadinessRule::HttpSuccess,
         }],
     };
-    if config.grpc_url.is_some() {
-        return Ok(PublisherDefinition::new(
-            "ironwood",
-            resources,
-            move |context| async move { run_grpc(config, context.http, context.shutdown).await },
-        ));
-    }
-    let chain = chain
-        .cloned()
-        .ok_or("enabled ironwood publisher needs the root chain settings")?;
     Ok(
         PublisherDefinition::new("ironwood", resources, move |context| async move {
             let feed = context
@@ -173,59 +150,6 @@ pub fn configure<E: PublisherExecutor + IngestionExecutor>(
         })
         .following_chain(),
     )
-}
-
-/// Locks `data_dir`, exposes private `/ready` & `/health` routes on `config.listen`,
-/// and follows a fallback `CompactTxStreamer` gRPC endpoint (`config.grpc_url`) to
-/// publish PKI Registry and Payment Discovery artifacts atomically.
-pub async fn run_grpc(
-    config: IronwoodPublisherConfig,
-    http: Http<Router>,
-    shutdown: Shutdown,
-) -> BoxResult<()> {
-    config.validate()?;
-    let grpc_url = config
-        .grpc_url
-        .clone()
-        .ok_or("Ironwood gRPC runner requires grpc_url")?;
-    let _lock = pir_pipeline::service::lock(&config.data_dir)?;
-    let (mut coordinator, ready, routes) = init_runtime(&config)?;
-    let grpc = GrpcIronwoodClient::new(grpc_url)?;
-
-    let mut tasks = Tasks::default();
-    let control = tokio::spawn(http.serve(config.listen, routes));
-    tasks.own(&control);
-
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            biased;
-            _ = shutdown.cancelled() => break,
-            _ = interval.tick() => {
-                match grpc.latest_block_height().await {
-                    Ok(tip_u32) => match coordinator.sync_to_tip(&grpc, tip_u32).await {
-                        Ok(outcome) => {
-                            let is_ready = !outcome.is_catching_up
-                                && coordinator.store().active_registry().is_some()
-                                && coordinator.store().active_discovery().is_some();
-                            ready.store(is_ready, Ordering::Release);
-                        }
-                        Err(err) => {
-                            ready.store(false, Ordering::Release);
-                            tracing::warn!(%err, tip = tip_u32, "Ironwood gRPC sync pass failed; will retry");
-                        }
-                    },
-                    Err(err) => {
-                        ready.store(false, Ordering::Release);
-                        tracing::warn!(%err, "Ironwood gRPC GetLatestBlock failed; will retry");
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(())
 }
 
 /// Locks `data_dir`, exposes private `/ready` & `/health` routes on `config.listen`,
@@ -240,8 +164,60 @@ pub async fn run(
 ) -> BoxResult<()> {
     config.validate()?;
     let _lock = pir_pipeline::service::lock(&config.data_dir)?;
-    let (mut coordinator, ready, routes) = init_runtime(&config)?;
+    let genesis_hash = config.genesis_hash()?;
+
+    let reg_cfg = match config.data_tables_capacity_max {
+        Some(cap) => RegistryConfig::new(
+            config.network.clone(),
+            genesis_hash,
+            config.activation_height,
+            cap,
+        ),
+        None => RegistryConfig::unbounded(
+            config.network.clone(),
+            genesis_hash,
+            config.activation_height,
+        ),
+    };
+    let registry = RegistryPublisher::new(reg_cfg)?;
+    let disc_cfg = match config.discovery_epochs_capacity_max {
+        Some(cap) => DiscoveryConfig::new(genesis_hash, config.activation_height, cap)?,
+        None => DiscoveryConfig::unbounded(genesis_hash, config.activation_height),
+    };
+    let discovery = DiscoveryPublisher::new(disc_cfg)?;
+    let (reg_engine, disc_engine) = config.build_engines(genesis_hash)?;
+    // Publisher persists public setups to disk and never serves PIR queries; disable
+    // the in-memory prepared-table cache so multi-epoch backfills stay bounded in RAM.
+    let store = IronwoodPublicationStore::open_with_cache_limit(&config.data_dir, 0)?;
+
+    // PIR-H12: Never advertise ready=true before the first chain observation reconciles.
+    let ready = Arc::new(AtomicBool::new(false));
+    let mut coordinator =
+        IronwoodChainCoordinator::new(registry, discovery, reg_engine, disc_engine, store);
     let rpc = NodeClient::new(chain.rpc_url, chain.rpc_cookie.as_deref())?;
+
+    let ready_for_routes = Arc::clone(&ready);
+    let routes = Router::new()
+        .route(
+            "/health",
+            get(|| async { Json(serde_json::json!({"status": "ok"})) }),
+        )
+        .route(
+            "/ready",
+            get(move || {
+                let flag = Arc::clone(&ready_for_routes);
+                async move {
+                    if flag.load(Ordering::Acquire) {
+                        (StatusCode::OK, Json(serde_json::json!({"ready": true})))
+                    } else {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(serde_json::json!({"ready": false})),
+                        )
+                    }
+                }
+            }),
+        );
 
     let mut tasks = Tasks::default();
     let control = tokio::spawn(http.serve(config.listen, routes));
@@ -277,64 +253,4 @@ pub async fn run(
     }
 
     Ok(())
-}
-
-fn init_runtime(
-    config: &IronwoodPublisherConfig,
-) -> BoxResult<(IronwoodChainCoordinator, Arc<AtomicBool>, Router)> {
-    let genesis_hash = config.genesis_hash()?;
-
-    let reg_cfg = match config.data_tables_capacity_max {
-        Some(cap) => RegistryConfig::new(
-            config.network.clone(),
-            genesis_hash,
-            config.activation_height,
-            cap,
-        ),
-        None => RegistryConfig::unbounded(
-            config.network.clone(),
-            genesis_hash,
-            config.activation_height,
-        ),
-    };
-    let registry = RegistryPublisher::new(reg_cfg)?;
-    let disc_cfg = match config.discovery_epochs_capacity_max {
-        Some(cap) => DiscoveryConfig::new(genesis_hash, config.activation_height, cap)?,
-        None => DiscoveryConfig::unbounded(genesis_hash, config.activation_height),
-    };
-    let discovery = DiscoveryPublisher::new(disc_cfg)?;
-    let (reg_engine, disc_engine) = config.build_engines(genesis_hash)?;
-    // Publisher persists public setups to disk and never serves PIR queries; disable
-    // the in-memory prepared-table cache so multi-epoch backfills stay bounded in RAM.
-    let store = IronwoodPublicationStore::open_with_cache_limit(&config.data_dir, 0)?;
-
-    // PIR-H12: Never advertise ready=true before the first chain observation reconciles.
-    let ready = Arc::new(AtomicBool::new(false));
-    let coordinator =
-        IronwoodChainCoordinator::new(registry, discovery, reg_engine, disc_engine, store);
-
-    let ready_for_routes = Arc::clone(&ready);
-    let routes = Router::new()
-        .route(
-            "/health",
-            get(|| async { Json(serde_json::json!({"status": "ok"})) }),
-        )
-        .route(
-            "/ready",
-            get(move || {
-                let flag = Arc::clone(&ready_for_routes);
-                async move {
-                    if flag.load(Ordering::Acquire) {
-                        (StatusCode::OK, Json(serde_json::json!({"ready": true})))
-                    } else {
-                        (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            Json(serde_json::json!({"ready": false})),
-                        )
-                    }
-                }
-            }),
-        );
-
-    Ok((coordinator, ready, routes))
 }

@@ -470,14 +470,9 @@ async fn nu9_devnet_block_4795271_and_v7_joinsplits_extract_and_malformed_fails_
     assert_eq!(block_4795271.tree_size, 1_687_978);
     task.abort();
 
-    // 2. Real NU9 devnet Hinoki JoinSplit payment (block 4,795,922 tx 1) and current
-    //    v7 PQ-shielded fixtures (key-switch & mixed payment) yield exact EnhanceAction
-    //    fields with cv_net = [0; 32].
+    // 2. Merged 1,690 B v7 PQ-shielded fixtures (key-switch, mixed payment, orchard
+    //    key-switch) yield exact EnhanceAction fields with cv_net = [0; 32].
     for (label, raw) in [
-        (
-            "nu9-devnet-4795922-tx1",
-            include_bytes!("nu9-devnet-tx-4795922-1.bin").as_slice(),
-        ),
         (
             "key-switch",
             include_bytes!("ironwood-key-switch.bin").as_slice(),
@@ -485,6 +480,10 @@ async fn nu9_devnet_block_4795271_and_v7_joinsplits_extract_and_malformed_fails_
         (
             "mixed-payment",
             include_bytes!("mixed-payment.bin").as_slice(),
+        ),
+        (
+            "orchard-key-switch",
+            include_bytes!("orchard-key-switch.bin").as_slice(),
         ),
     ] {
         let (view, rest) = TransactionView::parse_prefix_with_pq_shielded(raw).unwrap();

@@ -1,6 +1,6 @@
 //! Direct-addressed PKI table geometry (`DataEntry`, `1,604 B`, 5 slots/row, 20,480 keys/table)
 //! and Payment Discovery `4k8` bucket-row segment table geometry (`DiscoveryEntry`,
-//! `1,768 B`, 4 slots/row, `1,120 B` trailing zero pad, `MAX_SEGMENTS = 8`).
+//! `1,858 B`, 4 slots/row, `760 B` trailing zero pad, `MAX_SEGMENTS = 8`).
 
 mod bucket_table;
 mod discovery_entry;
