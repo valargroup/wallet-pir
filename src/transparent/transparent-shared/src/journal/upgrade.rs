@@ -4,7 +4,7 @@
 use super::{
     display_journal::{self, Envelope, IndexedEvents, V2X_DIR},
     events::{EventStore, EventStoreError as Error},
-    format::{JournalMode, V5_STORE_VERSION},
+    format::{implied_events, BlockPayload, JournalMode, V5_STORE_VERSION},
     packed::{PackedJournalStore, SealedSegmentReport},
     v3,
 };
@@ -189,25 +189,55 @@ impl Snapshot {
                 let entry = store
                     .block_at(height)
                     .ok_or_else(|| Error::Invariant("height outside checkpoint".into()))?;
-                let events = store
-                    .events_at(height)?
-                    .ok_or_else(|| Error::Invariant("missing v5 events".into()))?;
-                let (records, transaction_indices) = match store.mode() {
-                    JournalMode::EventsOnly => (None, Vec::new()),
-                    JournalMode::FullDetails => {
-                        let sources = store.display_sources_at(height)?;
-                        // `upgrade::Block` and `hash_canonical_block` match the v3/v4
-                        // canonical schema and do not hash v5 TLV extensions yet. Fail
-                        // closed if any record carries non-empty extensions so the first
-                        // PR that writes an extension also adds it to canonical diffing.
+                let frame = store
+                    .frame_at(height)?
+                    .ok_or_else(|| Error::Invariant("missing v5 block frame".into()))?;
+                // `upgrade::Block` and `hash_canonical_block` match the v3/v4
+                // canonical schema and do not hash v5 TLV extensions yet. Fail
+                // closed if any block or record carries non-empty extensions so
+                // the first PR that writes an extension also adds it to diffing.
+                if !frame.block_extensions.is_empty() {
+                    return Err(Error::Invariant(format!(
+                        "v5 block at height {height} carries non-empty TLV block extensions not yet covered by canonical journal diff"
+                    )));
+                }
+                let (events, records, transaction_indices) = match frame.payload {
+                    BlockPayload::EventsOnly(events) => {
+                        if entry.record_count != 0 {
+                            return Err(Error::Invariant(
+                                "nonzero record_count in blocks.idx for EventsOnly journal".into(),
+                            ));
+                        }
+                        if events.len() as u32 != entry.event_count {
+                            return Err(Error::Invariant(
+                                "decoded event count disagrees with blocks.idx".into(),
+                            ));
+                        }
+                        (events, None, Vec::new())
+                    }
+                    BlockPayload::FullDetails(sources) => {
+                        if sources.len() as u32 != entry.record_count {
+                            return Err(Error::Invariant(
+                                "decoded display record count disagrees with blocks.idx".into(),
+                            ));
+                        }
                         if sources.iter().any(|s| !s.extensions.is_empty()) {
                             return Err(Error::Invariant(format!(
                                 "v5 block at height {height} carries non-empty TLV record extensions not yet covered by canonical journal diff"
                             )));
                         }
+                        let events = implied_events(
+                            height,
+                            sources.iter().map(|s| (s.tx_index, &s.record)),
+                        )?;
+                        if events.len() as u32 != entry.event_count {
+                            return Err(Error::Invariant(
+                                "decoded event count disagrees with blocks.idx".into(),
+                            ));
+                        }
                         let indices = sources.iter().map(|s| Some(s.tx_index)).collect();
                         let raw = sources.into_iter().map(|s| s.record).collect();
-                        (Some(raw), indices)
+                        (events, Some(raw), indices)
                     }
                 };
                 Ok(Block {
@@ -414,5 +444,36 @@ mod tests {
             .block(1)
             .expect_err("non-empty TLV extensions must fail closed in Snapshot::block");
         assert!(err.to_string().contains("non-empty TLV record extensions"));
+
+        // Also verify block-level TLV extensions fail closed even with empty records.
+        let block_ext_dir = tempfile::tempdir().unwrap();
+        let mut store2 = PackedJournalStore::open(
+            block_ext_dir.path(),
+            &"00".repeat(32),
+            1,
+            JournalMode::FullDetails,
+        )
+        .unwrap();
+        let block_ext = RecordExtensions::from_entries(vec![RecordExtension {
+            tag: 2,
+            value: vec![0xde, 0xad],
+        }])
+        .unwrap();
+        store2
+            .append_details_block_with_extensions(
+                1,
+                BlockHash::from_internal_bytes([2; 32]),
+                &[],
+                &block_ext,
+            )
+            .unwrap();
+        store2.commit().unwrap();
+        drop(store2);
+
+        let snapshot2 = Snapshot::open(block_ext_dir.path()).unwrap();
+        let err2 = snapshot2
+            .block(1)
+            .expect_err("non-empty block TLV extensions must fail closed in Snapshot::block");
+        assert!(err2.to_string().contains("non-empty TLV block extensions"));
     }
 }

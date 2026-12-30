@@ -169,7 +169,7 @@ impl OpenedJournal {
 
 fn parse_segment_file_id(file_name: &str) -> Option<u32> {
     let digits = file_name.strip_prefix("seg-")?.strip_suffix(".bin")?;
-    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    (digits.len() >= 6 && digits.bytes().all(|b| b.is_ascii_digit()))
         .then(|| digits.parse().ok())
         .flatten()
 }
@@ -189,20 +189,22 @@ fn v5_files_summary(dir: &Path, store: &PackedJournalStore) -> Result<serde_json
             let entry = entry?;
             let meta = entry.metadata()?;
             if meta.is_file() {
-                segment_files += 1;
                 let file_len = meta.len();
                 segments_bytes += file_len;
                 segments_allocated_bytes += meta.blocks() * 512;
-                if cp.blocks_len == 0 {
-                    uncommitted_segment_bytes += file_len;
-                } else if let Some(seg_id) =
-                    entry.file_name().to_str().and_then(parse_segment_file_id)
-                {
-                    if seg_id > cp.tail_segment_id {
+                let file_name = entry.file_name();
+                let seg_id = file_name.to_str().and_then(parse_segment_file_id);
+                if let Some(seg_id) = seg_id {
+                    segment_files += 1;
+                    if cp.blocks_len == 0 || seg_id > cp.tail_segment_id {
                         uncommitted_segment_bytes += file_len;
                     } else if seg_id == cp.tail_segment_id {
                         uncommitted_segment_bytes += file_len.saturating_sub(cp.tail_segment_len);
                     }
+                } else {
+                    // Any non-segment file inside `segments/` (e.g. a leftover CoW `.tmp*`
+                    // file from a crash mid-rollback) is uncommitted scratch space.
+                    uncommitted_segment_bytes += file_len;
                 }
             }
         }
@@ -260,6 +262,12 @@ fn main() -> Result<(), BoxError> {
     let cli = Cli::parse();
     let dir = &cli.data_dir;
     let store = OpenedJournal::open(dir)?;
+    // Capture file sizes immediately against the opened store's checkpoint
+    // before issuing potentially slow node RPC confirmations.
+    let files = match &store {
+        OpenedJournal::V4(_) => v4_files_summary(dir),
+        OpenedJournal::V5(packed) => v5_files_summary(dir, packed)?,
+    };
 
     let mut superseded: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
@@ -314,10 +322,6 @@ fn main() -> Result<(), BoxError> {
         mismatches += 1;
     }
 
-    let files = match &store {
-        OpenedJournal::V4(_) => v4_files_summary(dir),
-        OpenedJournal::V5(packed) => v5_files_summary(dir, packed)?,
-    };
     let open_desc = match &store {
         OpenedJournal::V4(_) => {
             "EventStore::open_existing (read-only; the uncommitted tail is ignored)"
