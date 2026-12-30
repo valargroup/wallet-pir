@@ -19,7 +19,7 @@ pub struct CanonicalBlock {
     pub tree_size: u64,
 }
 
-/// The block at `height` as Enhance records; see
+/// The block at `height` as Enhance records on mainnet; see
 /// [`ZakuraClient::enhance_block`]. Fails, rather than publishing an absent or
 /// partial fee, when a spent output cannot be resolved.
 pub async fn block(
@@ -27,7 +27,20 @@ pub async fn block(
     height: u64,
     prevouts: &Prevouts,
 ) -> Result<CanonicalBlock, ZakuraError> {
-    let block = rpc.enhance_block(height, prevouts).await?;
+    block_for_network(rpc, zakura_server_chain::Network::Mainnet, height, prevouts).await
+}
+
+/// The block at `height` as Enhance records for `network`; see
+/// [`ZakuraClient::enhance_block_for_network`].
+pub async fn block_for_network(
+    rpc: &ZakuraClient,
+    network: zakura_server_chain::Network,
+    height: u64,
+    prevouts: &Prevouts,
+) -> Result<CanonicalBlock, ZakuraError> {
+    let block = rpc
+        .enhance_block_for_network(network, height, prevouts)
+        .await?;
     Ok(CanonicalBlock {
         height,
         hash: zakura_server_chain::hash::display(&block.hash),

@@ -21,7 +21,11 @@ use tokio::sync::Semaphore;
 const FORGONE_RESTORE: &str = "restore-forgone";
 
 impl EnhancePublisher {
-    pub(super) fn open_recovered(root: &Path, rpc: ZakuraClient) -> Result<Self, String> {
+    pub(super) fn open_recovered(
+        root: &Path,
+        rpc: ZakuraClient,
+        network: enhance_shared::EnhanceNetwork,
+    ) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let owner = OpenOptions::new()
             .read(true)
@@ -106,6 +110,7 @@ impl EnhancePublisher {
         })?;
         Ok(Self {
             root: root.into(),
+            network,
             state: Arc::new(Mutex::new(PublisherRuntimeState {
                 durable,
                 poisoned: false,

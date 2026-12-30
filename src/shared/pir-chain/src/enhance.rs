@@ -135,7 +135,6 @@ mod rpc {
 
         /// A mainnet block's Enhance actions and the Ironwood tree size after that
         /// same block, read by hash so a height reorg cannot mix two blocks.
-        /// This method uses mainnet activation rules; Testnet backfill is unsupported.
         ///
         /// Fails, rather than publishing an absent or partial fee, when a spent
         /// output cannot be resolved; the caller retries the block later.
@@ -144,8 +143,23 @@ mod rpc {
             height: u64,
             prevouts: &Prevouts,
         ) -> Result<EnhanceBlock, NodeError> {
+            self.enhance_block_for_network(Network::Mainnet, height, prevouts)
+                .await
+        }
+
+        /// A `network` block's Enhance actions and the Ironwood tree size after that
+        /// same block, read by hash so a height reorg cannot mix two blocks.
+        ///
+        /// Fails, rather than publishing an absent or partial fee, when a spent
+        /// output cannot be resolved; the caller retries the block later.
+        pub async fn enhance_block_for_network(
+            &self,
+            network: Network,
+            height: u64,
+            prevouts: &Prevouts,
+        ) -> Result<EnhanceBlock, NodeError> {
             let (hash, actions) = self.enhance_actions(height, prevouts).await?;
-            let tree_size = if height >= u64::from(Network::Mainnet.ironwood_activation()) {
+            let tree_size = if height >= u64::from(network.ironwood_activation()) {
                 self.tree_size_at(crate::hash::display(&hash), height)
                     .await?
             } else {

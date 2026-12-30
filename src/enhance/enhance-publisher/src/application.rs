@@ -56,7 +56,7 @@ fn identity(block: &crate::journal::JournalBlock) -> BlockId {
 impl Ingestion for EnhanceIngestion {
     type Error = Box<dyn std::error::Error + Send + Sync>;
     fn start_height(&self, _tip: u64) -> u64 {
-        enhance_shared::ACTIVATION_HEIGHT
+        self.publisher.network().activation_height()
     }
     fn committed(&self) -> Option<BlockId> {
         self.journal.records().blocks().last().map(identity)
@@ -89,9 +89,18 @@ impl Ingestion for EnhanceIngestion {
             .rewind_to_height(keep.map(|keep| keep.height))?)
     }
     async fn ingest(&mut self, from: u64, through: u64) -> Result<()> {
+        let network = match self.publisher.network() {
+            enhance_shared::EnhanceNetwork::Main => zakura_server_chain::Network::Mainnet,
+            enhance_shared::EnhanceNetwork::Test => zakura_server_chain::Network::Testnet,
+        };
         for height in from..=through {
-            let block =
-                crate::chain_source::block(&self.source.rpc, height, &self.source.prevouts).await?;
+            let block = crate::chain_source::block_for_network(
+                &self.source.rpc,
+                network,
+                height,
+                &self.source.prevouts,
+            )
+            .await?;
             self.journal.append_block(&block)?;
         }
         Ok(())

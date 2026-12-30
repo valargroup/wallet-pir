@@ -66,7 +66,7 @@ impl EnhancePublisher {
         let manifest = Manifest {
             schema_version: protocol::SCHEMA_VERSION,
             protocol_revision: protocol::PROTOCOL_REVISION.into(),
-            network: "main".into(),
+            network: self.network.as_str().into(),
             pool: "ironwood".into(),
             generation,
             placement_revision: 0,
