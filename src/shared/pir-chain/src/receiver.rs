@@ -68,11 +68,23 @@ mod rpc {
     impl NodeClient {
         /// A mainnet block at `height` and the Ironwood tree size after it, read by that block's
         /// hash so a height reorg cannot mix two block versions. Before mainnet Ironwood
-        /// activation the size is zero. Testnet backfill is unsupported.
+        /// activation the size is zero.
         pub async fn receiver_boundary(&self, height: u32) -> Result<Checkpoint, NodeError> {
+            self.receiver_boundary_for_network(Network::Mainnet, height)
+                .await
+        }
+
+        /// A `network` block at `height` and the Ironwood tree size after it, read by that
+        /// block's hash so a height reorg cannot mix two block versions. Before `network`'s
+        /// Ironwood activation the size is zero.
+        pub async fn receiver_boundary_for_network(
+            &self,
+            network: Network,
+            height: u32,
+        ) -> Result<Checkpoint, NodeError> {
             let displayed = self.block_hash_display(u64::from(height)).await?;
             let hash = crate::hash::parse_display(&displayed)?;
-            let position = if height < Network::Mainnet.ironwood_activation() {
+            let position = if height < network.ironwood_activation() {
                 0
             } else {
                 let result: VerboseBlock = self.call("getblock", json!([displayed, 1])).await?;
@@ -163,6 +175,19 @@ mod rpc {
             count: u32,
             concurrency: u32,
         ) -> Result<Vec<ReceiverBlock>, NodeError> {
+            self.receiver_batch_for_network(Network::Mainnet, previous, count, concurrency)
+                .await
+        }
+
+        /// The `count` `network` blocks after `previous`, fetched at most `concurrency` at a time,
+        /// then checked as one chain before any is returned.
+        pub async fn receiver_batch_for_network(
+            &self,
+            network: Network,
+            previous: &Checkpoint,
+            count: u32,
+            concurrency: u32,
+        ) -> Result<Vec<ReceiverBlock>, NodeError> {
             if count == 0
                 || count > MAX_RECEIVER_BATCH_BLOCKS
                 || concurrency == 0
@@ -213,7 +238,7 @@ mod rpc {
             }
             // Linked headers bind every downloaded block to this canonical terminal hash.
             // Check tree size once per batch, rather than downloading verbose transactions per block.
-            let anchor = self.receiver_boundary(end).await?;
+            let anchor = self.receiver_boundary_for_network(network, end).await?;
             if anchor.hash != parent || anchor.position != position {
                 return Err(NodeError::Block(
                     "receiver batch anchor or tree size mismatch".into(),

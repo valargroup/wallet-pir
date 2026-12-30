@@ -12,11 +12,33 @@ use std::{
 use zakura_server_chain::{Network, NodeClient};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReceiverNetwork {
+    #[default]
+    #[serde(alias = "main")]
+    Mainnet,
+    #[serde(alias = "test")]
+    Testnet,
+}
+
+impl From<ReceiverNetwork> for Network {
+    fn from(value: ReceiverNetwork) -> Self {
+        match value {
+            ReceiverNetwork::Mainnet => Self::Mainnet,
+            ReceiverNetwork::Testnet => Self::Testnet,
+        }
+    }
+}
+
 #[derive(Parser, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[arg(long)]
     pub data_dir: PathBuf,
+    #[arg(long, value_enum, default_value_t = ReceiverNetwork::Mainnet)]
+    #[serde(default)]
+    pub network: ReceiverNetwork,
     /// A node's RPC endpoint. Repeat it for more nodes: each pass runs on the mainnet
     /// one with the highest tip (see [`NodeClient::ranked`]).
     #[arg(long, required = true)]
@@ -123,7 +145,8 @@ impl Config {
         if !(60..=86_400).contains(&self.retention_seconds) {
             return Err("retention must be between one minute and one day".into());
         }
-        if self.start_height != crate::blocks::ironwood_activation() {
+        let expected_start = crate::blocks::ironwood_activation_for(self.network.into());
+        if self.start_height != expected_start {
             return Err(
                 "companion payloads and serving need history from Ironwood activation".into(),
             );
@@ -167,7 +190,7 @@ pub async fn publish(mut args: Config) -> Result<()> {
         .iter()
         .map(|url| NodeClient::new(url.clone(), args.cookie.as_deref()))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let genesis = Network::Mainnet.genesis_hash();
+    let genesis = Network::from(args.network).genesis_hash();
     freshest(&nodes, genesis).await?;
     let config = application::Config::from(&args);
     application::refresh(

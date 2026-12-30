@@ -8,6 +8,7 @@
 //! `txid` and leaf-count consistency, and emits [`IronwoodBlockPayloads`].
 
 use std::collections::HashMap;
+#[cfg(feature = "grpc")]
 use std::time::Duration;
 
 use crate::NodeError;
@@ -18,8 +19,11 @@ use super::{
     RawBlockOpaquePayloads, RawOpaquePayloadAction,
 };
 
+#[cfg(feature = "grpc")]
 const METHOD_GET_LATEST_BLOCK: &str = "/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock";
+#[cfg(feature = "grpc")]
 const METHOD_GET_BLOCK: &str = "/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetBlock";
+#[cfg(feature = "grpc")]
 const METHOD_GET_TRANSACTION: &str = "/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetTransaction";
 
 /// Decoded transaction metadata from one `CompactBlock.vtx` entry.

@@ -8,27 +8,43 @@ pub use zakura_server_chain::receiver::{MAX_RECEIVER_BATCH_BLOCKS, MAX_RECEIVER_
 
 /// Ironwood's mainnet activation height; earlier blocks have no Ironwood tree.
 pub fn ironwood_activation() -> u32 {
-    Network::Mainnet.ironwood_activation()
+    ironwood_activation_for(Network::Mainnet)
+}
+
+/// Ironwood's activation height for `network` (NU6.3).
+pub fn ironwood_activation_for(network: Network) -> u32 {
+    network.ironwood_activation()
 }
 
 /// The target time the rolling filter window spans: seven days.
 pub const FILTER_WINDOW_SECS: u32 = 7 * 24 * 3600;
 
-/// How many blocks the rolling filter window ending at `tip` retains: those spanning
-/// [`FILTER_WINDOW_SECS`] of mainnet target time (8,064 of 75 seconds before NU7, up to
-/// 24,192 of 25 seconds after it; see [`Network::blocks_spanning`]), or `limit` if an
-/// operator set a lower one. The store's byte bound may still leave older blocks out.
+/// How many blocks the rolling filter window ending at `tip` retains on mainnet.
 pub fn filter_window_blocks(tip: u32, limit: Option<u32>) -> u32 {
-    let spanning = Network::Mainnet.blocks_spanning(tip, FILTER_WINDOW_SECS);
+    filter_window_blocks_for(Network::Mainnet, tip, limit)
+}
+
+/// How many blocks the rolling filter window ending at `tip` retains for `network`.
+pub fn filter_window_blocks_for(network: Network, tip: u32, limit: Option<u32>) -> u32 {
+    let spanning = network.blocks_spanning(tip, FILTER_WINDOW_SECS);
     spanning
         .min(receiver_store::blocks::MAX_FILTER_BLOCKS)
         .min(limit.unwrap_or(u32::MAX))
 }
 
-/// The block at `height` and the Ironwood note position after it; see
+/// The block at `height` and the Ironwood note position after it on mainnet; see
 /// [`NodeClient::receiver_boundary`].
 pub async fn boundary(rpc: &NodeClient, height: u32) -> Result<Checkpoint, NodeError> {
-    let checkpoint = rpc.receiver_boundary(height).await?;
+    boundary_for_network(rpc, Network::Mainnet, height).await
+}
+
+/// The block at `height` and the Ironwood note position after it on `network`.
+pub async fn boundary_for_network(
+    rpc: &NodeClient,
+    network: Network,
+    height: u32,
+) -> Result<Checkpoint, NodeError> {
+    let checkpoint = rpc.receiver_boundary_for_network(network, height).await?;
     Ok(Checkpoint {
         height: checkpoint.height,
         hash: checkpoint.hash,
@@ -36,11 +52,21 @@ pub async fn boundary(rpc: &NodeClient, height: u32) -> Result<Checkpoint, NodeE
     })
 }
 
-/// The `count` blocks after `previous`, checked as one chain; see
-/// [`NodeClient::receiver_batch`]. The caller must append every returned block in
-/// order from `previous`.
+/// The `count` blocks after `previous`, checked as one chain on mainnet; see
+/// [`NodeClient::receiver_batch`].
 pub async fn batch(
     rpc: &NodeClient,
+    previous: &Checkpoint,
+    count: u32,
+    concurrency: u32,
+) -> Result<Vec<IndexedBlock>, NodeError> {
+    batch_for_network(rpc, Network::Mainnet, previous, count, concurrency).await
+}
+
+/// The `count` blocks after `previous`, checked as one chain on `network`.
+pub async fn batch_for_network(
+    rpc: &NodeClient,
+    network: Network,
     previous: &Checkpoint,
     count: u32,
     concurrency: u32,
@@ -51,7 +77,7 @@ pub async fn batch(
         position: previous.position,
     };
     Ok(rpc
-        .receiver_batch(&previous, count, concurrency)
+        .receiver_batch_for_network(network, &previous, count, concurrency)
         .await?
         .into_iter()
         .map(indexed)
@@ -77,6 +103,10 @@ mod tests {
     #[test]
     fn ironwood_activates_where_enhance_expects() {
         assert_eq!(super::ironwood_activation(), 3_428_143);
+        assert_eq!(
+            super::ironwood_activation_for(super::Network::Testnet),
+            4_134_000
+        );
     }
 
     /// The window spans seven target days before NU7, across its activation and after

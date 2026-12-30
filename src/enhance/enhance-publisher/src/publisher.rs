@@ -48,6 +48,7 @@ pub struct PublicationWork {
 #[derive(Clone)]
 pub struct EnhancePublisher {
     root: PathBuf,
+    network: enhance_shared::EnhanceNetwork,
     state: Arc<Mutex<PublisherRuntimeState>>,
     distribution: PublicationDistribution,
     preparation: Arc<Semaphore>,
@@ -56,11 +57,18 @@ pub struct EnhancePublisher {
 }
 impl EnhancePublisher {
     /// Acquire the publisher's exclusive lifetime lock, validate saved floors,
-    /// and reconcile retained publications. Restart durably withdraws authority;
-    /// consumers need a newly checked publication before they can serve it, which
-    /// may be the previous one once [`Self::restore`] has checked it again.
+    /// and reconcile retained publications on mainnet.
     pub fn open(root: &Path, rpc: ZakuraClient) -> Result<Self, String> {
-        Self::open_recovered(root, rpc)
+        Self::open_for_network(root, rpc, enhance_shared::EnhanceNetwork::Main)
+    }
+
+    /// Acquire the publisher's exclusive lifetime lock for `network`.
+    pub fn open_for_network(
+        root: &Path,
+        rpc: ZakuraClient,
+        network: enhance_shared::EnhanceNetwork,
+    ) -> Result<Self, String> {
+        Self::open_recovered(root, rpc, network)
     }
 
     /// Reserve a generation for the journal's committed prefix. Returns `None`
@@ -72,6 +80,10 @@ impl EnhancePublisher {
 
     pub fn distribution(&self) -> &PublicationDistribution {
         &self.distribution
+    }
+
+    pub fn network(&self) -> enhance_shared::EnhanceNetwork {
+        self.network
     }
 
     /// Durable revocation precedes journal rewind. Repeated delivery of the

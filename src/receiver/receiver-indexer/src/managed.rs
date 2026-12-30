@@ -22,6 +22,8 @@ type Result<T> = pir_pipeline::publisher::Result<T>;
 pub struct Config {
     pub data_dir: PathBuf,
     pub bind: SocketAddr,
+    #[serde(default)]
+    pub network: service::ReceiverNetwork,
     #[serde(default = "depth")]
     pub depth: u32,
     #[serde(default = "batch_size")]
@@ -60,12 +62,14 @@ fn near_poll_seconds() -> u64 {
 
 impl Config {
     fn source(&self, chain: &ChainSettings) -> service::Config {
+        let network: Network = self.network.into();
         service::Config {
             data_dir: self.data_dir.clone(),
+            network: self.network,
             rpc_url: vec![chain.rpc_url.clone()],
             cookie: chain.rpc_cookie.clone(),
             no_auth: chain.rpc_cookie.is_none(),
-            start_height: blocks::ironwood_activation(),
+            start_height: blocks::ironwood_activation_for(network),
             end_height: None,
             depth: self.depth,
             serve: true,
@@ -147,14 +151,16 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
         .filter(|key| !key.is_empty());
     let _lock = pir_pipeline::service::lock(&args.data_dir)?;
     let rpc = NodeClient::new(args.rpc_url[0].clone(), args.cookie.as_deref())?;
-    let distribution = crate::distribution::Distribution::open(
+    let network: Network = args.network.into();
+    let distribution = crate::distribution::Distribution::open_for_network(
         args.data_dir.clone(),
         rpc.clone(),
         args.retention_seconds,
+        network,
     )?;
-    let genesis = Network::Mainnet.genesis_hash();
+    let genesis = network.genesis_hash();
     rpc.check_network(genesis).await?;
-    let boundary = blocks::boundary(&rpc, args.start_height - 1).await?;
+    let boundary = blocks::boundary_for_network(&rpc, network, args.start_height - 1).await?;
     let (store, _) = receiver_store::open_in(
         &args.data_dir,
         receiver_store::Config {
@@ -225,6 +231,7 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
     };
     let writer = Writer {
         config: application::Config::from(&args),
+        network,
         rpc,
         store,
         tip,
@@ -235,7 +242,7 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
         executor: executor.clone(),
         restore: true,
     };
-    let guard = spawn_guard(publications, feed.clone(), stop.clone());
+    let guard = spawn_guard(network, publications, feed.clone(), stop.clone());
     tasks.own(&guard);
     let bind = args.bind;
     let serve_stop = stop.clone();
@@ -298,18 +305,24 @@ pub(crate) fn audit_fields(
 }
 
 fn spawn_guard(
+    network: Network,
     publications: Publications,
     feed: ChainFeed,
     stop: Shutdown,
 ) -> tokio::task::JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        let result = guard(publications, feed, stop.clone()).await;
+        let result = guard(network, publications, feed, stop.clone()).await;
         stop.request();
         result
     })
 }
 
-async fn guard(publications: Publications, mut feed: ChainFeed, stop: Shutdown) -> Result<()> {
+async fn guard(
+    network: Network,
+    publications: Publications,
+    mut feed: ChainFeed,
+    stop: Shutdown,
+) -> Result<()> {
     loop {
         tokio::select! { _ = stop.cancelled() => return Ok(()), changed = feed.observations.changed() => {
             if changed.is_err() { return Err("root chain feed stopped".into()); }
@@ -317,7 +330,7 @@ async fn guard(publications: Publications, mut feed: ChainFeed, stop: Shutdown) 
         let Some(observation) = feed.observations.borrow_and_update().clone() else {
             continue;
         };
-        if observation.genesis != hash::display(&Network::Mainnet.genesis_hash()) {
+        if observation.genesis != hash::display(&network.genesis_hash()) {
             publications.revoke();
             return Err("Receiver root chain changed network".into());
         }
@@ -340,6 +353,7 @@ async fn guard(publications: Publications, mut feed: ChainFeed, stop: Shutdown) 
 
 struct Writer<E> {
     config: application::Config,
+    network: Network,
     rpc: NodeClient,
     store: Store,
     tip: Checkpoint,
@@ -380,9 +394,9 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         std::future::ready(checkpoint)
     }
     async fn observed(&mut self, observation: &ChainObservation) -> Result<()> {
-        if observation.genesis != hash::display(&Network::Mainnet.genesis_hash()) {
+        if observation.genesis != hash::display(&self.network.genesis_hash()) {
             self.publications.revoke();
-            return Err("Receiver needs the mainnet chain".into());
+            return Err("Receiver root chain network mismatch".into());
         }
         let revision = self
             .config
@@ -427,8 +441,14 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         let mut remaining = through - from + 1;
         while remaining > 0 {
             let count = remaining.min(u64::from(self.config.batch_size)) as u32;
-            let blocks =
-                blocks::batch(&self.rpc, &self.tip, count, self.config.concurrency).await?;
+            let blocks = blocks::batch_for_network(
+                &self.rpc,
+                self.network,
+                &self.tip,
+                count,
+                self.config.concurrency,
+            )
+            .await?;
             for block in blocks {
                 crate::verify::append(&mut self.store, &block)?;
                 self.tip = self.store.tip()?;
@@ -486,6 +506,7 @@ mod tests {
         Writer {
             tip,
             store,
+            network: Network::Mainnet,
             rpc: NodeClient::new("http://127.0.0.1:1".into(), None).unwrap(),
             providers: PayoutStore::open(":memory:").unwrap(),
             publications: Publications::default(),
@@ -625,6 +646,7 @@ mod tests {
         let (sender, observations) = tokio::sync::watch::channel(None);
         let stop = Shutdown::default();
         let guard = spawn_guard(
+            Network::Mainnet,
             publications.clone(),
             ChainFeed {
                 chain: Arc::new(Chain),

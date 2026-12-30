@@ -33,6 +33,7 @@ pub struct Distribution {
     authority: Arc<Mutex<PublicationAuthority<Descriptor>>>,
     objects: Arc<PublishedObjectStore>,
     rpc: NodeClient,
+    network: Network,
     data_dir: PathBuf,
     retention_ms: u64,
     exported: Arc<Mutex<HashMap<PathBuf, Exported>>>,
@@ -44,20 +45,31 @@ struct Exported {
     reusable: bool,
 }
 impl Distribution {
-    /// Start in a new, withdrawn recovery epoch before exporting any material.
+    /// Start in a new, withdrawn recovery epoch on mainnet before exporting any material.
     pub fn open(data_dir: PathBuf, rpc: NodeClient, retention_seconds: u64) -> Result<Self, Error> {
+        Self::open_for_network(data_dir, rpc, retention_seconds, Network::Mainnet)
+    }
+
+    /// Start in a new, withdrawn recovery epoch for `network` before exporting any material.
+    pub fn open_for_network(
+        data_dir: PathBuf,
+        rpc: NodeClient,
+        retention_seconds: u64,
+        network: Network,
+    ) -> Result<Self, Error> {
         let root = data_dir.join("distribution");
         std::fs::create_dir_all(&root)?;
         Ok(Self {
             authority: Arc::new(Mutex::new(PublicationAuthority::open(
                 root.join("authority.json"),
                 scope(
-                    Network::Mainnet.genesis_hash(),
-                    crate::blocks::ironwood_activation(),
+                    network.genesis_hash(),
+                    crate::blocks::ironwood_activation_for(network),
                 ),
             )?)),
             objects: Arc::new(PublishedObjectStore::open(root.join("objects"))?),
             rpc,
+            network,
             data_dir,
             retention_ms: retention_seconds
                 .checked_mul(1000)
@@ -118,7 +130,7 @@ impl Distribution {
         let mut inventory: Inventory =
             serde_json::from_reader(self.objects.open_retained(&previous.inventory.sha256)?)?;
         inventory.recovery_epoch = recovery_epoch;
-        inventory.validate(crate::blocks::ironwood_activation())?;
+        inventory.validate(crate::blocks::ironwood_activation_for(self.network))?;
         for object in inventory.objects() {
             self.objects.open_retained(&object.sha256)?;
         }
@@ -321,7 +333,7 @@ impl Distribution {
             })
             .transpose()?;
         Ok(Inventory {
-            genesis: Network::Mainnet.genesis_hash(),
+            genesis: self.network.genesis_hash(),
             history_revision: revision,
             directory,
             filters,
@@ -392,7 +404,7 @@ async fn authority_check(
         return Err(StatusCode::BAD_REQUEST);
     }
     s.rpc
-        .check_network(Network::Mainnet.genesis_hash())
+        .check_network(s.network.genesis_hash())
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut answers = Vec::new();
@@ -470,7 +482,9 @@ impl pir_pipeline::publisher::Publication for Export {
         Ok(inventory)
     }
     async fn verify(&mut self, inventory: Inventory) -> Result<Inventory, Error> {
-        inventory.validate(crate::blocks::ironwood_activation())?;
+        inventory.validate(crate::blocks::ironwood_activation_for(
+            self.distribution.network,
+        ))?;
         Ok(inventory)
     }
     async fn assemble(&mut self, inventory: Inventory) -> Result<Candidate, Error> {

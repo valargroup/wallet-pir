@@ -28,12 +28,31 @@ use std::time::Instant;
 use transparent_shared::journal::format::JournalMode;
 use transparent_shared::journal::packed::PackedJournalStore;
 
+#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+enum IngestNetwork {
+    #[default]
+    Mainnet,
+    Testnet,
+}
+
+impl From<IngestNetwork> for zakura_server_chain::Network {
+    fn from(value: IngestNetwork) -> Self {
+        match value {
+            IngestNetwork::Mainnet => Self::Mainnet,
+            IngestNetwork::Testnet => Self::Testnet,
+        }
+    }
+}
+
 #[derive(Parser, Clone)]
 #[command(
     name = "pir-publisher ingest-events",
     about = "Backfill the transparent event journal from a Zakura archive node"
 )]
 struct Cli {
+    /// Chain network to open the state reader against and validate genesis with.
+    #[arg(long, value_enum, default_value_t = IngestNetwork::Mainnet)]
+    network: IngestNetwork,
     #[arg(long, default_value = "http://127.0.0.1:8232")]
     zakura_rpc_url: String,
     /// Required unless `--state-dir` is given.
@@ -223,12 +242,11 @@ impl Cli {
 
 async fn open_state_reader(
     directory: &std::path::Path,
+    network: zakura_server_chain::Network,
 ) -> Result<std::sync::Arc<StateReader>, BoxError> {
     let directory = directory.to_path_buf();
-    let reader = tokio::task::spawn_blocking(move || {
-        StateReader::open(directory, zakura_server_chain::Network::Mainnet)
-    })
-    .await??;
+    let reader =
+        tokio::task::spawn_blocking(move || StateReader::open(directory, network)).await??;
     Ok(std::sync::Arc::new(reader))
 }
 
@@ -239,16 +257,19 @@ async fn open_state_reader(
 /// to the next. So heights are extracted `--workers` at a time and appended in
 /// order, and the journal is byte-identical to what a serial run would write.
 async fn run_state_backfill(cli: Cli, state_dir: PathBuf) -> Result<(), BoxError> {
-    let mut reader = open_state_reader(&state_dir).await?;
+    let network: zakura_server_chain::Network = cli.network.into();
+    let mut reader = open_state_reader(&state_dir, network).await?;
 
     // Chain identity from the database itself, so this path needs no RPC at
     // all — not even to learn which chain it is reading.
     let genesis_hash = reader.block_hash(0)?;
-    if genesis_hash != transparent_filter::MAINNET_GENESIS_DISPLAY {
+    let expected_genesis = zakura_server_chain::hash::display(&network.genesis_hash());
+    if genesis_hash != expected_genesis {
         tracing::warn!(
             %genesis_hash,
-            expected = transparent_filter::MAINNET_GENESIS_DISPLAY,
-            "node is not on Zcash mainnet; the journal will be pinned to this chain"
+            expected = %expected_genesis,
+            ?network,
+            "node genesis differs from the configured network; the journal will be pinned to this chain"
         );
     }
 
@@ -310,7 +331,7 @@ async fn run_state_backfill(cli: Cli, state_dir: PathBuf) -> Result<(), BoxError
                 .block_at(height - 1)
                 .ok_or("missing checkpoint block")?;
             drop(reader);
-            reader = open_state_reader(&state_dir).await?;
+            reader = open_state_reader(&state_dir, network).await?;
             if reader.block_hash(height - 1)? != last.block_hash.to_display_hex() {
                 return Err(format!("finalized chain changed before height {height}").into());
             }
@@ -380,11 +401,14 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
     // Chain identity comes from the node, once, and is then pinned in the
     // store: a journal built against one chain must never be read as another's.
     let genesis_hash = zakura.block_hash_display(0).await?;
-    if genesis_hash != transparent_filter::MAINNET_GENESIS_DISPLAY {
+    let network: zakura_server_chain::Network = cli.network.into();
+    let expected_genesis = zakura_server_chain::hash::display(&network.genesis_hash());
+    if genesis_hash != expected_genesis {
         tracing::warn!(
             %genesis_hash,
-            expected = transparent_filter::MAINNET_GENESIS_DISPLAY,
-            "node is not on Zcash mainnet; the journal will be pinned to this chain"
+            expected = %expected_genesis,
+            ?network,
+            "node genesis differs from the configured network; the journal will be pinned to this chain"
         );
     }
 

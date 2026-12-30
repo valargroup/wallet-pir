@@ -25,6 +25,14 @@ use zakura_server_chain::NodeClient;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+fn network_for_genesis(genesis: [u8; 32]) -> zakura_server_chain::Network {
+    if genesis == zakura_server_chain::Network::Testnet.genesis_hash() {
+        zakura_server_chain::Network::Testnet
+    } else {
+        zakura_server_chain::Network::Mainnet
+    }
+}
+
 /// The provider database's file in the configured data directory.
 pub const PROVIDERS: &str = "providers.sqlite";
 
@@ -107,7 +115,8 @@ pub async fn refresh(
     if let Some(serving) = serving {
         check_serving(serving, rpc, genesis, node_tip).await?;
     }
-    let boundary = crate::blocks::boundary(rpc, args.start_height - 1).await?;
+    let network = network_for_genesis(genesis);
+    let boundary = crate::blocks::boundary_for_network(rpc, network, args.start_height - 1).await?;
     std::fs::create_dir_all(&args.data_dir)?;
     let config = StoreConfig {
         genesis,
@@ -303,9 +312,11 @@ async fn collect_inner<'a>(
         concurrency = args.concurrency,
         "backfill"
     );
+    let network = network_for_genesis(genesis);
     while tip.height < end {
-        let batch = crate::blocks::batch(
+        let batch = crate::blocks::batch_for_network(
             rpc,
+            network,
             &tip,
             (end - tip.height).min(args.batch_size),
             args.concurrency,
@@ -368,7 +379,11 @@ async fn publish_filters(
 ) -> Result<()> {
     // The revision this pass collects under, which `revision::advance` recorded.
     let revision = store.history_revision()?;
-    let blocks = crate::blocks::filter_window_blocks(tip.height, args.filter_blocks);
+    let blocks = crate::blocks::filter_window_blocks_for(
+        network_for_genesis(genesis),
+        tip.height,
+        args.filter_blocks,
+    );
     if blocks == 0 {
         return Err("the rolling filter window holds no blocks".into());
     }

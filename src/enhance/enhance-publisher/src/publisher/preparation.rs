@@ -147,12 +147,14 @@ impl pir_pipeline::publisher::Publication for EnhancePublication<'_> {
         match self.source.take().expect("source consumed once") {
             Source::Journal(snapshot) => {
                 let root = self.distribution.root().to_path_buf();
+                let network = self.manifest.network.clone();
                 let coverage = self.manifest.coverage.clone();
                 let epochs = self.manifest.domain_recovery_epochs.clone();
                 let stop = self.stop_signal();
                 tokio::task::spawn_blocking(move || {
-                    publication::construct_publication(
+                    publication::construct_publication_for_network(
                         &root,
+                        &network,
                         coverage,
                         &epochs,
                         |start, count| {
