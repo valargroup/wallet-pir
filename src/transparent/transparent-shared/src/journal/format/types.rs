@@ -1,5 +1,6 @@
 //! Core domain types and fixed-width index/checkpoint encodings for journal v5.
 
+use super::crc32c::crc32c;
 use crate::journal::events::EventStoreError;
 use serde::{Deserialize, Serialize};
 use zakura_pir_protocol::transparent::events::TransparentEvent;
@@ -26,8 +27,12 @@ pub const SEGMENT_FOOTER_MAGIC: [u8; 8] = *b"TPJ5SEGF";
 pub const BLOCK_INDEX_ENTRY_BYTES: usize = 56;
 
 /// Fixed size of `checkpoint.bin`:
-/// `blocks_len u64 | tail_segment_id u32 | reserved u32 | tail_segment_len u64 | generation u64`.
+/// `blocks_len u64 | tail_segment_id u32 | crc32c u32 | tail_segment_len u64 | generation u64`.
 pub const CHECKPOINT_RECORD_BYTES: usize = 32;
+
+/// Domain prefix hashed into `checkpoint.bin`'s CRC-32C so an all-zero
+/// 32-byte file never decodes as a valid empty checkpoint.
+const CHECKPOINT_CRC_DOMAIN: &[u8; 8] = b"TPJ5CP01";
 
 /// Fixed trailing footer descriptor at the end of a sealed segment:
 /// `footer_len u32 | blake3_digest[32] | magic[8]`.
@@ -228,13 +233,22 @@ pub struct CheckpointRecord {
 }
 
 impl CheckpointRecord {
+    fn compute_crc(head: &[u8], tail: &[u8]) -> u32 {
+        let mut buf = [0u8; 8 + 12 + 16];
+        buf[0..8].copy_from_slice(CHECKPOINT_CRC_DOMAIN);
+        buf[8..20].copy_from_slice(head);
+        buf[20..36].copy_from_slice(tail);
+        crc32c(&buf)
+    }
+
     pub fn encode(&self) -> [u8; CHECKPOINT_RECORD_BYTES] {
         let mut out = [0u8; CHECKPOINT_RECORD_BYTES];
         out[0..8].copy_from_slice(&self.blocks_len.to_le_bytes());
         out[8..12].copy_from_slice(&self.tail_segment_id.to_le_bytes());
-        // Bytes 12..16 reserved zero for future flags.
         out[16..24].copy_from_slice(&self.tail_segment_len.to_le_bytes());
         out[24..32].copy_from_slice(&self.generation.to_le_bytes());
+        let crc = Self::compute_crc(&out[0..12], &out[16..32]);
+        out[12..16].copy_from_slice(&crc.to_le_bytes());
         out
     }
 
@@ -244,10 +258,11 @@ impl CheckpointRecord {
                 "v5 checkpoint is not 32 bytes".into(),
             ));
         }
-        let reserved = u32::from_le_bytes(bytes[12..16].try_into().expect("4 bytes"));
-        if reserved != 0 {
+        let stored_crc = u32::from_le_bytes(bytes[12..16].try_into().expect("4 bytes"));
+        let expected_crc = Self::compute_crc(&bytes[0..12], &bytes[16..32]);
+        if stored_crc != expected_crc {
             return Err(EventStoreError::Invariant(
-                "v5 checkpoint has nonzero reserved bytes".into(),
+                "v5 checkpoint CRC32C mismatch".into(),
             ));
         }
         Ok(Self {
@@ -272,6 +287,49 @@ pub struct SegmentFooter {
     pub segment_id: u32,
     pub first_height: u64,
     pub last_height: u64,
+    /// `BLAKE3` digest over the segment's contiguous slice of `blocks.idx` entries.
+    pub index_blake3: [u8; 32],
     pub hashes: Vec<SegmentHashEntry>,
     pub blake3_digest: [u8; 32],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_roundtrip_and_rejects_all_zero_and_bit_flips() {
+        let empty = CheckpointRecord::default();
+        let encoded_empty = empty.encode();
+        assert_ne!(
+            &encoded_empty[12..16],
+            &[0u8; 4],
+            "empty checkpoint CRC must be nonzero"
+        );
+        assert_eq!(CheckpointRecord::decode(&encoded_empty).unwrap(), empty);
+
+        // An all-zero 32-byte checkpoint.bin must fail CRC verification rather than
+        // decoding as an empty journal.
+        let zeroed = [0u8; CHECKPOINT_RECORD_BYTES];
+        let err = CheckpointRecord::decode(&zeroed).expect_err("all-zero checkpoint must fail");
+        assert!(err.to_string().contains("CRC32C mismatch"));
+
+        let populated = CheckpointRecord {
+            blocks_len: 56 * 1024,
+            tail_segment_id: 7,
+            tail_segment_len: 123_456,
+            generation: 99,
+        };
+        let encoded = populated.encode();
+        assert_eq!(CheckpointRecord::decode(&encoded).unwrap(), populated);
+
+        for byte_idx in 0..CHECKPOINT_RECORD_BYTES {
+            let mut damaged = encoded;
+            damaged[byte_idx] ^= 0x01;
+            assert!(
+                CheckpointRecord::decode(&damaged).is_err(),
+                "bit flip at byte {byte_idx} must fail checkpoint CRC"
+            );
+        }
+    }
 }

@@ -614,6 +614,14 @@ fn read_v2x_varint(
 /// Produces bit-for-bit identical output to `decode_full_details_payload` followed by
 /// `implied_events`, while still validating frame bounds, `tx_directory` invariants,
 /// unique `txid`, `FeeState != Unknown`, PQ output lengths, and critical TLV tags.
+///
+/// Trust boundary: unlike full `TransparentDisplayRecordV2x::decode`, this fast path
+/// skips per-transaction transparent balance validation (inputs vs. outputs + fee +
+/// NSM burn) and duplicate-outpoint checks. Those invariants are enforced at write
+/// time by `encode_block_frame` (`IndexedDisplayRecord::new` / `TransparentDisplayRecordV2x::encode`),
+/// and callers reach this function only after `verify_and_parse_header` has verified
+/// the block frame's Castagnoli CRC-32C. `decode_block_display_records` and
+/// `decode_block_frame` continue to run the full semantic decoder.
 fn decode_full_details_events_only(
     payload: &[u8],
     height: u64,
