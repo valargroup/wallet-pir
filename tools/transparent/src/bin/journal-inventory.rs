@@ -167,6 +167,13 @@ impl OpenedJournal {
     }
 }
 
+fn parse_segment_file_id(file_name: &str) -> Option<u32> {
+    let digits = file_name.strip_prefix("seg-")?.strip_suffix(".bin")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
 fn v5_files_summary(dir: &Path, store: &PackedJournalStore) -> Result<serde_json::Value, BoxError> {
     let blocks_idx_meta = std::fs::metadata(dir.join("blocks.idx"))?;
     let blocks_idx_bytes = blocks_idx_meta.len();
@@ -175,6 +182,7 @@ fn v5_files_summary(dir: &Path, store: &PackedJournalStore) -> Result<serde_json
     let mut segment_files = 0u64;
     let mut segments_bytes = 0u64;
     let mut segments_allocated_bytes = 0u64;
+    let mut uncommitted_segment_bytes = 0u64;
     let seg_dir = dir.join("segments");
     if seg_dir.try_exists()? {
         for entry in std::fs::read_dir(&seg_dir)? {
@@ -182,8 +190,20 @@ fn v5_files_summary(dir: &Path, store: &PackedJournalStore) -> Result<serde_json
             let meta = entry.metadata()?;
             if meta.is_file() {
                 segment_files += 1;
-                segments_bytes += meta.len();
+                let file_len = meta.len();
+                segments_bytes += file_len;
                 segments_allocated_bytes += meta.blocks() * 512;
+                if cp.blocks_len == 0 {
+                    uncommitted_segment_bytes += file_len;
+                } else if let Some(seg_id) =
+                    entry.file_name().to_str().and_then(parse_segment_file_id)
+                {
+                    if seg_id > cp.tail_segment_id {
+                        uncommitted_segment_bytes += file_len;
+                    } else if seg_id == cp.tail_segment_id {
+                        uncommitted_segment_bytes += file_len.saturating_sub(cp.tail_segment_len);
+                    }
+                }
             }
         }
     }
@@ -203,6 +223,7 @@ fn v5_files_summary(dir: &Path, store: &PackedJournalStore) -> Result<serde_json
             "tail_segment_id": cp.tail_segment_id,
             "tail_segment_bytes": cp.tail_segment_len,
         },
+        "uncommitted_segment_bytes": uncommitted_segment_bytes,
         "uncommitted_block_bytes": blocks_idx_bytes.saturating_sub(cp.blocks_len),
     }))
 }
@@ -339,4 +360,54 @@ fn main() -> Result<(), BoxError> {
         return Err(format!("{mismatches} hash confirmation(s) disagree with the node").into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use transparent_shared::journal::format::JournalMode;
+    use zakura_pir_protocol::transparent::filter::BlockHash;
+
+    #[test]
+    fn v5_files_summary_reports_uncommitted_segment_bytes_after_mid_batch_crash() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut writer = PackedJournalStore::open_with_segment_blocks(
+            temp.path(),
+            "00".repeat(32).as_str(),
+            0,
+            JournalMode::EventsOnly,
+            2,
+        )
+        .unwrap();
+        writer
+            .append_events_block(0, BlockHash::from_internal_bytes([1; 32]), &[])
+            .unwrap();
+        writer.commit().unwrap();
+        let committed_seg0_len = std::fs::metadata(temp.path().join("segments/seg-000000.bin"))
+            .unwrap()
+            .len();
+
+        // Append two more blocks without committing, crossing into seg-000001.bin.
+        writer
+            .append_events_block(1, BlockHash::from_internal_bytes([2; 32]), &[])
+            .unwrap();
+        writer
+            .append_events_block(2, BlockHash::from_internal_bytes([3; 32]), &[])
+            .unwrap();
+        drop(writer);
+
+        let seg0_after = std::fs::metadata(temp.path().join("segments/seg-000000.bin"))
+            .unwrap()
+            .len();
+        let seg1_after = std::fs::metadata(temp.path().join("segments/seg-000001.bin"))
+            .unwrap()
+            .len();
+        let expected_uncommitted = (seg0_after - committed_seg0_len) + seg1_after;
+        assert!(expected_uncommitted > 0);
+
+        let reader = PackedJournalStore::open_existing(temp.path()).unwrap();
+        let summary = v5_files_summary(temp.path(), &reader).unwrap();
+        assert_eq!(summary["uncommitted_block_bytes"], 0);
+        assert_eq!(summary["uncommitted_segment_bytes"], expected_uncommitted);
+    }
 }

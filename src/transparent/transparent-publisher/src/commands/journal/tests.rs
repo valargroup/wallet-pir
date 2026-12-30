@@ -452,6 +452,7 @@ async fn v4_to_v5_upgrade_and_diff_preserve_events_display_and_eventless_indices
         assert!(!v5_dir.path().join("display-index").exists());
 
         let diff_report = diff(v4_dir.path(), Some(v5_dir.path()), details, None, None).unwrap();
+        assert_eq!(report["stream_sha256"], diff_report["right_stream_sha256"]);
         assert_eq!(
             diff_report["stream_sha256"],
             diff_report["right_stream_sha256"]
@@ -519,6 +520,80 @@ async fn v4_to_v5_full_details_refuses_unresolved_missing_index_offline() {
         err.to_string().contains("complete transaction indices"),
         "unexpected error: {err}"
     );
+}
+
+#[cfg(feature = "fixtures")]
+#[tokio::test(flavor = "multi_thread")]
+async fn v4_to_v5_node_filled_upgrade_stream_sha256_matches_diff_right_stream_sha256() {
+    use axum::{extract::State, routing::post, Json, Router};
+    use std::sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    };
+
+    type Node = Arc<(String, AtomicU64)>;
+    async fn rpc(
+        State(node): State<Node>,
+        Json(request): Json<serde_json::Value>,
+    ) -> Json<serde_json::Value> {
+        assert_eq!(request["method"], "getblock");
+        node.1.fetch_add(1, Ordering::Relaxed);
+        Json(serde_json::json!({"id": request["id"], "result": node.0, "error": null}))
+    }
+
+    let old = load(include_str!("../v3-eventless-fixture.json"), true);
+    let v4_dir = tempdir().unwrap();
+    let v4_report = upgrade(
+        old.path(),
+        v4_dir.path(),
+        Network::Mainnet,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(v4_report["counts"]["missing_indices"], 1);
+
+    let node: Node = Arc::new((eventless_block(), AtomicU64::new(0)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route("/", post(rpc)).with_state(node.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let cookie_dir = tempdir().unwrap();
+    let cookie = cookie_dir.path().join("cookie");
+    fs::write(&cookie, "fixture:fixture").unwrap();
+    let client = zakura::connect(format!("http://{address}"), &cookie).unwrap();
+
+    let v5_filled = tempdir().unwrap();
+    let upgrade_report = upgrade(
+        v4_dir.path(),
+        v5_filled.path(),
+        Network::Mainnet,
+        None,
+        true,
+        Some(&client),
+    )
+    .await
+    .unwrap();
+    assert_eq!(upgrade_report["source_version"], 4);
+    assert_eq!(upgrade_report["store_version"], 5);
+    assert_eq!(upgrade_report["counts"]["missing_indices"], 0);
+    assert_eq!(upgrade_report["counts"]["node_blocks"], 1);
+    assert_eq!(node.1.load(Ordering::Relaxed), 1);
+
+    let diff_report = diff(v4_dir.path(), Some(v5_filled.path()), true, None, None).unwrap();
+    assert_eq!(diff_report["counts"]["missing_indices"], 1);
+    assert_eq!(diff_report["right_counts"]["missing_indices"], 0);
+    assert_eq!(
+        diff_report["content_sha256"],
+        diff_report["right_content_sha256"]
+    );
+    assert_eq!(
+        upgrade_report["stream_sha256"],
+        diff_report["right_stream_sha256"]
+    );
+    server.abort();
 }
 
 #[tokio::test]

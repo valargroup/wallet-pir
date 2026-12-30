@@ -196,6 +196,15 @@ impl Snapshot {
                     JournalMode::EventsOnly => (None, Vec::new()),
                     JournalMode::FullDetails => {
                         let sources = store.display_sources_at(height)?;
+                        // `upgrade::Block` and `hash_canonical_block` match the v3/v4
+                        // canonical schema and do not hash v5 TLV extensions yet. Fail
+                        // closed if any record carries non-empty extensions so the first
+                        // PR that writes an extension also adds it to canonical diffing.
+                        if sources.iter().any(|s| !s.extensions.is_empty()) {
+                            return Err(Error::Invariant(format!(
+                                "v5 block at height {height} carries non-empty TLV record extensions not yet covered by canonical journal diff"
+                            )));
+                        }
                         let indices = sources.iter().map(|s| Some(s.tx_index)).collect();
                         let raw = sources.into_iter().map(|s| s.record).collect();
                         (Some(raw), indices)
@@ -356,5 +365,54 @@ mod tests {
         if let UpgradePath::Rebuild { reason } = UPGRADE.path {
             assert!(!reason.trim().is_empty());
         }
+    }
+
+    #[test]
+    fn snapshot_refuses_v5_non_empty_record_extensions_until_diff_covers_them() {
+        use super::super::format::{IndexedDisplayRecord, RecordExtension, RecordExtensions};
+        use zakura_pir_protocol::transparent::events::{FeeState, TransactionMetadata, Txid};
+        use zakura_pir_protocol::transparent::shard::txid::DisplayOutput;
+        use zakura_pir_protocol::transparent::shard::txid_v1::TransparentDisplayRecord;
+        use zakura_pir_protocol::transparent::shard::txid_v2x::TransparentDisplayRecordV2x;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            PackedJournalStore::open(dir.path(), &"00".repeat(32), 1, JournalMode::FullDetails)
+                .unwrap();
+        let record = TransparentDisplayRecordV2x {
+            nsm_burn: 0,
+            pq_output_formats: Vec::new(),
+            record: TransparentDisplayRecord {
+                txid: Txid([7; 32]),
+                coinbase: true,
+                metadata: TransactionMetadata {
+                    fee: FeeState::NotApplicable,
+                    transparent_input_count: 0,
+                    has_shielded_components: false,
+                },
+                outputs: vec![DisplayOutput {
+                    value: 50_000,
+                    script: vec![0x76, 0xa9, 0x14],
+                }],
+            },
+            inputs: Vec::new(),
+        };
+        let extensions = RecordExtensions::from_entries(vec![RecordExtension {
+            tag: 1,
+            value: vec![0xaa, 0xbb],
+        }])
+        .unwrap();
+        let indexed = IndexedDisplayRecord::new(0, record, extensions).unwrap();
+        store
+            .append_details_block(1, BlockHash::from_internal_bytes([1; 32]), &[indexed])
+            .unwrap();
+        store.commit().unwrap();
+        drop(store);
+
+        let snapshot = Snapshot::open(dir.path()).unwrap();
+        let err = snapshot
+            .block(1)
+            .expect_err("non-empty TLV extensions must fail closed in Snapshot::block");
+        assert!(err.to_string().contains("non-empty TLV record extensions"));
     }
 }
