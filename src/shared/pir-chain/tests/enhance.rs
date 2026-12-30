@@ -426,3 +426,125 @@ async fn reorg_between_actions_and_tree_size_keeps_one_block_identity() {
     );
     task.abort();
 }
+
+/// NU9 devnet block 4,795,271 (v7 coinbase at the start of the stalled backfill
+/// batch) and real v7 PQ-shielded Ironwood JoinSplit transactions extract exact
+/// Enhance records with zero `cv_net`, while genuinely malformed JoinSplit wire
+/// bytes still fail closed.
+#[tokio::test]
+async fn nu9_devnet_block_4795271_and_v7_joinsplits_extract_and_malformed_fails_closed() {
+    use axum::{Json, Router, routing::post};
+    use serde_json::{Value, json};
+    use zcash_transaction_wire::TransactionView;
+
+    // 1. Real NU9 devnet block 4,795,271 (v7 coinbase-only) ingests cleanly.
+    let raw_4795271 = include_str!("fixtures/nu9-devnet-block-4795271.hex")
+        .trim()
+        .to_owned();
+    let expected_hash = zakura_server_chain::hash::parse_display(
+        "4812e06cc2c22e3d52d862c708f1ceddfaf8ac4706246a54260fa95bbafe7ffe",
+    )
+    .unwrap();
+    let app = Router::new().route(
+        "/",
+        post(move |Json(request): Json<Value>| {
+            let raw_4795271 = raw_4795271.clone();
+            async move {
+                let result = match request["method"].as_str().unwrap() {
+                    "getblock" if request["params"][1] == 0 => json!(raw_4795271),
+                    "getblock" => json!({"trees": {"ironwood": {"size": 1_687_978}}}),
+                    method => panic!("unexpected RPC {method}"),
+                };
+                Json(json!({"result": result, "error": null}))
+            }
+        }),
+    );
+    let (url, task) = serve(app).await;
+    let rpc = NodeClient::new(url, None).unwrap();
+    let block_4795271 = rpc
+        .enhance_block_for_network(Network::Testnet, 4_795_271, &Prevouts::new(0))
+        .await
+        .unwrap();
+    assert_eq!(block_4795271.hash, expected_hash);
+    assert!(block_4795271.actions.is_empty());
+    assert_eq!(block_4795271.tree_size, 1_687_978);
+    task.abort();
+
+    // 2. Real NU9 devnet Hinoki JoinSplit payment (block 4,795,922 tx 1) and current
+    //    v7 PQ-shielded fixtures (key-switch & mixed payment) yield exact EnhanceAction
+    //    fields with cv_net = [0; 32].
+    for (label, raw) in [
+        (
+            "nu9-devnet-4795922-tx1",
+            include_bytes!("nu9-devnet-tx-4795922-1.bin").as_slice(),
+        ),
+        (
+            "key-switch",
+            include_bytes!("ironwood-key-switch.bin").as_slice(),
+        ),
+        (
+            "mixed-payment",
+            include_bytes!("mixed-payment.bin").as_slice(),
+        ),
+    ] {
+        let (view, rest) = TransactionView::parse_prefix_with_pq_shielded(raw).unwrap();
+        assert!(rest.is_empty(), "{label} must have no trailing bytes");
+        let v7 = view.v7().expect("v7 transaction");
+        let expected_outputs: Vec<_> = v7
+            .ironwood_joinsplit()
+            .expect("ironwood joinsplit bundle")
+            .joinsplits
+            .iter()
+            .flat_map(|js| js.outputs.iter())
+            .collect();
+        let expected_fee = u64::try_from(-v7.fee_delta()).unwrap();
+
+        let actions = raw_transaction_actions(raw, &HashMap::new()).unwrap();
+        assert_eq!(actions.len(), expected_outputs.len(), "{label} note count");
+        for (action, wire_out) in actions.iter().zip(&expected_outputs) {
+            assert_eq!(
+                action.enc_ciphertext_suffix.as_slice(),
+                &wire_out.enc_ciphertext[52..],
+                "{label} enc_ciphertext_suffix"
+            );
+            assert_eq!(
+                action.out_ciphertext.as_slice(),
+                wire_out.out_ciphertext.as_slice(),
+                "{label} out_ciphertext"
+            );
+            assert_eq!(
+                action.cv_net, [0u8; 32],
+                "{label} JoinSplit output legitimately has no cv_net"
+            );
+            assert_eq!(action.fee_zatoshis, Some(expected_fee), "{label} v7 fee");
+        }
+    }
+
+    // 3. Genuinely malformed or retired JoinSplit wire encodings remain fail-closed.
+    let valid_js = include_bytes!("ironwood-key-switch.bin");
+    let truncated = &valid_js[..valid_js.len() - 16];
+    assert!(
+        matches!(
+            raw_transaction_actions(truncated, &HashMap::new()),
+            Err(NodeError::Transaction(_, _))
+        ),
+        "truncated JoinSplit tx must fail closed"
+    );
+    let mut trailing = valid_js.to_vec();
+    trailing.push(0x00);
+    assert!(
+        matches!(
+            raw_transaction_actions(&trailing, &HashMap::new()),
+            Err(NodeError::Transaction(_, _))
+        ),
+        "JoinSplit tx with trailing bytes must fail closed"
+    );
+    let retired_variant = include_bytes!("ironwood-joinsplit-2x2.bin");
+    assert!(
+        matches!(
+            raw_transaction_actions(retired_variant, &HashMap::new()),
+            Err(NodeError::Transaction(_, _))
+        ),
+        "retired bundle type 4 variant 3 fixture must remain fail-closed"
+    );
+}

@@ -19,6 +19,50 @@ pub struct CanonicalSource {
     pub prevouts: std::sync::Arc<Prevouts>,
 }
 
+/// Exponential capped retry backoff for Enhance ingestion failures.
+///
+/// Prevents a permanently or transiently failing height from hammering the
+/// shared split-chain RPC with 64-way concurrent bursts on every poll and
+/// starving sibling products such as Status.
+#[derive(Debug, Default)]
+struct IngestRetryBackoff {
+    consecutive_failures: u32,
+    next_attempt_at: Option<tokio::time::Instant>,
+}
+
+impl IngestRetryBackoff {
+    const BASE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+    const MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn delay_for_failure(consecutive_failures: u32) -> std::time::Duration {
+        let shift = consecutive_failures.saturating_sub(1).min(5);
+        let secs = Self::BASE_DELAY.as_secs().saturating_mul(1u64 << shift);
+        std::time::Duration::from_secs(secs).min(Self::MAX_DELAY)
+    }
+
+    fn record_failure(&mut self, now: tokio::time::Instant) -> std::time::Duration {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        let delay = Self::delay_for_failure(self.consecutive_failures);
+        self.next_attempt_at = Some(now + delay);
+        delay
+    }
+
+    fn record_success(&mut self) {
+        self.consecutive_failures = 0;
+        self.next_attempt_at = None;
+    }
+
+    fn is_probing(&self) -> bool {
+        self.consecutive_failures > 0
+    }
+
+    fn remaining(&self, now: tokio::time::Instant) -> Option<std::time::Duration> {
+        self.next_attempt_at
+            .and_then(|deadline| deadline.checked_duration_since(now))
+            .filter(|remaining| !remaining.is_zero())
+    }
+}
+
 /// The Enhance journal's writer operations. Withdrawal persists before rewind;
 /// journal commits proceed independently of preparation, and a prepared token
 /// can only publish under its original fence.
@@ -27,6 +71,8 @@ pub struct EnhanceIngestion {
     pub publisher: EnhancePublisher,
     pub source: CanonicalSource,
     latest: tokio::sync::watch::Sender<Option<PublicationWork>>,
+    retry_backoff: IngestRetryBackoff,
+    shutdown: Option<pir_pipeline::service::Shutdown>,
 }
 impl EnhanceIngestion {
     /// The writer and the latest-work slot its caught-up coverage fills.
@@ -42,9 +88,17 @@ impl EnhanceIngestion {
                 publisher,
                 source,
                 latest,
+                retry_backoff: IngestRetryBackoff::default(),
+                shutdown: None,
             },
             pending,
         )
+    }
+
+    /// Attaches a shutdown handle so retry backoff sleeps cancel immediately.
+    pub fn with_shutdown(mut self, shutdown: pir_pipeline::service::Shutdown) -> Self {
+        self.shutdown = Some(shutdown);
+        self
     }
 }
 fn identity(block: &crate::journal::JournalBlock) -> BlockId {
@@ -89,15 +143,44 @@ impl Ingestion for EnhanceIngestion {
             .rewind_to_height(keep.map(|keep| keep.height))?)
     }
     async fn ingest(&mut self, from: u64, through: u64) -> Result<()> {
+        if let Some(wait) = self.retry_backoff.remaining(tokio::time::Instant::now()) {
+            match &self.shutdown {
+                Some(shutdown) => {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.cancelled() => return Ok(()),
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                }
+                None => tokio::time::sleep(wait).await,
+            }
+        }
         let network = match self.publisher.network() {
             enhance_shared::EnhanceNetwork::Main => zakura_server_chain::Network::Mainnet,
             enhance_shared::EnhanceNetwork::Test => zakura_server_chain::Network::Testnet,
         };
         const CONCURRENCY: usize = 64;
         const COMMIT_BATCH: usize = 2048;
+
+        let mut next_height = from;
+        // After any ingestion failure, probe only the failing height serially
+        // before fanning out 64-way prefetching so a persistent block error
+        // issues at most one RPC per capped backoff window.
+        if self.retry_backoff.is_probing() && next_height <= through {
+            let block = crate::chain_source::block_for_network(
+                &self.source.rpc,
+                network,
+                next_height,
+                &self.source.prevouts,
+            )
+            .await?;
+            self.journal.append_block(&block)?;
+            self.retry_backoff.record_success();
+            next_height += 1;
+        }
+
         let mut inflight = std::collections::VecDeque::with_capacity(CONCURRENCY);
         let mut pending_commit = Vec::with_capacity(COMMIT_BATCH);
-        let mut next_height = from;
         while next_height <= through || !inflight.is_empty() {
             while next_height <= through && inflight.len() < CONCURRENCY {
                 let rpc = self.source.rpc.clone();
@@ -122,6 +205,7 @@ impl Ingestion for EnhanceIngestion {
         if !pending_commit.is_empty() {
             self.journal.append_blocks(&pending_commit)?;
         }
+        self.retry_backoff.record_success();
         Ok(())
     }
     /// Offer publication only for coverage reconciled with the observed tip.
@@ -132,7 +216,15 @@ impl Ingestion for EnhanceIngestion {
         Ok(())
     }
     fn failed(&mut self, error: &Self::Error) -> FailurePolicy {
-        tracing::error!(%error, "Enhance journal ingestion deferred");
+        let backoff = self
+            .retry_backoff
+            .record_failure(tokio::time::Instant::now());
+        tracing::error!(
+            %error,
+            consecutive_failures = self.retry_backoff.consecutive_failures,
+            backoff_seconds = backoff.as_secs(),
+            "Enhance journal ingestion deferred"
+        );
         FailurePolicy::NextPoll
     }
 }
@@ -156,6 +248,7 @@ where
     E: pir_pipeline::publisher::PublisherExecutor + pir_pipeline::ingestion::IngestionExecutor,
 {
     let (ingestion, pending) = EnhanceIngestion::new(journal, publisher.clone(), source);
+    let ingestion = ingestion.with_shutdown(shutdown.clone());
     let preparing = publisher.clone();
     let stop = shutdown.clone();
     let publishing = executor.clone();
@@ -443,5 +536,32 @@ mod tests {
         let held = files(&dir);
         assert!(EnhanceJournal::open(root.path()).is_err());
         assert_eq!(files(&dir), held, "an unsupported journal stays as it was");
+    }
+
+    #[test]
+    fn retry_backoff_grows_exponentially_caps_at_60s_and_resets_on_success() {
+        let mut backoff = IngestRetryBackoff::default();
+        assert!(!backoff.is_probing());
+        let t0 = tokio::time::Instant::now();
+        assert!(backoff.remaining(t0).is_none());
+
+        let expected_secs = [2u64, 4, 8, 16, 32, 60, 60];
+        for secs in expected_secs {
+            let delay = backoff.record_failure(t0);
+            assert_eq!(delay, std::time::Duration::from_secs(secs));
+            assert!(backoff.is_probing());
+            assert_eq!(backoff.remaining(t0), Some(delay));
+        }
+        assert!(backoff
+            .remaining(t0 + std::time::Duration::from_secs(60))
+            .is_none());
+
+        backoff.record_success();
+        assert!(!backoff.is_probing());
+        assert!(backoff.remaining(t0).is_none());
+        assert_eq!(
+            backoff.record_failure(t0),
+            std::time::Duration::from_secs(2)
+        );
     }
 }
