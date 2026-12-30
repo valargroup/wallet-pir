@@ -1,5 +1,6 @@
 **/target/
 **/*-recovery-witness/
+**/*-fixtures/
 /data
 /.local-pir
 /zodl-ios

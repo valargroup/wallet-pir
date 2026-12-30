@@ -161,3 +161,69 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
         pair = configs(self.profile, self.root)
         self.assertEqual(set(pair), {"pir-publisher", "pir-query-server"})
         self.assertNotIn("receiver", json.dumps(pair))
+
+    async def test_reset_copies_only_the_verified_prefix_and_rechecks_wallet_access(self):
+        from controller import RECORD
+
+        self.profile["name"] = "Testnet"
+        self.c = self.controller()
+        digest = "ab" * 32
+        self.c.checkpoint_tips = AsyncMock(return_value={
+            "before-nu9": {"height": 20, "hash": digest},
+        })
+        original = self.c.call
+
+        async def read(generation, method, *args):
+            if method == "getblockhash" and args == (20,):
+                return digest
+            if method == "getblock" and args[0] == digest:
+                return {"trees": {"ironwood": {"size": 1}}}
+            return await original(generation, method, *args)
+
+        self.c.call = read
+        await self.c.check_source()
+        await self.c.start("A")
+        journal = self.root / "runs" / self.c.attempt["run"] / "publisher/Testnet"
+        journal.mkdir(parents=True)
+        record = RECORD.pack(20, bytes.fromhex(digest), 1)
+        (journal / "blocks.bin").write_bytes(record + RECORD.pack(21, bytes(32), 2))
+        (journal / "leaves.bin").write_bytes(b"x" * 32 + b"y" * 32)
+        await self.tick()
+        index = self.root / "checkpoints/before-nu9"
+        self.assertEqual((index / "blocks.bin").read_bytes(), record)
+        self.assertEqual((index / "leaves.bin").read_bytes(), b"x" * 32)
+        self.feed["generation"] = "B"
+        await self.c.start("B")
+        self.assertFalse(self.c.admitted())
+        self.assertEqual(self.c.attempt["restored"], "before-nu9")
+        copied = self.root / "runs" / self.c.attempt["run"] / "publisher/Testnet/leaves.bin"
+        self.assertFalse(copied.samefile(index / "leaves.bin"))
+        self.assertEqual(copied.read_bytes(), b"x" * 32)
+        await self.tick()
+        self.assertTrue(self.c.admitted())
+        self.assertEqual(self.c.probe.await_count, 4)
+        self.c.force.touch()
+        await self.c.start("B")
+        self.assertIsNone(self.c.attempt.get("restored"))
+        self.assertFalse(self.c.admitted())
+
+    async def test_damaged_or_incompatible_indexes_are_never_reused(self):
+        from controller import RECORD, copy_index
+
+        anchor = dict(name="before-nu9", height=20, activation=20,
+                      hash="ab" * 32, notes=1, profile="original")
+        source = self.root / "journal"
+        source.mkdir()
+        (source / "blocks.bin").write_bytes(RECORD.pack(20, bytes.fromhex(anchor["hash"]), 1))
+        (source / "leaves.bin").write_bytes(bytes(32))
+        index = self.root / "checkpoints/before-nu9"
+        copy_index(source, index, anchor, restore=False)
+        self.c.tips = {"before-nu9": anchor}
+        target = self.root / "new"
+        for change in (dict(profile="another"), dict(hash="cd" * 32), dict(notes=2)):
+            self.c.checkpoint_anchor = AsyncMock(return_value={**anchor, **change})
+            self.assertIsNone(await self.c.restore_index("B", target))
+        (index / "leaves.bin").write_bytes(b"z" * 32)
+        self.c.checkpoint_anchor = AsyncMock(return_value=anchor)
+        self.assertIsNone(await self.c.restore_index("B", target))
+        self.assertFalse((target / "publisher/Testnet").exists())

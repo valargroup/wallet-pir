@@ -21,6 +21,12 @@
 //!
 //! This crate is server-only: it lives in its own `zakura/pir-chain` workspace
 //! and is never part of a wallet build.
+//!
+//! The `recovery-witness` adapter compiles on a separate fast target so the
+//! stable command keeps one chain-reader feature set.
+//! NU9 transaction decoding stays in this reader so every publisher shares it.
+//! Fast feedback rebuilds this reader and its consumers together.
+//! Publisher fixtures compile before recovery on the shared side target.
 #![forbid(unsafe_code)]
 
 mod chain;

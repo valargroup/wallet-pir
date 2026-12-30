@@ -59,6 +59,22 @@ class Blocks(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        if self.path != "/checkpoints" or not hmac.compare_digest(
+                self.headers.get("Authorization", ""), self.server.auth):
+            return self.send_error(403)
+        tips = {}
+        for name in ("after-nu9", "before-nu9", "caught-up"):
+            path = self.server.active.parent / "saves" / name / "checkpoint.json"
+            try:
+                tip = json.loads(path.read_text())["tip"]
+                tips[name] = {"height": int(tip["height"]), "hash": tip["hash"]}
+            except (OSError, KeyError, TypeError, ValueError):
+                continue
+        if not self.server.current():
+            return self.send_error(503)
+        self.send_json(json.dumps(tips).encode())
+
     def do_POST(self):
         try:
             if self.path != "/" or not hmac.compare_digest(
@@ -87,6 +103,9 @@ class Blocks(BaseHTTPRequestHandler):
                 return self.send_error(503)
         except (OSError, http.client.HTTPException, KeyError, ValueError, TypeError, AttributeError):
             return self.send_error(503)
+        self.send_json(data)
+
+    def send_json(self, data):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))

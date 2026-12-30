@@ -122,11 +122,11 @@ wallet-recovery-tests = [
 
 [dependencies]
 recovery-witness-publisher = { path = "../../src/recovery-witness/recovery-witness-publisher", optional = true }
-zcash_client_sqlite = { package = "zakura-client-sqlite", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730", features = ["orchard", "test-dependencies", "transparent-inputs", "unstable"], optional = true }
-zcash_client_backend = { package = "zakura-client-backend", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730", features = ["orchard", "test-dependencies"], optional = true }
-zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e89409568622cdf71b3600d0e6751120c0e84730", optional = true }
-zcash_protocol = { package = "zakura-protocol", version = "7.0.1-rc.3", optional = true }
-zcash_primitives = { package = "zakura-primitives", version = "7.0.1-rc.3", optional = true }
+zcash_client_sqlite = { package = "zakura-client-sqlite", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3", features = ["orchard", "test-dependencies", "transparent-inputs", "unstable"], optional = true }
+zcash_client_backend = { package = "zakura-client-backend", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3", features = ["orchard", "test-dependencies"], optional = true }
+zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3", optional = true }
+zcash_protocol = { package = "zakura-protocol", version = "8.0.0-alpha.10", optional = true }
+zcash_primitives = { package = "zakura-primitives", version = "8.0.0-alpha.10", optional = true }
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 secrecy = { version = "0.8", optional = true }
 zip32 = { version = "0.2", optional = true }
@@ -201,7 +201,7 @@ test = false
 [dev-dependencies]
 blake2s_simd = "1"
 # Address fixtures belong to the wallet consumer tests, never serving libraries.
-transparent = { package = "zakura-transparent", version = "7.0.1-rc.3", default-features = false }
+transparent = { package = "zakura-transparent", version = "8.0.0-alpha.10", default-features = false }
 pir-sync-manager = { path = "../../src/shared/pir-sync-manager" }
 zakura-pir-query-server = { version = "=0.2.0-rc.7", default-features = false, features = ["transparent", "receiver"] }
 tempfile = "3"

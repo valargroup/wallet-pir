@@ -4,6 +4,8 @@ import hashlib
 import json
 import shutil
 import ssl
+import struct
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -49,6 +51,53 @@ def configs(profile, root):
     return {"pir-publisher": publisher, "pir-query-server": query}
 
 
+# The publisher commits leaves before each fixed-width block record (store.rs).
+# Only these two append-only prefixes are portable across generations. Publishing
+# state, query tables and wallet admission must start fresh.
+RECORD = struct.Struct("<I32sQ")
+SAVES = ("after-nu9", "before-nu9", "caught-up")
+
+
+def copy_prefix(source, target, length):
+    digest = hashlib.sha256()
+    with source.open("rb") as reader, target.open("xb") as writer:
+        while length:
+            data = reader.read(min(length, 1024 * 1024))
+            if not data:
+                raise ValueError("short recovery journal")
+            writer.write(data)
+            digest.update(data)
+            length -= len(data)
+    return digest.hexdigest()
+
+
+def copy_index(source, target, anchor, *, restore):
+    """Copy a complete checkpoint or leave the destination absent."""
+    height = anchor["height"]
+    blocks = (height - anchor["activation"] + 1) * RECORD.size
+    notes = anchor["notes"]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / "index"
+        staged.mkdir()
+        manifest = dict(anchor, format=1)
+        for name, size in (("blocks.bin", blocks), ("leaves.bin", notes * 32)):
+            manifest[name] = copy_prefix(source / name, staged / name, size)
+        with (staged / "blocks.bin").open("rb") as records:
+            records.seek(-RECORD.size, 2)
+            actual, block_hash, count = RECORD.unpack(records.read(RECORD.size))
+        if (actual, block_hash[::-1].hex(), count) != (height, anchor["hash"], notes):
+            raise ValueError("journal disagrees with the validator checkpoint")
+        if restore:
+            if json.loads((source / "index.json").read_text()) != manifest:
+                raise ValueError("recovery checkpoint checksum or profile mismatch")
+        else:
+            save(staged / "index.json", manifest)
+            if target.exists():
+                target.rename(Path(tmp) / "previous")
+        staged.rename(target)
+
+
 class Paused(Exception):
     """A check has to succeed before the wallet endpoint can open."""
 
@@ -71,6 +120,8 @@ class Controller:
         self.reason = "starting"
         self.attempt = None
         self.calls = 0
+        self.tips = {}
+        self.saved = set()
         self.options = {"headers": {"Content-Type": "application/json"}}
         if profile.get("relay"):
             self.options = dict(
@@ -192,19 +243,82 @@ class Controller:
                 await child.wait()
         self.children.clear()
 
+    async def checkpoint_tips(self, generation):
+        # This relay is specific to the shared NU9 Testnet fork.
+        if not self.profile.get("relay") or self.profile["name"] != "Testnet":
+            return {}
+        url = self.profile["rpc_url"].rstrip("/") + "/checkpoints"
+        try:
+            async with self.http.get(url, allow_redirects=False, timeout=4, **self.options) as response:
+                if response.status != 200 or response.headers.get("X-Generation") != generation:
+                    return {}
+                tips = await response.json()
+                return {name: tips[name] for name in SAVES if name in tips}
+        except (ClientError, TimeoutError, ValueError, TypeError):
+            return {}
+
+    async def checkpoint_anchor(self, generation, name):
+        tip = self.tips[name]
+        height = tip["height"]
+        activation = self.profile["activation_height"]
+        if not activation <= height <= self.source_height:
+            return None
+        digest = await self.call(generation, "getblockhash", height)
+        if digest != tip["hash"]:
+            return None
+        block = await self.call(generation, "getblock", digest, 1)
+        return dict(name=name, profile=self.key, activation=activation, height=height,
+                    hash=digest, notes=block["trees"]["ironwood"]["size"])
+
+    async def restore_index(self, generation, root):
+        for name in self.tips:
+            source = self.state / "checkpoints" / name
+            if not source.is_dir():
+                continue
+            try:
+                anchor = await self.checkpoint_anchor(generation, name)
+                if anchor:
+                    await asyncio.to_thread(copy_index, source, root / "publisher/Testnet",
+                                            anchor, restore=True)
+                    return name
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                print("Ignoring unusable PIR index", name, type(error).__name__, flush=True)
+        return None
+
+    async def save_indexes(self):
+        for name, tip in self.tips.items():
+            if name in self.saved or tip["height"] > self.served["height"]:
+                continue
+            try:
+                anchor = await self.checkpoint_anchor(self.generation, name)
+                if anchor:
+                    source = self.state / "runs" / self.attempt["run"] / "publisher/Testnet"
+                    target = self.state / "checkpoints" / name
+                    await asyncio.to_thread(copy_index, source, target, anchor, restore=False)
+                self.saved.add(name)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                print("Could not save PIR index", name, type(error).__name__, flush=True)
+
     async def start(self, generation):
         await self.stop()
         marker = self.state / "attempt.json"
         old = json.loads(marker.read_text()) if marker.exists() else {}
-        if (self.force.exists() or old.get("generation") != generation
-                or old.get("profile") != self.key):
+        self.tips = await self.checkpoint_tips(generation)
+        self.saved.clear()
+        forced = self.force.exists()
+        fresh = forced or old.get("generation") != generation or old.get("profile") != self.key
+        if fresh:
             # Never use an external generation string as a directory name.
             old = dict(profile=self.key, generation=generation, run=uuid.uuid4().hex,
                        started=time.time(), target=self.source_height)
-            save(marker, old)
-            self.force.unlink(missing_ok=True)
         root = self.state / "runs" / uuid.UUID(hex=old["run"]).hex
         root.mkdir(parents=True, exist_ok=True)
+        if fresh:
+            if not forced:
+                old["restored"] = await self.restore_index(generation, root)
+            save(marker, old)
+            if forced:
+                self.force.unlink(missing_ok=True)
         self.attempt = old
         self.generation = generation
         self.served = None
@@ -291,6 +405,8 @@ class Controller:
         if any(child.returncode is not None for child in self.children):
             raise RuntimeError("recovery process stopped")
         await self.verify()
+        if self.tested and self.admitted() and len(self.saved) < len(self.tips):
+            await self.save_indexes()
 
     async def watch(self):
         while True:
