@@ -20,6 +20,8 @@ fn synthetic_journal_benchmark_reports_accurate_counts_within_budget() {
     let expected_events = blocks * 46;
 
     assert_eq!(report.blocks, blocks);
+    assert_eq!(report.cache_eviction_available, cfg!(target_os = "linux"));
+    assert_eq!(report.skipped_records, 0);
     assert_eq!(report.write.items, expected_records);
     assert_eq!(report.scan_display_warm.items, expected_records);
     assert_eq!(report.scan_display_cold.items, expected_records);
