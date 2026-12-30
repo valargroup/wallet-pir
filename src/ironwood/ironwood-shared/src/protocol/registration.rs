@@ -1,8 +1,8 @@
 //! Zero-allocation NU9 per-action `ZKR1` PKI key registration codec and canonical
 //! ascending-by-digest batch ordering (`1..=8` distinct keys per registration bundle).
 //!
-//! Layout inside fixed `1,600 B` opaque payload:
-//! `"ZKR1"(4) || ek(1,568) || 0x00^28`.
+//! Layout inside fixed `1,690 B` opaque payload:
+//! `"ZKR1"(4) || ek(1,568) || 0x00^118`.
 
 use super::constants::{
     BUNDLE_REGISTRATION_ACTIONS_MAX, KEY_BYTES, REGISTRATION_ACTION_BYTES,
@@ -37,14 +37,14 @@ impl<'a> EncapsulationKeyRef<'a> {
 /// Reason why a `ZKR1`-prefixed action payload was rejected during deterministic parsing.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum RegistrationMalformedReason {
-    /// Payload started with `"ZKR1"` but its length was not `REGISTRATION_ACTION_BYTES (1,600)`.
+    /// Payload started with `"ZKR1"` but its length was not `REGISTRATION_ACTION_BYTES (1,690)`.
     InvalidLength {
-        /// Actual observed byte length of the action's `opaque_bytes`.
+        /// Actual observed byte length of the output's `opaque_bytes`.
         payload_bytes: u64,
     },
-    /// Payload had length `1,600` starting with `"ZKR1"` but trailing 28 bytes were not all `0x00`.
+    /// Payload had length `1,690` starting with `"ZKR1"` but trailing 118 bytes were not all `0x00`.
     NonZeroPadding,
-    /// Payload had length `1,600` with zero padding but failed FIPS 203 §7.2 modulus check (`coeff >= 3,329`).
+    /// Payload had length `1,690` with zero padding but failed FIPS 203 §7.2 modulus check (`coeff >= 3,329`).
     InvalidMlKemModulus {
         /// Zero-based index (`0..1,024`) of the first invalid 12-bit polynomial coefficient.
         coeff_index: u32,
@@ -60,15 +60,15 @@ pub enum RegistrationActionOutcome<'a> {
     Ignored,
     /// Recognized `"ZKR1"` magic with wrong byte length, non-zero trailing padding, or invalid FIPS 203 key.
     Malformed(RegistrationMalformedReason),
-    /// Valid `1,600`-byte `"ZKR1" || ek || 0x00^28` registration action.
+    /// Valid `1,690`-byte `"ZKR1" || ek || 0x00^118` registration payload.
     Valid(EncapsulationKeyRef<'a>),
 }
 
-/// Parses one Ironwood action's `opaque_bytes` as a `ZKR1` registration payload with zero
+/// Parses one Ironwood JoinSplit output's `opaque_bytes` as a `ZKR1` registration payload with zero
 /// heap allocation.
 ///
-/// Non-`"ZKR1"` actions return [`RegistrationActionOutcome::Ignored`]; `"ZKR1"` actions with
-/// wrong length, non-zero trailing 28-byte padding, or failing FIPS 203 §7.2 return
+/// Non-`"ZKR1"` outputs return [`RegistrationActionOutcome::Ignored`]; `"ZKR1"` outputs with
+/// wrong length, non-zero trailing 118-byte padding, or failing FIPS 203 §7.2 return
 /// [`RegistrationActionOutcome::Malformed`].
 pub fn parse_registration_action(opaque_bytes: &[u8]) -> RegistrationActionOutcome<'_> {
     let header_len = REGISTRATION_HEADER_BYTES as usize;
@@ -114,8 +114,8 @@ pub fn parse_registration_action(opaque_bytes: &[u8]) -> RegistrationActionOutco
     }
 }
 
-/// Encodes one validated ML-KEM-1024 encapsulation key into a canonical `1,600`-byte `ZKR1`
-/// NU9 Ironwood action payload (`"ZKR1" || ek || 0x00^28`).
+/// Encodes one validated ML-KEM-1024 encapsulation key into a canonical `1,690`-byte `ZKR1`
+/// NU9 Hinoki Ironwood JoinSplit output payload (`"ZKR1" || ek || 0x00^118`).
 pub fn encode_registration_action(
     ek: &EncapsulationKey,
 ) -> [u8; REGISTRATION_ACTION_BYTES as usize] {
@@ -124,7 +124,7 @@ pub fn encode_registration_action(
     out
 }
 
-/// Encodes one validated ML-KEM-1024 encapsulation key directly into a `1,600`-byte output buffer.
+/// Encodes one validated ML-KEM-1024 encapsulation key directly into a `1,690`-byte output buffer.
 pub fn encode_registration_action_into(
     ek: &EncapsulationKey,
     out: &mut [u8; REGISTRATION_ACTION_BYTES as usize],

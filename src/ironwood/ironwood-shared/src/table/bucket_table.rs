@@ -69,7 +69,7 @@ pub struct BuiltDiscoveryScopeTables {
     /// Entries overflowing the per-tag cap (`K = 4`) or 8-segment cap, sorted by canonical
     /// `(tag, height, tx_index, action_index)`.
     pub spill_entries: Vec<DiscoveryEntry>,
-    /// Encoded canonical spill file (`spill_entries.len() * 1,768 B`, `<= 4,202,536 B`).
+    /// Encoded canonical spill file (`spill_entries.len() * 1,858 B`, `<= 4,416,466 B`).
     pub spill_bytes: Vec<u8>,
     /// SHA-256 digest of `spill_bytes` (`SHA-256("")` when empty).
     pub spill_sha256: [u8; 32],
@@ -193,7 +193,7 @@ pub fn discovery_segment_session_id(
 }
 
 /// Deterministically builds total, lossless `4k8` bucket-row segment tables plus a bounded
-/// public spill file (`<= 4,202,536 B`) for one span's entries (supplied in strictly
+/// public spill file (`<= 4,416,466 B`) for one span's entries (supplied in strictly
 /// non-decreasing `(height, tx_index, action_index)` ordinal order).
 ///
 /// Placement algorithm (Option A):
@@ -211,7 +211,7 @@ pub fn discovery_segment_session_id(
 ///      entries, or else the smallest seed that minimizes leftover spill count.
 ///    - Any entries still left over after segment `7` move to the public spill file.
 /// 7. Sort all spilled entries by `(tag, height, tx_index, action_index)`, encode contiguous
-///    `1,768 B` records, and hash with SHA-256.
+///    `1,858 B` records, and hash with SHA-256.
 pub fn build_discovery_scope_tables(
     genesis_hash: &[u8; 32],
     epoch_id: u32,

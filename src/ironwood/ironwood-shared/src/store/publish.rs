@@ -73,7 +73,7 @@ pub struct DiscoverySpanInput {
     pub pir_entries_count: u32,
     /// Entries stored inside the canonical public spill file.
     pub spill_entries_count: u32,
-    /// Encoded canonical public spill file (`spill_entries_count * 1,768 B`).
+    /// Encoded canonical public spill file (`spill_entries_count * 1,858 B`).
     pub spill_bytes: Vec<u8>,
     /// SHA-256 digest of `spill_bytes`.
     pub spill_sha256: [u8; 32],
