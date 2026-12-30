@@ -733,6 +733,87 @@ fn direct_v7_joinsplit_decoder_checks_effects_digest_and_rejects_malformed_bundl
     assert!(decode_variant_one_transaction(&trailing).is_err());
 }
 
+#[test]
+fn merged_wallet_libraries_1690b_fixtures_match_transaction_wire() {
+    assert_eq!(
+        zcash_transaction_wire::OPAQUE_PAYLOAD_LEN,
+        OPAQUE_PAYLOAD_LEN
+    );
+    for (name, raw, expected_outputs) in [
+        (
+            "ironwood-key-switch.bin",
+            &include_bytes!("../../tests/ironwood-key-switch.bin")[..],
+            2usize,
+        ),
+        (
+            "mixed-payment.bin",
+            &include_bytes!("../../tests/mixed-payment.bin")[..],
+            7usize,
+        ),
+        (
+            "orchard-key-switch.bin",
+            &include_bytes!("../../tests/orchard-key-switch.bin")[..],
+            4usize,
+        ),
+        (
+            "sapling-withdrawal.bin",
+            &include_bytes!("../../tests/sapling-withdrawal.bin")[..],
+            0usize,
+        ),
+    ] {
+        let (wire, rest) =
+            zcash_transaction_wire::TransactionView::parse_prefix_with_pq_shielded(raw)
+                .unwrap_or_else(|err| panic!("{name}: transaction-wire parse failed: {err:?}"));
+        assert!(rest.is_empty(), "{name}: trailing bytes");
+
+        match wire.v7().and_then(|v7| v7.ironwood_joinsplit()) {
+            None => {
+                assert_eq!(expected_outputs, 0, "{name}: expected zero outputs");
+                assert!(
+                    decode_variant_one_transaction(raw).is_err(),
+                    "{name}: non-Ironwood v7 tx must be rejected by decode_variant_one_transaction"
+                );
+            }
+            Some(bundle) => {
+                let outputs = decode_variant_one_transaction(raw)
+                    .unwrap_or_else(|err| panic!("{name}: ironwood v7 decode failed: {err}"));
+                let wire_notes: Vec<_> = bundle
+                    .joinsplits
+                    .iter()
+                    .flat_map(|js| js.outputs.iter().zip(js.nullifiers))
+                    .collect();
+                assert_eq!(outputs.len(), expected_outputs, "{name}: output count");
+                assert_eq!(outputs.len(), wire_notes.len(), "{name}: wire note count");
+                for (index, (decoded, (wire_out, wire_nf))) in
+                    outputs.iter().zip(wire_notes.iter()).enumerate()
+                {
+                    assert_eq!(&decoded.nullifier, *wire_nf, "{name}[{index}] nullifier");
+                    assert_eq!(&decoded.cmx, wire_out.cmx, "{name}[{index}] cmx");
+                    assert_eq!(
+                        &decoded.ephemeral_key, wire_out.ephemeral_key,
+                        "{name}[{index}] epk"
+                    );
+                    assert_eq!(
+                        decoded.enc_ciphertext_prefix,
+                        wire_out.enc_ciphertext[..COMPACT_CIPHERTEXT_PREFIX_BYTES],
+                        "{name}[{index}] compact enc prefix"
+                    );
+                    assert_eq!(
+                        decoded.opaque_payload.len(),
+                        OPAQUE_PAYLOAD_LEN,
+                        "{name}[{index}] payload length"
+                    );
+                    assert_eq!(
+                        decoded.opaque_payload.as_slice(),
+                        wire_out.payload.as_slice(),
+                        "{name}[{index}] payload bytes"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[cfg(feature = "rpc")]
 mod rpc_tests {
     use super::*;
