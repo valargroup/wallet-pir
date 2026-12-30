@@ -45,6 +45,24 @@ Up to 255 notes the head suffices. With a complete group the controller
 locates the first public note by block height, makes an encrypted lookup
 and verifies its path. A run that loses its generation cannot reopen the gate.
 
+## Saved PIR indexes
+
+For the shared Testnet fork, the source relay reports the height and hash
+of each saved checkpoint via authenticated `GET /checkpoints`. After a
+verified encrypted lookup the controller saves matching publisher journals
+in `/var/lib/recovery-devnet/checkpoints/<save>` on the PIR host. Each
+directory contains just the block and leaf prefixes through the saved tip,
+plus an index manifest with the network profile, note count and checksums.
+
+A new generation tries After NU9, Before NU9 and finally the original fork
+checkpoint. Only a checkpoint on the active chain with matching note count,
+profile and file digests is eligible. The publisher works on its own copy.
+The query server rebuilds its tables and the normal wallet checks still run.
+`recovery-devnet status` shows the selected save in `attempt.restored`.
+A missing or invalid index falls back to an earlier save or full replay.
+An explicit `rebuild` ignores all saved indexes. A service restart on the
+same generation resumes the run in place.
+
 ## Host configuration
 
 Use a separate Ubuntu 24.04 host in the source's VPC. Allow public HTTPS,
@@ -66,7 +84,7 @@ cargo build --locked --profile release-fast \
    VPC address) and `peer` (the PIR VPC address), plus `rpc.crt`, `rpc.key`
    and `access`. The relay binds the VPC socket before joining the active
    bridge's network namespace and dropping to `nu9-fork`. It uses the
-   existing validator config and cookie in place. Only getblockcount,
+   existing validator config and cookie in place. In addition to the saved tips, only getblockcount,
    getblockhash and getblock at verbosity 0 or 1 are available.
 2. Keep the relay key and access credential in the PIR deployment Infisical
    project, environment `dev`, path `/recovery-devnet`. Install the decoded

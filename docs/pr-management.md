@@ -8,8 +8,8 @@ hard limit is **four labels total**. Labels do not introduce approval,
 specification, or merge requirements. They do not establish that CI passed, a release was
 published, or a deployment happened.
 
-The repository still defaults to direct pushes to `main`; use a PR when Roman
-requests one. This guide applies whenever a PR is created or updated.
+Changes land through PRs against `main`. This guide applies whenever a PR is
+created or updated.
 
 ## Author and agent process
 

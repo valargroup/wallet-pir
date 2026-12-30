@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn compact_blocks_count_ironwood_joinsplit_pairs() {
-        let payment = include_bytes!("../../tests/ironwood-joinsplit-2x2.bin");
+        let payment = include_bytes!("../../tests/ironwood-key-switch.bin");
         let cb = crate::testing::v7_coinbase(9, &[(10_000, &[0x51])], &[]);
         let (raw_hex, _) = crate::testing::block(&[cb], 0);
         let mut raw = hex::decode(raw_hex).unwrap();
@@ -171,7 +171,7 @@ mod tests {
             zcash_transaction_wire::TransactionView::parse_prefix(&raw[count_at + 1..]).unwrap();
         assert!(rest.is_empty());
         let (joinsplit, rest) =
-            zcash_transaction_wire::TransactionView::parse_prefix_with_ironwood_joinsplit(payment)
+            zcash_transaction_wire::TransactionView::parse_prefix_with_pq_shielded(payment)
                 .unwrap();
         assert!(rest.is_empty());
         let mut merkle = Sha256::new();
@@ -185,7 +185,10 @@ mod tests {
         let mut counts = [0, 0, 7];
         let compact = block.compact(9, &mut counts).unwrap();
         assert_eq!(compact.transactions[1].ironwood_actions.len(), 2);
-        assert_eq!(compact.transactions[1].ironwood_actions[0].cmx, [2; 32]);
+        assert_eq!(
+            compact.transactions[1].ironwood_actions[0].cmx,
+            payment[374..406]
+        );
         assert_eq!(compact.ironwood_tree_size, 9);
         assert_eq!(counts[2], 9);
     }

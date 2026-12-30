@@ -368,15 +368,16 @@ mod tests {
     fn joinsplit_pairs_advance_receiver_positions() {
         let raw = joinsplit_block(
             4_726_000,
-            include_bytes!("../tests/ironwood-joinsplit-2x2.bin"),
+            include_bytes!("../tests/ironwood-key-switch.bin"),
         );
         let extracted = super::extract_block(&raw, 4_726_000, 102).unwrap();
         assert_eq!(extracted.start_position, 100);
         assert_eq!(extracted.end_position, 102);
         assert_eq!(extracted.commitments.len(), 2);
         assert!(extracted.payments.is_empty());
-        assert_eq!(extracted.commitments[0], [2; 32]);
-        assert_eq!(extracted.commitments[1], [12; 32]);
+        let tx = include_bytes!("../tests/ironwood-key-switch.bin");
+        assert_eq!(extracted.commitments[0], tx[374..406]);
+        assert_eq!(extracted.commitments[1], tx[1098..1130]);
     }
 
     #[cfg(feature = "testing")]
@@ -394,7 +395,7 @@ mod tests {
             zcash_transaction_wire::TransactionView::parse_prefix(&raw[count_at + 1..]).unwrap();
         assert!(rest.is_empty());
         let (joinsplit, rest) =
-            zcash_transaction_wire::TransactionView::parse_prefix_with_ironwood_joinsplit(payment)
+            zcash_transaction_wire::TransactionView::parse_prefix_with_pq_shielded(payment)
                 .unwrap();
         assert!(rest.is_empty());
         let mut merkle = Sha256::new();

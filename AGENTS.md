@@ -115,15 +115,14 @@ subcommands, and product features are selected independently.
   migration, breaking-change, security, privacy, and `pir-scheme` labels, including relevant indirect changes
   through configuration, defaults, or dependencies. Labels describe scope and
   risk; they do not introduce approval, specification, or merge requirements.
-- Commit and push directly to `main` unless Roman asks for a PR; when he does,
-  open one against `main`. Work in the primary checkout or a visible worktree,
+- Work on a branch off `main` and open a PR against `main`; do not commit or
+  push directly to `main`. Work in the primary checkout or a visible worktree,
   not a hidden per-task isolation copy.
-- Main CI runs after the push. Before pushing, run only the focused
-  `make check-fast` scope for the change; watch main CI in the background and
-  fix or revert promptly if the push turns it red.
-- `make prepare-dev` installs a pre-push guard that refuses a push to `main`
-  while main's last finished fast CI run failed. Fix or revert that
-  failure first; push the fix itself with `WALLET_PIR_PUSH_ON_RED=1`.
+- Run the focused `make check-fast` scope for the change before publishing a
+  branch; watch CI in the background and fix promptly if a check turns red.
+- `make prepare-dev` installs a legacy pre-push guard for `main` checks; submit
+  repairs on a branch through a pull request rather than pushing directly to
+  `main`.
 - Production binaries deploy through `tools/deploy/pir-deploy` (`--dry-run`
   first), which holds the fleet deploy lease; operations packages, Status
   routing and the coordinator edge still go through
@@ -159,6 +158,6 @@ floors, qualification durations, and rollback gates are not iteration shortcuts.
 ## Focused changes
 
 - Give each change one outcome; split independently useful refactors, operations features, benchmarks and unrelated fixes.
-- Run `make check-hygiene BASE=<comparison-sha>` before publishing; the same rules apply to direct pushes and PRs.
+- Run `make check-hygiene BASE=<comparison-sha>` before publishing any PR branch.
 - Store local run output and exploratory scripts under ignored `.local-pir/`; add data allowances only with their consumer or essential evidence claim.
 - Update existing documentation; keep self-review verdicts, task summaries and handoff reports in chat or PR descriptions.

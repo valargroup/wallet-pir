@@ -25,21 +25,21 @@ pub struct NoteBlock {
 /// The Ironwood Actions and JoinSplit pairs of the serialized block `raw`, which has to be the block at
 /// `height`.
 pub fn read_block(raw: &[u8], height: u32) -> Result<NoteBlock, NodeError> {
+    let mut actions = Vec::new();
     let block =
         Block::from_exact_bytes(raw).map_err(|error| NodeError::Block(error.to_string()))?;
-    if block.coinbase_height().map(|h| h.0) != Some(height) {
-        return Err(NodeError::Block("note block height mismatch".into()));
-    }
-    let mut actions = Vec::new();
     for tx in &block.transactions {
         actions.extend(tx.ironwood_actions().map(|action| NoteAction {
             cmx: action.cm_x,
             nullifier: action.nullifier,
         }));
-        actions.extend(tx.ironwood_joinsplit().map(|pair| NoteAction {
-            cmx: pair.cm_x,
-            nullifier: pair.nullifier,
+        actions.extend(tx.ironwood_joinsplit().map(|note| NoteAction {
+            cmx: note.cm_x,
+            nullifier: note.nullifier,
         }));
+    }
+    if block.coinbase_height().map(|h| h.0) != Some(height) {
+        return Err(NodeError::Block("note block height mismatch".into()));
     }
     Ok(NoteBlock {
         height,

@@ -1,7 +1,7 @@
-//! NU9 Opaque Action Payloads for Ironwood leaf hashing and bundle digest computation.
+//! NU9 Hinoki `IronwoodJoinSplit` opaque payload leaf hashing and bundle digest computation.
 //!
-//! Follows the fixed `1,600`-byte NU9 Opaque Action Payloads specification
-//! (`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, without a length prefix).
+//! Follows the fixed `1,690`-byte NU9 opaque payload specification (`zakura-core/common`
+//! PR `#1456`, `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, without a length prefix).
 //! Implemented directly inside `zakura-server-chain` rather than imported from
 //! `ironwood-shared` to preserve the one-way dependency boundary between
 //! `src/shared/` chain readers and product crates (`tools/ci/chain_graph.py`).
@@ -16,9 +16,9 @@ use super::{
 };
 
 /// Computes `payload_leaf_hash[i] = BLAKE2b-256("ZTxIdIrnPaylLeaf", entry)` for one fixed
-/// `1,600`-byte opaque payload entry.
+/// `1,690`-byte opaque payload entry.
 ///
-/// Validates that `entry.len() == OPAQUE_PAYLOAD_LEN` (`1,600`); returns [`NodeError::Block`]
+/// Validates that `entry.len() == OPAQUE_PAYLOAD_LEN` (`1,690`); returns [`NodeError::Block`]
 /// otherwise.
 pub fn opaque_payload_entry_hash(entry: &[u8]) -> Result<[u8; 32], NodeError> {
     if entry.len() != OPAQUE_PAYLOAD_LEN {
@@ -37,14 +37,14 @@ pub fn opaque_payload_entry_hash(entry: &[u8]) -> Result<[u8; 32], NodeError> {
         .expect("BLAKE2b-256 outputs 32 bytes"))
 }
 
-/// Computes the NU9 Variant 2 opaque payload bundle digest commitment:
+/// Computes the NU9 Hinoki Variant 1 opaque payload bundle digest commitment:
 /// `BLAKE2b-256("ZTxIdIrnPaylList", leaf_hash[0] || ... || leaf_hash[n - 1])`.
 ///
 /// No count or length prefix is hashed into `ZTxIdIrnPaylList`.
 ///
 /// Validations:
 /// - `entries` must be non-empty;
-/// - every entry in `entries` must have exact byte length `OPAQUE_PAYLOAD_LEN` (`1,600`).
+/// - every entry in `entries` must have exact byte length `OPAQUE_PAYLOAD_LEN` (`1,690`).
 ///
 /// Returns [`NodeError::Block`] if any precondition fails.
 pub fn ironwood_opaque_payload_digest(entries: &[&[u8]]) -> Result<[u8; 32], NodeError> {

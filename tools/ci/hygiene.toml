@@ -207,3 +207,19 @@ reason = "Independent v7 Ironwood JoinSplit 2x2 payment vector shared with the w
 [[allow_data]]
 pattern = "src/shared/pir-chain/tests/ironwood-joinsplit-5x5.bin"
 reason = "Independent v7 Ironwood JoinSplit 5x5 payment vector shared with the wallet and node."
+
+[[allow_data]]
+pattern = "src/shared/pir-chain/tests/ironwood-key-switch.bin"
+reason = "NU9 wire fixture from the pinned wallet-libraries transaction reader."
+
+[[allow_data]]
+pattern = "src/shared/pir-chain/tests/orchard-key-switch.bin"
+reason = "NU9 wire fixture from the pinned wallet-libraries transaction reader."
+
+[[allow_data]]
+pattern = "src/shared/pir-chain/tests/mixed-payment.bin"
+reason = "NU9 wire fixture from the pinned wallet-libraries transaction reader."
+
+[[allow_data]]
+pattern = "src/shared/pir-chain/tests/sapling-withdrawal.bin"
+reason = "NU9 wire fixture from the pinned wallet-libraries transaction reader."

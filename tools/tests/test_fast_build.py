@@ -72,7 +72,8 @@ class FastBuildTests(unittest.TestCase):
                 patch.object(Path, 'read_text', autospec=True, side_effect=read), \
                 patch.object(fast_build.subprocess, 'check_output', side_effect=output), \
                 patch.object(fast_build, 'run', side_effect=run), \
-                patch.dict(os.environ, QUALIFY_PUBLICATIONS='100000'), redirect_stdout(io.StringIO()):
+                patch.dict(os.environ, QUALIFY_PUBLICATIONS='100000',
+                           CARGO_TARGET_DIR=str(Path(self.directory.name) / 'target')), redirect_stdout(io.StringIO()):
             fast_build.execute(selected if selected is not None else [p['name'] for p in self.packages],
                                offline=True, compile_only=compile_only, jobs=jobs, **options)
 
@@ -493,7 +494,8 @@ class FastBuildTests(unittest.TestCase):
                 recorded.append(command)
             return []
 
-        with patch.object(fast_build, 'run', side_effect=run):
+        with patch.object(fast_build, 'run', side_effect=run), \
+                patch.dict(os.environ, CARGO_TARGET_DIR=str(Path(self.directory.name) / 'target')):
             fast_build.execute(selected, compile_only=True, **options)
         commands = [command for command in recorded if command[:2] == ['cargo', 'test']]
 
@@ -674,6 +676,24 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(features, ['pir-e2e-tests/recovery-witness'])
         self.assertEqual(recovery[0][recovery[0].index('--jobs') + 1], '2')
 
+    def test_a_shared_diff_keeps_the_warm_recovery_command(self):
+        # Reverse dependencies can select one recovery package without making
+        # the diff a recovery-witness product. The side compile must still
+        # match the warm recovery command, or Cargo rebuilds third-party crates.
+        builds = self._cargo_tests(
+            ['pir-e2e-tests', 'recovery-witness-publisher', 'zakura-server-chain'],
+            products=frozenset())
+        recovery = [build for build in builds if 'recovery-witness-publisher' in build]
+        self.assertEqual(len(recovery), 1)
+        packages, _bins, tests, features = self._command_parts(recovery[0])
+        self.assertEqual(packages, ['pir-e2e-tests', 'recovery-witness-publisher',
+                                    'recovery-witness-shared'])
+        self.assertIn('--lib', recovery[0])
+        self.assertEqual(tests, ['recovery_follow'])
+        self.assertEqual(features, ['pir-e2e-tests/recovery-witness'])
+        self.assertNotIn('ci_hint', [test for build in builds
+                                     for test in self._command_parts(build)[2]])
+
     def test_a_shared_diff_leaves_host_product_features_off(self):
         # Dependents of a shared crate are selected, but the diff itself is not a product.
         builds = self._cargo_tests(
@@ -695,6 +715,27 @@ class FastBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'reference arithmetic separate'):
             self.execute()
         self.assertEqual(self.calls, [])
+
+    def test_a_lockfile_change_reseeds_the_side_target_from_stable(self):
+        root = Path(self.directory.name)
+        stable = root / 'target'
+        fingerprints = stable / 'release-fast' / '.fingerprint'
+        fingerprints.mkdir(parents=True)
+        (fingerprints / 'unit').write_text('stable')
+        side = root / 'target-recovery-witness'
+        side_prints = side / 'release-fast' / '.fingerprint'
+        side_prints.mkdir(parents=True)
+        (side_prints / 'unit').write_text('stale-side')
+        env = {'CARGO_TARGET_DIR': str(stable)}
+        self.assertFalse(fast_build.side_lock_stale(env))
+        fast_build.write_side_lock_stamp(env)
+        self.assertFalse(fast_build.side_lock_stale(env))
+        (side / fast_build.LOCK_STAMP).write_text('0' * 64 + '\n')
+        self.assertTrue(fast_build.side_lock_stale(env))
+        refreshed = fast_build.refresh_recovery_target(env)
+        self.assertEqual(refreshed, side)
+        self.assertEqual((side / 'release-fast' / '.fingerprint' / 'unit').read_text(), 'stable')
+        self.assertFalse((side / fast_build.LOCK_STAMP).exists())
 
     def test_stable_operator_tests_keep_the_query_server_from_before_the_hint_relink(self):
         root = Path(self.directory.name)

@@ -840,10 +840,12 @@ def common_family_violations(packages, patches):
         if package['name'] not in names:
             continue
         release = '0.0.4' if package['name'] == 'zakura-zcash-script' else '7.0.1-rc.3'
+        if selected:
+            release = '0.0.5' if package['name'] == 'zakura-zcash-script' else '8.0.0'
         version_ok = package['name'].startswith('zakura-') and (
             package['version'].split('-')[0] == release.split('-')[0] if selected else package['version'] == release)
         if not version_ok or package.get('source') != expected:
-            problems.append(f"{package['name']} {package['version']}: Common must use the selected v7 family")
+            problems.append(f"{package['name']} {package['version']}: Common must use the selected Common family")
     return problems
 
 

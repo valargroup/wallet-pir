@@ -61,7 +61,7 @@ class CommonFamilyTests(unittest.TestCase):
                       'rev': self.revision}
         self.patches = {'zakura-protocol': dict(self.patch),
                         'zakura-reddsa': dict(self.patch)}
-        self.package = {'name': 'zakura-reddsa', 'version': '7.0.1-alpha.5',
+        self.package = {'name': 'zakura-reddsa', 'version': '8.0.0-alpha.10',
                         'source': f"git+{self.patch['git']}?rev={self.revision}#{self.revision}"}
 
     def test_current_family_passes(self):
