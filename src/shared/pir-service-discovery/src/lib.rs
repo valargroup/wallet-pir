@@ -36,14 +36,25 @@ pub const MAX_DOCUMENT_BYTES: usize = 16 << 10;
 pub struct Document {
     pub service: String,
     pub version: String,
+    /// Optional active devnet generation ID advertised by the publisher when
+    /// devnet generation monitoring is enabled. Omitted on mainnet and while
+    /// resetting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devnet_generation: Option<String>,
 }
 
 impl Document {
     /// The document a publisher built with this crate serves.
     pub fn publisher() -> Self {
+        Self::publisher_with_generation(None)
+    }
+
+    /// The document a publisher serves while pinned to `devnet_generation`.
+    pub fn publisher_with_generation(devnet_generation: Option<String>) -> Self {
         Self {
             service: PUBLISHER_SERVICE.into(),
             version: VERSION.into(),
+            devnet_generation,
         }
     }
 
@@ -139,8 +150,8 @@ pub fn compatible(query_server: &Version, publisher: &Version) -> Result<(), Inc
 }
 
 /// Validate a publisher's discovery body against this build. Returns the
-/// publisher's contract version when it is compatible.
-pub fn check_publisher(body: &[u8]) -> Result<Version, Error> {
+/// publisher's contract version and parsed document when compatible.
+pub fn check_publisher_document(body: &[u8]) -> Result<(Version, Document), Error> {
     let document = Document::parse(body)?;
     if document.service != PUBLISHER_SERVICE {
         return Err(Error::UnexpectedService {
@@ -150,7 +161,13 @@ pub fn check_publisher(body: &[u8]) -> Result<Version, Error> {
     }
     let publisher = parse_version(&document.version)?;
     compatible(&version(), &publisher)?;
-    Ok(publisher)
+    Ok((publisher, document))
+}
+
+/// Validate a publisher's discovery body against this build. Returns the
+/// publisher's contract version when it is compatible.
+pub fn check_publisher(body: &[u8]) -> Result<Version, Error> {
+    check_publisher_document(body).map(|(publisher, _)| publisher)
 }
 
 /// Why a discovery document was refused.
@@ -399,5 +416,20 @@ mod tests {
         let raw =
             br#"{"service":"pir-publisher","version":"1.4.0","features":["x"],"extra":{"a":1}}"#;
         assert_eq!(check_publisher(raw).unwrap(), v("1.4.0"));
+    }
+
+    #[test]
+    fn devnet_generation_is_omitted_by_default_and_preserved_when_set() {
+        let plain = Document::publisher().to_json();
+        assert!(!String::from_utf8(plain.clone())
+            .unwrap()
+            .contains("devnet_generation"));
+        let (_, parsed_plain) = check_publisher_document(&plain).unwrap();
+        assert_eq!(parsed_plain.devnet_generation, None);
+
+        let with_gen = Document::publisher_with_generation(Some("gen-42".into())).to_json();
+        let (ver, parsed_gen) = check_publisher_document(&with_gen).unwrap();
+        assert_eq!(ver, version());
+        assert_eq!(parsed_gen.devnet_generation.as_deref(), Some("gen-42"));
     }
 }
