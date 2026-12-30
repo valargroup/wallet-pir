@@ -16,7 +16,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 /// Canonical node access and the shared spent-output cache used during extraction.
 pub struct CanonicalSource {
     pub rpc: ZakuraClient,
-    pub prevouts: Prevouts,
+    pub prevouts: std::sync::Arc<Prevouts>,
 }
 
 /// The Enhance journal's writer operations. Withdrawal persists before rewind;
@@ -93,15 +93,25 @@ impl Ingestion for EnhanceIngestion {
             enhance_shared::EnhanceNetwork::Main => zakura_server_chain::Network::Mainnet,
             enhance_shared::EnhanceNetwork::Test => zakura_server_chain::Network::Testnet,
         };
-        for height in from..=through {
-            let block = crate::chain_source::block_for_network(
-                &self.source.rpc,
-                network,
-                height,
-                &self.source.prevouts,
-            )
-            .await?;
-            self.journal.append_block(&block)?;
+        const CONCURRENCY: usize = 32;
+        let mut inflight = std::collections::VecDeque::with_capacity(CONCURRENCY);
+        let mut next_height = from;
+        while next_height <= through || !inflight.is_empty() {
+            while next_height <= through && inflight.len() < CONCURRENCY {
+                let rpc = self.source.rpc.clone();
+                let prevouts = self.source.prevouts.clone();
+                let height = next_height;
+                inflight.push_back(tokio::spawn(async move {
+                    crate::chain_source::block_for_network(&rpc, network, height, &prevouts).await
+                }));
+                next_height += 1;
+            }
+            if let Some(handle) = inflight.pop_front() {
+                let block = handle
+                    .await
+                    .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })??;
+                self.journal.append_block(&block)?;
+            }
         }
         Ok(())
     }
@@ -294,7 +304,7 @@ mod tests {
             publisher,
             CanonicalSource {
                 rpc,
-                prevouts: Prevouts::new(16),
+                prevouts: std::sync::Arc::new(Prevouts::new(16)),
             },
         );
         let first = enhance_shared::ACTIVATION_HEIGHT;
@@ -391,7 +401,7 @@ mod tests {
             publisher,
             CanonicalSource {
                 rpc,
-                prevouts: Prevouts::new(16),
+                prevouts: std::sync::Arc::new(Prevouts::new(16)),
             },
         );
         assert!(EnhanceJournal::open(root.path()).is_err(), "one writer");

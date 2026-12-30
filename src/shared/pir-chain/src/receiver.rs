@@ -6,9 +6,9 @@ use crate::chain::Block;
 use zakura_pir_protocol::receiver::crypto::recovery::Action;
 
 /// Bounds retained block memory and the amount of work before an anchor check.
-pub const MAX_RECEIVER_BATCH_BLOCKS: u32 = 64;
+pub const MAX_RECEIVER_BATCH_BLOCKS: u32 = 128;
 /// Bounds concurrent load on the canonical RPC.
-pub const MAX_RECEIVER_CONCURRENCY: u32 = 16;
+pub const MAX_RECEIVER_CONCURRENCY: u32 = 32;
 
 /// A block's height and hash (protocol byte order), with the Ironwood note position
 /// after it.

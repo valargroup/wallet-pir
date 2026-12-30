@@ -313,7 +313,7 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         }
         let mut read = stream::iter(u32::try_from(from)?..=u32::try_from(through)?)
             .map(|height| self.rpc.note_block(height))
-            .buffered(16);
+            .buffered(64);
         let first = self.store.notes();
         let mut previous = self.store.last().copied();
         let mut blocks = Vec::new();
