@@ -4,7 +4,9 @@
 
 use std::fmt;
 
-use super::discovery_tag::DiscoveryTag;
+use subtle::ConstantTimeEq;
+
+use super::discovery_tag::{DiscoveryLookup, DiscoveryTag};
 use crate::crypto::EnhancePirHandoff;
 use crate::protocol::{
     opaque_payload_entry_hash, COMPACT_CIPHERTEXT_PREFIX_BYTES, DISCOVERY_ACTION_BYTES,
@@ -58,6 +60,12 @@ impl<'a> DiscoveryPayloadRef<'a> {
     #[inline]
     pub const fn tag(&self) -> DiscoveryTag {
         self.tag
+    }
+
+    /// Returns the leading 16-byte PIR lookup prefix (`opaquePayload[1658..1674]`).
+    #[inline]
+    pub fn lookup(&self) -> DiscoveryLookup {
+        self.tag.lookup()
     }
 
     /// Materializes an owned [`DiscoveryEntry`] stamped with chain coordinates,
@@ -201,10 +209,26 @@ impl DiscoveryEntry {
         (self.height, self.tx_index, self.action_index)
     }
 
-    /// Canonical row sort key `(tag, height, tx_index, action_index)`.
+    /// Returns the leading 16-byte PIR lookup prefix of this entry's [`DiscoveryTag`].
+    #[inline]
+    pub fn lookup(&self) -> DiscoveryLookup {
+        self.tag.lookup()
+    }
+
+    /// Canonical row and spill sort key `(tag, height, tx_index, action_index)`.
+    ///
+    /// Because [`DiscoveryTag`] is ordered lexicographically and begins with its 16-byte
+    /// [`DiscoveryLookup`] prefix, sorting by `sort_key` groups all entries sharing a
+    /// 16-byte lookup contiguously in deterministic `(lookup, bind_suffix, ordinal)` order.
     #[inline]
     pub const fn sort_key(&self) -> (DiscoveryTag, u32, u32, u32) {
         (self.tag, self.height, self.tx_index, self.action_index)
+    }
+
+    /// Constant-time check that this entry's full 32-byte tag equals `expected`.
+    #[inline]
+    pub fn matches_full_tag(&self, expected: &crate::crypto::delivery_tags::Tag) -> bool {
+        bool::from(self.tag.as_bytes().ct_eq(expected))
     }
 
     /// Returns `true` iff this entry is valid for placement (non-zero `tag`, ensuring

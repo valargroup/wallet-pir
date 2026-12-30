@@ -25,7 +25,7 @@ pub struct ShortReceiver {
     pub diversifier: [u8; DIVERSIFIER_BYTES as usize],
     /// 32-byte diversified Ironwood transmission key `pk_d`.
     pub pk_d: [u8; PK_D_BYTES as usize],
-    /// 32-byte network-separated SHA-256 commitment to the recipient's ML-KEM-1024 `ek`.
+    /// 32-byte network-separated BLAKE2b-256 commitment to the recipient's ML-KEM-1024 `ek`.
     pub digest: KeyDigest,
     /// Zero-based canonical registry rank enabling O(1) direct PIR lookup.
     pub rank_index: u32,

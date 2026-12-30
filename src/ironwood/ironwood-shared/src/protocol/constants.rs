@@ -101,7 +101,12 @@ pub const BLOCK_OPAQUE_BYTES_MAX: u32 = 32_768;
 // ---------------------------------------------------------------------------
 
 /// Full 32-byte (`256`-bit) discovery tag length in bytes carried alongside compact Kemeleon `kem_ct`.
+///
+/// The leading [`DISCOVERY_LOOKUP_BYTES`] (`16 B`) form the predictable PIR placement and matching
+/// prefix (`lookup`); for channel and change payments, the trailing `16 B` bind the tag to `cmx`.
 pub const DISCOVERY_TAG_BYTES: u32 = 32;
+/// Predictable leading discovery lookup prefix length in bytes (`common` `tags::LOOKUP_LEN`).
+pub const DISCOVERY_LOOKUP_BYTES: u32 = 16;
 /// Trailing tag / random-filler byte width appended after compact Kemeleon `kem_ct` in `1,690`-byte payloads.
 pub const DISCOVERY_TRAILING_METADATA_BYTES: u32 = DISCOVERY_TAG_BYTES;
 /// Exact byte length of one fixed discovery entry (`compact_kemeleon_ct(1,658) || tag(32) = 1,690`).
@@ -138,7 +143,10 @@ pub const DISCOVERY_MAX_BUCKETS: u32 = 64;
 pub const DISCOVERY_MAX_SEEDS: u32 = 64;
 /// Maximum overflow segments per bucket before remaining entries spill into the public spill file.
 pub const DISCOVERY_MAX_SEGMENTS: u32 = 8;
-/// Per-tag primary PIR table admission cap per span (`K = 4`, Option A).
+/// Per-lookup-prefix primary PIR table admission cap per span (`K = 4`, Option A).
+///
+/// Enforced per 16-byte [`crate::table::DiscoveryLookup`] prefix so an adversary copying a victim's
+/// lookup prefix onto distinct `cmx` suffixes cannot bypass the per-row collision cap.
 pub const DISCOVERY_TAG_CAP_PER_SPAN: u32 = 4;
 /// Hard upper bound on one span's canonical public spill file (`2,377 * 1,858 = 4,416,466 B`).
 pub const DISCOVERY_SPILL_BYTES_MAX: u32 = DISCOVERY_SPAN_ENTRIES_HARD_MAX * DISCOVERY_ENTRY_BYTES;
@@ -153,14 +161,6 @@ pub const DEFAULT_PREPARED_TABLE_CACHE_MAX: usize = 16;
 
 /// Public scheme context label bound into hybrid note keys and `ock'`.
 pub const HYBRID_CONTEXT: &[u8] = b"ironwood-joinsplit-hybrid-mlkem1024-kemeleon-poc1";
-/// BLAKE2b personalization for deriving account-level 64-byte FIPS 203 `(d || z)` KEM seeds.
-pub const PERSONAL_KEM_SEED: [u8; 16] = *b"ZakuraIwHybKemSd";
-/// BLAKE2b personalization for deriving per-diversifier 64-byte FIPS 203 `(d || z)` KEM seeds.
-pub const PERSONAL_DIVERSIFIED_KEM_SEED: [u8; 16] = *b"ZakuraIwDivKemSd";
-/// BLAKE2b personalization for deriving `change_tag_key` (private self-change discovery tag).
-pub const PERSONAL_CHANGE_TAG_KEY: [u8; 16] = *b"ZakuraIwChgTagKy";
-/// BLAKE2b personalization for deriving `ovk_hybrid`.
-pub const PERSONAL_OVK_HYBRID: [u8; 16] = *b"ZakuraIwHybOvk__";
 /// BLAKE2b personalization for `context_hash`.
 pub const PERSONAL_CONTEXT_HASH: [u8; 16] = *b"ZcashIwDlvHybCtx";
 /// BLAKE2b personalization for the hybrid note key `K`.
@@ -227,7 +227,7 @@ pub const REPLAY_BLOCKS_PER_TICK_MAX: u32 = 256;
 pub const QUERY_CONCURRENCY_MAX: u32 = 16;
 
 // ---------------------------------------------------------------------------
-// Protocol identifiers and SHA-256 domain separators
+// Protocol identifiers and domain separators
 // ---------------------------------------------------------------------------
 
 /// Canonical PKI registry protocol identifier reported in `/registry/v1/map`.
@@ -242,19 +242,11 @@ pub const MOCK_PROFILE_ID: &str = "mock-insecure-test-p8-v1";
 pub const REGISTRY_RANK_INDEX_RECORD_BYTES: u32 = DIGEST_BYTES + RANK_INDEX_BYTES;
 /// Current active ZIP 317 marginal fee per logical action prior to ZIP 2009 activation.
 pub const ZIP317_LEGACY_MARGINAL_FEE_ZAT: u64 = 5_000;
-/// Domain separator for network-scoped ML-KEM-1024 key digests.
-pub const KEY_DIGEST_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/ek\0";
 /// Domain separator for the sequential registry `running_hash`.
 pub const RUNNING_HASH_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/hash\0";
 /// Domain separator for content-addressed PKI PIR table `session_id` derivation.
 pub const SESSION_ID_DOMAIN: &[u8] = b"zcash/ironwood/registry/v1/session\0";
-/// Domain separator for off-chain-bound first-contact payment discovery tags.
-pub const FIRST_CONTACT_TAG_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/first-contact\0";
-/// Domain separator for private wallet self-change discovery tags (`change_tag(k)`).
-pub const CHANGE_TAG_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/change\0";
-/// Domain separator for post-first-contact bilateral channel discovery tags.
-pub const CHANNEL_TAG_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/channel\0";
-/// Domain separator for scope-salted bucket-row placement (`4k8` tables).
+/// Domain separator for scope-salted bucket-row placement (`4k8` tables, keyed by 16-byte lookup).
 pub const DISCOVERY_PLACE_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/place\0";
 /// Domain separator for content-addressed Discovery PIR segment `session_id` derivation.
 pub const DISCOVERY_SESSION_ID_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/session\0";
@@ -303,6 +295,8 @@ const _: () = {
     assert!(DATA_ROW_PADDING_BYTES == 172);
     assert!(DATA_TABLE_ENTRIES_COUNT_MAX == TABLE_ROWS_COUNT * DATA_ROW_ENTRIES_COUNT_MAX);
     assert!(DATA_TABLE_ENTRIES_COUNT_MAX == 20_480);
+    assert!(DISCOVERY_LOOKUP_BYTES == 16);
+    assert!(DISCOVERY_LOOKUP_BYTES < DISCOVERY_TAG_BYTES);
     assert!(DISCOVERY_ACTION_BYTES == KEM_CIPHERTEXT_BYTES + DISCOVERY_TAG_BYTES);
     assert!(DISCOVERY_ACTION_BYTES == OPAQUE_PAYLOAD_LEN);
     assert!(DISCOVERY_COMPACT_ACTION_BYTES == 148);

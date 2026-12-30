@@ -7,17 +7,126 @@ use std::fmt;
 use blake2b_simd::Params as Blake2bParams;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use sha2::{Digest, Sha256};
 
 use crate::error::ProtocolError;
 use crate::protocol::{
-    opaque_payload_entry_hash, KeyDigest, CHANGE_TAG_DOMAIN, CHANNEL_TAG_DOMAIN,
-    COMPACT_CIPHERTEXT_PREFIX_BYTES, DISCOVERY_ACTION_BYTES, DIVERSIFIER_BYTES,
-    FIRST_CONTACT_TAG_DOMAIN, HYBRID_CONTEXT, KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES,
-    PERSONAL_CHANGE_TAG_KEY, PERSONAL_CONTEXT_HASH, PERSONAL_DIVERSIFIED_KEM_SEED,
-    PERSONAL_KEM_SEED, PERSONAL_NOTE_KEY, PERSONAL_OCK, PERSONAL_OVK_HYBRID, PK_D_BYTES,
+    opaque_payload_entry_hash, COMPACT_CIPHERTEXT_PREFIX_BYTES, DISCOVERY_ACTION_BYTES,
+    HYBRID_CONTEXT, KEM_CIPHERTEXT_BYTES, KEM_SHARED_SECRET_BYTES, PERSONAL_CONTEXT_HASH,
+    PERSONAL_NOTE_KEY, PERSONAL_OCK, PK_D_BYTES,
 };
-use crate::table::DiscoveryTag;
+
+/// Hybrid delivery tags, channel secret, and ML-KEM key digest matching `zcash_keys::hybrid::delivery::tags`.
+pub mod delivery_tags {
+    use super::blake2b_hash;
+    use crate::protocol::KEY_BYTES;
+
+    const PERSONAL_DISCOVERY_TAG: [u8; 16] = *b"ZakuraIwDiscTag1";
+    const PERSONAL_CHANNEL_SECRET: [u8; 16] = *b"ZakuraIwChanSec1";
+
+    /// Full discovery tag length in bytes.
+    pub const TAG_LEN: usize = 32;
+    /// Leading lookup prefix length in bytes.
+    pub const LOOKUP_LEN: usize = 16;
+
+    /// Full 32-byte discovery tag at the end of a hybrid opaque payload.
+    pub type Tag = [u8; TAG_LEN];
+    /// Predictable leading 16-byte lookup prefix used for PIR placement and matching.
+    pub type Lookup = [u8; LOOKUP_LEN];
+
+    fn discovery_hash(parts: &[&[u8]]) -> [u8; 32] {
+        blake2b_hash(&PERSONAL_DISCOVERY_TAG, parts)
+    }
+
+    /// Extracts the leading 16-byte lookup prefix from a 32-byte tag.
+    #[inline]
+    pub fn lookup(tag: &Tag) -> Lookup {
+        *tag.first_chunk().expect("tag is 32 bytes")
+    }
+
+    /// Computes the network-separated BLAKE2b-256 digest of a 1,568-byte ML-KEM-1024 public key.
+    pub fn key_digest(genesis: &[u8; 32], ek: &[u8; KEY_BYTES as usize]) -> [u8; 32] {
+        discovery_hash(&[b"zcash/ironwood/registry/v1/ek\0", genesis, ek])
+    }
+
+    /// Computes the first-contact tag from raw 43-byte Ironwood address bytes and ML-KEM public key.
+    pub fn first_tag_from_raw(
+        genesis: &[u8; 32],
+        ironwood_raw: &[u8; 43],
+        ek: &[u8; KEY_BYTES as usize],
+    ) -> Tag {
+        discovery_hash(&[
+            b"zcash/ironwood/discovery/v1/first-contact\0",
+            genesis,
+            ironwood_raw,
+            &key_digest(genesis, ek),
+        ])
+    }
+
+    /// Derives the 32-byte channel secret from a first-contact output's hybrid `note_key`.
+    pub fn channel_secret(note_key: &[u8; 32]) -> [u8; 32] {
+        blake2b_hash(&PERSONAL_CHANNEL_SECRET, &[note_key])
+    }
+
+    /// Counter-indexed discovery tag sequence (`Channel` starts at 1; `Change` starts at 0).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Sequence {
+        /// Subsequent payments on a sender-to-recipient channel.
+        Channel,
+        /// Self-change outputs of an account.
+        Change,
+    }
+
+    impl Sequence {
+        /// First counter index of this sequence.
+        pub const fn start(self) -> u64 {
+            match self {
+                Self::Channel => 1,
+                Self::Change => 0,
+            }
+        }
+
+        const fn domains(self) -> [&'static [u8]; 2] {
+            match self {
+                Self::Channel => [
+                    b"zcash/ironwood/discovery/v1/channel\0",
+                    b"zcash/ironwood/discovery/v1/channel-bind\0",
+                ],
+                Self::Change => [
+                    b"zcash/ironwood/discovery/v1/change\0",
+                    b"zcash/ironwood/discovery/v1/change-bind\0",
+                ],
+            }
+        }
+
+        /// Computes the predictable 16-byte lookup prefix for `counter`.
+        pub fn lookup(self, genesis: &[u8; 32], secret: &[u8; 32], counter: u64) -> Lookup {
+            let [domain, _] = self.domains();
+            lookup(&discovery_hash(&[
+                domain,
+                genesis,
+                secret,
+                &counter.to_le_bytes(),
+            ]))
+        }
+
+        /// Computes the full 32-byte `cmx`-bound tag for `counter`.
+        pub fn tag(
+            self,
+            genesis: &[u8; 32],
+            secret: &[u8; 32],
+            counter: u64,
+            cmx: &[u8; 32],
+        ) -> Tag {
+            let [_, domain] = self.domains();
+            let count = counter.to_le_bytes();
+            let bind = discovery_hash(&[domain, genesis, secret, &count, cmx]);
+            let mut tag = [0u8; TAG_LEN];
+            tag[..LOOKUP_LEN].copy_from_slice(&self.lookup(genesis, secret, counter));
+            tag[LOOKUP_LEN..].copy_from_slice(&bind[..TAG_LEN - LOOKUP_LEN]);
+            tag
+        }
+    }
+}
 
 /// Length of a FIPS 203 ML-KEM-1024 decapsulation seed (`d || z`) in bytes.
 pub const ML_KEM_SEED_BYTES: u32 = 64;
@@ -27,16 +136,6 @@ pub const OUT_PLAINTEXT_BYTES: usize = 64;
 
 /// Authenticated `outCiphertext` byte length (`pk_d(32) || note_key(32) || poly1305_tag(16)`).
 pub const OUT_CIPHERTEXT_BYTES: usize = 80;
-
-/// ZIP 32 / ZIP 333 address scope for deterministic per-address ML-KEM-1024 keypair derivation.
-#[repr(u8)]
-#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
-pub enum KemDerivationScope {
-    /// External receiving addresses shared with counterparties.
-    External = 0,
-    /// Internal change / wallet-private addresses.
-    Internal = 1,
-}
 
 /// Complete Discovery PIR -> Enhance PIR handoff extracted from one matched
 /// `DiscoveryEntry`.
@@ -120,89 +219,6 @@ pub fn derive_context_hash(context: &[u8]) -> [u8; 32] {
 /// Computes the canonical `context_hash` for `ironwood-joinsplit-hybrid-mlkem1024-kemeleon-poc1`.
 pub fn default_context_hash() -> [u8; 32] {
     derive_context_hash(HYBRID_CONTEXT)
-}
-
-/// Deterministically derives the canonical account-level 64-byte FIPS 203 `(d || z)`
-/// ML-KEM-1024 seed from `sk_hybrid`: `BLAKE2b-512("ZakuraIwHybKemSd", sk_hybrid)`.
-pub fn derive_account_kem_seed(sk_hybrid: &[u8; 32]) -> [u8; 64] {
-    blake2b_hash(&PERSONAL_KEM_SEED, &[sk_hybrid])
-}
-
-/// Deterministically derives a per-diversifier 64-byte FIPS 203 `(d || z)` ML-KEM-1024 seed
-/// from `sk_hybrid`: `BLAKE2b-512("ZakuraIwDivKemSd", sk_hybrid || scope || diversifier_index_le)`.
-pub fn derive_diversified_kem_seed(
-    sk_hybrid: &[u8; 32],
-    scope: KemDerivationScope,
-    diversifier_index: u32,
-) -> [u8; 64] {
-    blake2b_hash(
-        &PERSONAL_DIVERSIFIED_KEM_SEED,
-        &[sk_hybrid, &[scope as u8], &diversifier_index.to_le_bytes()],
-    )
-}
-
-/// Derives `ovk_hybrid = BLAKE2b-256("ZakuraIwHybOvk__", sk_hybrid)`.
-pub fn derive_ovk_hybrid(sk_hybrid: &[u8; 32]) -> [u8; 32] {
-    blake2b_hash(&PERSONAL_OVK_HYBRID, &[sk_hybrid])
-}
-
-/// Derives `change_tag_key = BLAKE2b-256("ZakuraIwChgTagKy", sk_hybrid)` for private
-/// self-change Discovery PIR tags (Option 5A).
-pub fn derive_change_tag_key(sk_hybrid: &[u8; 32]) -> [u8; 32] {
-    blake2b_hash(&PERSONAL_CHANGE_TAG_KEY, &[sk_hybrid])
-}
-
-/// Derives the 32-byte (`256`-bit) private self-change discovery tag for counter `k`:
-/// `SHA-256("zcash/ironwood/discovery/v1/change\0" || genesis_hash || change_tag_key || k_le)`.
-pub fn self_change_tag(
-    genesis_hash: &[u8; 32],
-    change_tag_key: &[u8; 32],
-    counter: u64,
-) -> DiscoveryTag {
-    let mut hasher = Sha256::new();
-    hasher.update(CHANGE_TAG_DOMAIN);
-    hasher.update(genesis_hash);
-    hasher.update(change_tag_key);
-    hasher.update(counter.to_le_bytes());
-    let hash: [u8; 32] = hasher.finalize().into();
-
-    DiscoveryTag::from_bytes(hash)
-}
-
-/// Derives the 32-byte (`256`-bit) SHA-256 first-contact payment discovery tag binding off-chain
-/// Ironwood receiver `(diversifier, pk_d)` together with `genesis_hash` and `ek_digest`.
-pub fn first_contact_tag(
-    genesis_hash: &[u8; 32],
-    diversifier: &[u8; DIVERSIFIER_BYTES as usize],
-    pk_d: &[u8; PK_D_BYTES as usize],
-    ek_digest: &KeyDigest,
-) -> DiscoveryTag {
-    let mut hasher = Sha256::new();
-    hasher.update(FIRST_CONTACT_TAG_DOMAIN);
-    hasher.update(genesis_hash);
-    hasher.update(diversifier);
-    hasher.update(pk_d);
-    hasher.update(ek_digest.as_bytes());
-    let hash: [u8; 32] = hasher.finalize().into();
-
-    DiscoveryTag::from_bytes(hash)
-}
-
-/// Derives a subsequent 32-byte (`256`-bit) SHA-256 bilateral channel discovery tag from an
-/// established ML-KEM shared secret and monotonic per-channel `counter`.
-pub fn channel_tag(
-    genesis_hash: &[u8; 32],
-    shared_secret: &[u8; KEM_SHARED_SECRET_BYTES as usize],
-    counter: u64,
-) -> DiscoveryTag {
-    let mut hasher = Sha256::new();
-    hasher.update(CHANNEL_TAG_DOMAIN);
-    hasher.update(genesis_hash);
-    hasher.update(shared_secret);
-    hasher.update(counter.to_le_bytes());
-    let hash: [u8; 32] = hasher.finalize().into();
-
-    DiscoveryTag::from_bytes(hash)
 }
 
 /// Computes the canonical hybrid note key `K` matching `common-hybrid-mlkem`:

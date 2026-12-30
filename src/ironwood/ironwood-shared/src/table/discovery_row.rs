@@ -1,9 +1,10 @@
 //! Payment Discovery `8,192 B` row codec (`4 × 1,858 B` slots + `760 B` trailing
-//! `0x00` pad) with canonical `(tag, height, tx_index, action_index)` sorting and strict
-//! zero-tag / negative-space verification.
+//! `0x00` pad) with canonical `(tag, height, tx_index, action_index)` sorting (grouping
+//! entries by their leading 16-byte [`DiscoveryLookup`] prefix, then `cmx`-bound suffix,
+//! then chain ordinal) and strict zero-tag / negative-space verification.
 
 use super::discovery_entry::DiscoveryEntry;
-use super::discovery_tag::DiscoveryTag;
+use super::discovery_tag::{DiscoveryLookup, DiscoveryTag};
 use crate::error::ProtocolError;
 use crate::protocol::{
     DISCOVERY_ENTRY_BYTES, DISCOVERY_ROW_ENTRIES_COUNT_MAX, ROW_BYTES, TABLE_BYTES,
@@ -120,14 +121,16 @@ impl DecodedDiscoveryRow {
         &self.entries
     }
 
-    /// Iterates over all occupied entries in the row whose `tag` matches `expected_tag`.
+    /// Iterates over all occupied entries in the row whose leading 16-byte lookup prefix
+    /// matches `expected_lookup`. Callers must verify the full 32-byte `entry.tag` locally
+    /// once `entry.cmx` is extracted from the returned candidate.
     pub fn matching_entries(
         &self,
-        expected_tag: DiscoveryTag,
+        expected_lookup: DiscoveryLookup,
     ) -> impl Iterator<Item = &DiscoveryEntry> {
         self.entries
             .iter()
-            .filter(move |entry| entry.tag == expected_tag)
+            .filter(move |entry| entry.tag.matches_lookup(expected_lookup))
     }
 }
 

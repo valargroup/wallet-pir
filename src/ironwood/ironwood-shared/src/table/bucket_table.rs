@@ -1,10 +1,12 @@
 //! Bucket-row `4k8` Discovery PIR placement, seed search, and deterministic
 //! overflow segmentation (`MAX_BUCKETS = 64`, `MAX_SEEDS = 64`, `MAX_SEGMENTS = 8`).
 //!
-//! Fixed `4,096 × 8,192 B` bucket-row segment tables: every bucket has `1..=8` tables,
-//! tables, hits and misses produce identical query transcripts, duplicate tags stay intact in
-//! canonical ordinal order, and `epoch_id` is mixed into placement so polling the same tag
-//! across spans maps to unrelated buckets.
+//! Fixed `4,096 × 8,192 B` bucket-row segment tables keyed by each tag's leading 16-byte
+//! [`DiscoveryLookup`] prefix:
+//! every bucket has `1..=8` tables, hits and misses produce identical query transcripts,
+//! entries sharing a 16-byte lookup stay intact in canonical `(tag, height, tx_index, action_index)`
+//! order (grouped by `(lookup, bind_suffix, ordinal)`), and `epoch_id` is mixed into placement so
+//! polling the same lookup across spans maps to unrelated buckets.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -13,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::discovery_entry::DiscoveryEntry;
 use super::discovery_row::{encode_discovery_row, verify_discovery_table_zero_padding};
-use super::discovery_tag::DiscoveryTag;
+use super::discovery_tag::{DiscoveryLookup, DiscoveryTag};
 use crate::error::ProtocolError;
 use crate::protocol::{
     sha256_bytes, SessionId, DISCOVERY_ENTRY_BYTES, DISCOVERY_MAX_BUCKETS, DISCOVERY_MAX_SEEDS,
@@ -66,7 +68,7 @@ pub struct BuiltDiscoveryScopeTables {
     pub segments: Vec<BuiltDiscoverySegment>,
     /// Number of entries physically stored in the primary bucket-row PIR segments.
     pub pir_entries_count: u32,
-    /// Entries overflowing the per-tag cap (`K = 4`) or 8-segment cap, sorted by canonical
+    /// Entries overflowing the per-lookup cap (`K = 4`) or 8-segment cap, sorted by canonical
     /// `(tag, height, tx_index, action_index)`.
     pub spill_entries: Vec<DiscoveryEntry>,
     /// Encoded canonical spill file (`spill_entries.len() * 1,858 B`, `<= 4,416,466 B`).
@@ -98,21 +100,21 @@ impl BuiltDiscoveryScopeTables {
     }
 }
 
-/// Computes the scope-salted SHA-256 placement digest:
+/// Computes the scope-salted SHA-256 placement digest over a 16-byte [`DiscoveryLookup`] prefix:
 /// `SHA-256("zcash/ironwood/discovery/v1/place\0" || genesis_hash(32) || epoch_id(u32 LE)
-///          || seed(u32 LE) || tag(32))`.
+///          || seed(u32 LE) || lookup(16))`.
 pub fn discovery_placement_hash(
     genesis_hash: &[u8; 32],
     epoch_id: u32,
     seed: u32,
-    tag: DiscoveryTag,
+    lookup: DiscoveryLookup,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(DISCOVERY_PLACE_DOMAIN);
     hasher.update(genesis_hash);
     hasher.update(epoch_id.to_le_bytes());
     hasher.update(seed.to_le_bytes());
-    hasher.update(tag.as_bytes());
+    hasher.update(lookup);
     hasher.finalize().into()
 }
 
@@ -129,28 +131,28 @@ pub fn discovery_row_of_hash(hash: &[u8; 32]) -> u32 {
     u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]]) % TABLE_ROWS_COUNT
 }
 
-/// Computes `(genesis_hash, epoch_id, scope_seed, n_buckets, tag)` -> bucket index.
+/// Computes `(genesis_hash, epoch_id, scope_seed, n_buckets, lookup)` -> bucket index.
 #[inline]
 pub fn discovery_bucket_index(
     genesis_hash: &[u8; 32],
     epoch_id: u32,
     scope_seed: u32,
     n_buckets: u32,
-    tag: DiscoveryTag,
+    lookup: DiscoveryLookup,
 ) -> u32 {
-    let hash = discovery_placement_hash(genesis_hash, epoch_id, scope_seed, tag);
+    let hash = discovery_placement_hash(genesis_hash, epoch_id, scope_seed, lookup);
     discovery_bucket_of_hash(&hash, n_buckets)
 }
 
-/// Computes `(genesis_hash, epoch_id, seed, tag)` -> row index in `0..4,096`.
+/// Computes `(genesis_hash, epoch_id, seed, lookup)` -> row index in `0..4,096`.
 #[inline]
 pub fn discovery_row_index(
     genesis_hash: &[u8; 32],
     epoch_id: u32,
     seed: u32,
-    tag: DiscoveryTag,
+    lookup: DiscoveryLookup,
 ) -> u32 {
-    let hash = discovery_placement_hash(genesis_hash, epoch_id, seed, tag);
+    let hash = discovery_placement_hash(genesis_hash, epoch_id, seed, lookup);
     discovery_row_of_hash(&hash)
 }
 
@@ -199,19 +201,21 @@ pub fn discovery_segment_session_id(
 /// Placement algorithm (Option A):
 /// 1. Empty span -> `(n_buckets = 1, scope_seed = 0, segments = [], spill = [])`.
 /// 2. Enforce `entries.len() <= DISCOVERY_SPAN_ENTRIES_HARD_MAX (2,377)`.
-/// 3. Apply per-tag primary admission cap `K = 4`: first `4` entries per tag enter primary
-///    placement; the 5th+ entries for any tag go directly to the public spill file.
+/// 3. Apply per-lookup-prefix primary admission cap `K = 4`: first `4` entries sharing a 16-byte
+///    [`DiscoveryLookup`] prefix enter primary placement; the 5th+ entries for any lookup prefix
+///    go directly to the public spill file.
 /// 4. Choose exact `n_buckets = discovery_n_buckets_for(entries.len())`.
 /// 5. Search `seed in 0..64` (smallest wins) for a collision-free placement of primary entries
-///    (`<= 4` per `(bucket, row)`).
+///    (`<= 4` per `(bucket, row)`), placing by each entry's 16-byte `tag.lookup()`.
 /// 6. Otherwise fix `scope_seed = 0`, partition primary entries by bucket under seed `0`, and
 ///    pack up to `DISCOVERY_MAX_SEGMENTS (8)` segments per bucket:
 ///    - Segment `0` uses fixed seed `0`.
 ///    - Spill segments `1..=7` pick the smallest seed in `0..64` that fits all remaining
 ///      entries, or else the smallest seed that minimizes leftover spill count.
 ///    - Any entries still left over after segment `7` move to the public spill file.
-/// 7. Sort all spilled entries by `(tag, height, tx_index, action_index)`, encode contiguous
-///    `1,858 B` records, and hash with SHA-256.
+/// 7. Sort all spilled entries by `(tag, height, tx_index, action_index)` (grouping entries by
+///    their leading 16-byte lookup prefix, then `cmx`-bound suffix, then chain ordinal), encode
+///    contiguous `1,858 B` records, and hash with SHA-256.
 pub fn build_discovery_scope_tables(
     genesis_hash: &[u8; 32],
     epoch_id: u32,
@@ -239,12 +243,12 @@ pub fn build_discovery_scope_tables(
     let rows_total = TABLE_ROWS_COUNT as usize;
     let slots_max = DISCOVERY_ROW_ENTRIES_COUNT_MAX as usize;
 
-    // Step 3: Per-tag cap K = 4 in canonical ordinal order.
-    let mut tag_counts: HashMap<DiscoveryTag, u32> = HashMap::new();
+    // Step 3: Per-16-byte-lookup cap K = 4 in canonical ordinal order.
+    let mut lookup_counts: HashMap<DiscoveryLookup, u32> = HashMap::new();
     let mut primary_indices: Vec<usize> = Vec::with_capacity(entries.len());
     let mut spill_indices: Vec<usize> = Vec::new();
     for (idx, entry) in entries.iter().enumerate() {
-        let count = tag_counts.entry(entry.tag).or_insert(0);
+        let count = lookup_counts.entry(entry.lookup()).or_insert(0);
         if *count < DISCOVERY_TAG_CAP_PER_SPAN {
             *count += 1;
             primary_indices.push(idx);
@@ -261,7 +265,8 @@ pub fn build_discovery_scope_tables(
         let mut fits = true;
         let mut placements = Vec::with_capacity(primary_indices.len());
         for &entry_idx in &primary_indices {
-            let h = discovery_placement_hash(genesis_hash, epoch_id, seed, entries[entry_idx].tag);
+            let h =
+                discovery_placement_hash(genesis_hash, epoch_id, seed, entries[entry_idx].lookup());
             let bucket = discovery_bucket_of_hash(&h, n_buckets);
             let row = discovery_row_of_hash(&h);
             let cell = bucket as usize * rows_total + row as usize;
@@ -332,7 +337,7 @@ pub fn build_discovery_scope_tables(
                         genesis_hash,
                         epoch_id,
                         chosen_seed,
-                        entries[entry_idx].tag,
+                        entries[entry_idx].lookup(),
                     );
                     if usize::from(row_counts[row as usize]) < slots_max {
                         row_counts[row as usize] += 1;
@@ -490,7 +495,8 @@ fn find_min_spill_seed(
         let mut row_counts = vec![0u8; rows_total];
         let mut spilled = 0usize;
         for &entry_idx in indices {
-            let row = discovery_row_index(genesis_hash, epoch_id, seed, entries[entry_idx].tag);
+            let row =
+                discovery_row_index(genesis_hash, epoch_id, seed, entries[entry_idx].lookup());
             if usize::from(row_counts[row as usize]) < slots_max {
                 row_counts[row as usize] += 1;
             } else {

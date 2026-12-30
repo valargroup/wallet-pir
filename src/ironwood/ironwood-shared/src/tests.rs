@@ -7,12 +7,10 @@ use crate::client::{
     PkiLookupVerifier,
 };
 use crate::crypto::{
-    channel_tag, default_context_hash, derive_account_kem_seed, derive_bound_hybrid_note_key,
-    derive_change_tag_key, derive_context_hash, derive_diversified_kem_seed,
-    derive_hybrid_note_key, derive_outgoing_cipher_key, derive_ovk_hybrid,
-    extract_trial_kem_ciphertext, first_contact_tag, open_outgoing_note_key,
-    seal_hybrid_note_ciphertext, seal_outgoing_note_key, self_change_tag,
-    try_trial_decrypt_opaque_payload, HybridNoteActionContext, KemDerivationScope,
+    default_context_hash, delivery_tags, derive_bound_hybrid_note_key, derive_context_hash,
+    derive_hybrid_note_key, derive_outgoing_cipher_key, extract_trial_kem_ciphertext,
+    open_outgoing_note_key, seal_hybrid_note_ciphertext, seal_outgoing_note_key,
+    try_trial_decrypt_opaque_payload, HybridNoteActionContext,
 };
 use crate::error::{ClientError, PirError, ProtocolError, UriError};
 use crate::pir::{MockClientSecret, MockPirBackend, PirBackend, QueryScratchPool};
@@ -23,17 +21,16 @@ use crate::protocol::{
     validate_fips203_ek_bytes, verify_opaque_payload_entry_against_digest,
     zip317_opaque_payload_logical_actions, zip317_opaque_payload_total_logical_actions,
     zip317_registration_bundle_fee_zat, EncapsulationKey, KeyDigest, RegistrationActionOutcome,
-    RegistrationMalformedReason, SessionId, ShortReceiver, CHANNEL_TAG_DOMAIN,
-    COMPACT_CIPHERTEXT_PREFIX_BYTES, DATA_ENTRY_BYTES, DATA_ROW_ENTRIES_COUNT_MAX,
-    DATA_TABLE_ENTRIES_COUNT_MAX, DISCOVERY_ACTION_BYTES, DISCOVERY_ENTRY_BYTES,
-    DISCOVERY_ROW_ENTRIES_COUNT_MAX, DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX,
-    DISCOVERY_SPAN_ENTRIES_TARGET, DISCOVERY_SPILL_BYTES_MAX, FIRST_CONTACT_TAG_DOMAIN,
-    FULL_BATCH_REGISTRATION_FEE_ZAT, HYBRID_CONTEXT, KEM_CIPHERTEXT_BYTES, KEY_BYTES,
-    MAP_CHUNK_DESCRIPTORS_MAX, ML_KEM_1024_POLY_BYTES, ML_KEM_MODULUS_Q, MOCK_PROFILE_ID,
-    OPAQUE_PAYLOAD_LEN, P8_PUBLIC_SETUP_BYTES, P8_QUERY_REPLY_BYTES, P8_QUERY_REQUEST_BYTES,
-    REGISTRATION_ACTION_BYTES, REGISTRATION_MAGIC, ROW_BYTES, SHORT_RECEIVER_BYTES,
-    SHORT_RECEIVER_HRP_MAINNET, SHORT_RECEIVER_HRP_TESTNET, SOLO_REGISTRATION_FEE_ZAT, TABLE_BYTES,
-    TABLE_ROWS_COUNT, ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES,
+    RegistrationMalformedReason, SessionId, ShortReceiver, COMPACT_CIPHERTEXT_PREFIX_BYTES,
+    DATA_ENTRY_BYTES, DATA_ROW_ENTRIES_COUNT_MAX, DATA_TABLE_ENTRIES_COUNT_MAX,
+    DISCOVERY_ACTION_BYTES, DISCOVERY_ENTRY_BYTES, DISCOVERY_ROW_ENTRIES_COUNT_MAX,
+    DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET,
+    DISCOVERY_SPILL_BYTES_MAX, FULL_BATCH_REGISTRATION_FEE_ZAT, HYBRID_CONTEXT,
+    KEM_CIPHERTEXT_BYTES, KEY_BYTES, MAP_CHUNK_DESCRIPTORS_MAX, ML_KEM_1024_POLY_BYTES,
+    ML_KEM_MODULUS_Q, MOCK_PROFILE_ID, OPAQUE_PAYLOAD_LEN, P8_PUBLIC_SETUP_BYTES,
+    P8_QUERY_REPLY_BYTES, P8_QUERY_REQUEST_BYTES, REGISTRATION_ACTION_BYTES, REGISTRATION_MAGIC,
+    ROW_BYTES, SHORT_RECEIVER_BYTES, SHORT_RECEIVER_HRP_MAINNET, SHORT_RECEIVER_HRP_TESTNET,
+    SOLO_REGISTRATION_FEE_ZAT, TABLE_BYTES, TABLE_ROWS_COUNT, ZIP317_OPAQUE_PAYLOAD_CHUNK_BYTES,
 };
 use crate::table::{
     build_discovery_scope_tables, decode_data_row, decode_discovery_row, decode_row_entry,
@@ -373,7 +370,7 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     assert_eq!(decoded.entry(0), Some(&entry_smaller_tag));
     assert_eq!(decoded.entry(1), Some(&entry0));
     assert_eq!(decoded.entry(2), Some(&entry1));
-    assert_eq!(decoded.matching_entries(entry0.tag).count(), 2);
+    assert_eq!(decoded.matching_entries(entry0.lookup()).count(), 2);
 
     // Non-zero byte in trailing 760-byte pad fails closed.
     let mut bad_pad = row;
@@ -396,7 +393,7 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     assert_eq!(discovery_n_buckets_for(4_096), 2);
     assert_eq!(discovery_n_buckets_for(4_097), 4);
 
-    // Per-tag cap K = 4: 8 duplicate-tag entries keep 4 in segment 0 and place 4 in public spill.
+    // Per-lookup cap K = 4: 8 duplicate-tag entries keep 4 in segment 0 and place 4 in public spill.
     let dup_entries: Vec<DiscoveryEntry> = (0..8u32)
         .map(|i| make_discovery_entry(0x77, 100, i, 0))
         .collect();
@@ -434,58 +431,74 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
 #[test]
 fn hybrid_kdf_opaque_payload_digest_fees_and_p6_outgoing_ock_recovery() {
     let genesis_a = [0x01u8; 32];
-    let sk_hybrid = [0x77u8; 32];
     assert_eq!(
         HYBRID_CONTEXT,
         b"ironwood-joinsplit-hybrid-mlkem1024-kemeleon-poc1"
     );
 
-    let account_seed_01 = derive_account_kem_seed(&[0x01; 32]);
-    assert_eq!(
-        format!(
-            "{}{}",
-            hex32::encode_hex32(&account_seed_01[..32].try_into().unwrap()),
-            hex32::encode_hex32(&account_seed_01[32..].try_into().unwrap())
-        ),
-        "cf83da5a0f7d74cb695b1049196dd7713cb9ad21cb39b0771527301033fadb9551f7865e294e0c757ab90130a1bd4a2cae530f5f1eddd40c1b907a3c00357c50"
-    );
-    let div_seed_01_ext0 =
-        derive_diversified_kem_seed(&[0x01; 32], KemDerivationScope::External, 0);
-    assert_ne!(account_seed_01, div_seed_01_ext0);
-
-    let seed_ext0 = derive_diversified_kem_seed(&sk_hybrid, KemDerivationScope::External, 0);
-    let seed_ext1 = derive_diversified_kem_seed(&sk_hybrid, KemDerivationScope::External, 1);
-    let seed_int0 = derive_diversified_kem_seed(&sk_hybrid, KemDerivationScope::Internal, 0);
-    assert_ne!(seed_ext0, seed_ext1);
-    assert_ne!(seed_ext0, seed_int0);
-    assert_ne!(derive_ovk_hybrid(&sk_hybrid), [0u8; 32]);
-
-    let d = [0x12u8; 11];
+    let ironwood_raw = [0x11u8; 43];
+    let ek_raw = *make_valid_ek(7).as_bytes();
     let pk_d = [0x34u8; 32];
-    let ek_digest = make_valid_ek(3).digest(&genesis_a);
     let kem_ss = [0x56u8; 32];
     let native_key = [0x78u8; 32];
     let epk = [0x9au8; 32];
     let cmx = [0xbcu8; 32];
 
-    let tag0 = first_contact_tag(&genesis_a, &d, &pk_d, &ek_digest);
-    let mut fc_preimage = Vec::new();
-    fc_preimage.extend_from_slice(FIRST_CONTACT_TAG_DOMAIN);
-    fc_preimage.extend_from_slice(&genesis_a);
-    fc_preimage.extend_from_slice(&d);
-    fc_preimage.extend_from_slice(&pk_d);
-    fc_preimage.extend_from_slice(ek_digest.as_bytes());
-    assert_eq!(tag0.as_bytes(), &sha256_bytes(&fc_preimage));
-    let tag_c0 = channel_tag(&genesis_a, &kem_ss, 0);
-    let mut ch_preimage = Vec::new();
-    ch_preimage.extend_from_slice(CHANNEL_TAG_DOMAIN);
-    ch_preimage.extend_from_slice(&genesis_a);
-    ch_preimage.extend_from_slice(&kem_ss);
-    ch_preimage.extend_from_slice(&0u64.to_le_bytes());
-    assert_eq!(tag_c0.as_bytes(), &sha256_bytes(&ch_preimage));
-    let tag_c1 = channel_tag(&genesis_a, &kem_ss, 1);
+    let tag0 = DiscoveryTag::from_bytes(delivery_tags::first_tag_from_raw(
+        &genesis_a,
+        &ironwood_raw,
+        &ek_raw,
+    ));
+    let tag0_other_gen = DiscoveryTag::from_bytes(delivery_tags::first_tag_from_raw(
+        &[0xbbu8; 32],
+        &ironwood_raw,
+        &ek_raw,
+    ));
+    assert_ne!(tag0, tag0_other_gen);
+
+    let opaque_payload = encode_discovery_action(&[0x22u8; 1_658], tag0);
+    let leaf_hash = opaque_payload_entry_hash(&opaque_payload).unwrap();
+    let ctx_hash = default_context_hash();
+    assert_eq!(ctx_hash, derive_context_hash(HYBRID_CONTEXT));
+    let note_key = derive_bound_hybrid_note_key(
+        &native_key,
+        &epk,
+        &kem_ss,
+        &cmx,
+        &opaque_payload,
+        HYBRID_CONTEXT,
+    )
+    .unwrap();
+    assert_eq!(
+        note_key,
+        derive_hybrid_note_key(&native_key, &epk, &kem_ss, &cmx, &leaf_hash, &ctx_hash)
+    );
+
+    let chan_secret = delivery_tags::channel_secret(&note_key);
+    let lookup_c1 = delivery_tags::Sequence::Channel.lookup(&genesis_a, &chan_secret, 1);
+    let tag_c0 = DiscoveryTag::from_bytes(delivery_tags::Sequence::Channel.tag(
+        &genesis_a,
+        &chan_secret,
+        1,
+        &cmx,
+    ));
+    assert_eq!(tag_c0.lookup(), lookup_c1);
+    let tag_c0_other_cmx = DiscoveryTag::from_bytes(delivery_tags::Sequence::Channel.tag(
+        &genesis_a,
+        &chan_secret,
+        1,
+        &[0xdeu8; 32],
+    ));
+    assert_eq!(tag_c0.lookup(), tag_c0_other_cmx.lookup());
+    assert_ne!(tag_c0, tag_c0_other_cmx);
+    let tag_c1 = DiscoveryTag::from_bytes(delivery_tags::Sequence::Channel.tag(
+        &genesis_a,
+        &chan_secret,
+        2,
+        &cmx,
+    ));
     assert_ne!(tag0, tag_c0);
-    assert_ne!(tag_c0, tag_c1);
+    assert_ne!(tag_c0.lookup(), tag_c1.lookup());
 
     // Fixed 1,690 B Hinoki Variant 1 payload hashing (no length prefix), frozen common#1456
     // vectors, and rejection of retired 1,600 B / 1,952 B widths.
@@ -513,12 +526,10 @@ fn hybrid_kdf_opaque_payload_digest_fees_and_p6_outgoing_ock_recovery() {
         "09fae0b3a41b1c87c6a9224097692417812e63d80d6dfd74afa32ed5a4bd6d61"
     );
 
-    let opaque_payload = encode_discovery_action(&[0x22u8; 1_658], tag0);
     let other_payload = encode_discovery_action(&[0x44u8; 1_658], tag_c0);
     let bundle_digest =
         ironwood_opaque_payload_digest_from_entries(&[&opaque_payload[..], &other_payload[..]])
             .unwrap();
-    let leaf_hash = opaque_payload_entry_hash(&opaque_payload).unwrap();
     let sibling_hash = opaque_payload_entry_hash(&other_payload).unwrap();
     let mut list_state = blake2b_simd::Params::new()
         .hash_length(32)
@@ -541,22 +552,6 @@ fn hybrid_kdf_opaque_payload_digest_fees_and_p6_outgoing_ock_recovery() {
         &bundle_digest
     )
     .is_err());
-
-    let ctx_hash = default_context_hash();
-    assert_eq!(ctx_hash, derive_context_hash(HYBRID_CONTEXT));
-    let note_key = derive_bound_hybrid_note_key(
-        &native_key,
-        &epk,
-        &kem_ss,
-        &cmx,
-        &opaque_payload,
-        HYBRID_CONTEXT,
-    )
-    .unwrap();
-    assert_eq!(
-        note_key,
-        derive_hybrid_note_key(&native_key, &epk, &kem_ss, &cmx, &leaf_hash, &ctx_hash)
-    );
 
     // Canonical common-hybrid-mlkem ock' recovery round-trip + tamper checks.
     let ock = [0xeeu8; 32];
@@ -590,9 +585,6 @@ fn hybrid_kdf_opaque_payload_digest_fees_and_p6_outgoing_ock_recovery() {
 #[test]
 fn direct_mlkem_trial_decryption_discovery_filler_and_tamper_rejection() {
     let genesis = [0x09u8; 32];
-    let diversifier = [0x11u8; 11];
-    let pk_d = [0x22u8; 32];
-    let ek_digest = make_valid_ek(14).digest(&genesis);
     let ephemeral_key = [0x33u8; 32];
     let cmx = [0x44u8; 32];
     let native_key = [0x55u8; 32];
@@ -617,7 +609,11 @@ fn direct_mlkem_trial_decryption_discovery_filler_and_tamper_rejection() {
     };
     let wrong_recipient_decaps = |_ct: &[u8; KEM_CIPHERTEXT_BYTES as usize]| wrong_key_ss;
 
-    let tag = first_contact_tag(&genesis, &diversifier, &pk_d, &ek_digest);
+    let tag = DiscoveryTag::from_bytes(delivery_tags::first_tag_from_raw(
+        &genesis,
+        &[0x21u8; 43],
+        make_valid_ek(9).as_bytes(),
+    ));
     let discovery_payload = encode_discovery_action(&recipient_kem_ct, tag);
     assert_eq!(
         extract_trial_kem_ciphertext(&discovery_payload),
@@ -1060,13 +1056,14 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
     .unwrap();
 
     let dverifier = DiscoveryScanVerifier::new(genesis, disc_backend.clone());
+    let target_lookup = target_tag.lookup();
     let pending_reqs = dverifier
-        .prepare_bucket_lookups(&dmap, 0, target_tag)
+        .prepare_bucket_lookups(&dmap, 0, target_lookup)
         .unwrap();
     assert_eq!(pending_reqs.len(), 1);
     // Miss and dummy lookups generate identical query counts and sizes.
     let miss_reqs = dverifier
-        .prepare_bucket_lookups(&dmap, 0, DiscoveryTag::from_bytes([0xfe; 32]))
+        .prepare_bucket_lookups(&dmap, 0, [0xfe; 16])
         .unwrap();
     assert_eq!(miss_reqs.len(), pending_reqs.len());
     let dummy_reqs = dverifier.prepare_dummy_bucket_lookups(&dmap, 0).unwrap();
@@ -1087,11 +1084,15 @@ fn mock_pir_client_verifiers_pki_and_discovery_roundtrip() {
         .map(|(p, r)| (p.public_setup.as_slice(), r.as_slice()))
         .collect();
     let mut found = dverifier
-        .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag)
+        .complete_bucket_lookups(&pending_reqs, &reply_refs, target_lookup, |_| {
+            *target_tag.as_bytes()
+        })
         .unwrap();
     assert_eq!(found.len(), 4);
     let spilled = dverifier
-        .verify_and_scan_spill_file(&ep_desc, &built.spill_bytes, target_tag)
+        .verify_and_scan_spill_file(&ep_desc, &built.spill_bytes, target_lookup, |_| {
+            *target_tag.as_bytes()
+        })
         .unwrap();
     assert_eq!(spilled.len(), 4);
     found.extend(spilled);
@@ -1282,14 +1283,21 @@ fn priority2_spill_stress_chunks_rank_change_tag_profile_and_redaction() {
         .validate_invariants_for_profile(MOCK_PROFILE_ID)
         .is_ok());
 
-    // PIR-H7 (Option 5A): Self-change tag derivation.
-    let ck = derive_change_tag_key(&[0x91; 32]);
-    let ct0 = self_change_tag(&genesis, &ck, 0);
-    let ct1 = self_change_tag(&genesis, &ck, 1);
-    let ct0_other_gen = self_change_tag(&[0x43; 32], &ck, 0);
-    assert_eq!(ct0, self_change_tag(&genesis, &ck, 0));
-    assert_ne!(ct0, ct1);
-    assert_ne!(ct0, ct0_other_gen);
+    let ck = [0x91u8; 32];
+    let cmx = [0x04; 32];
+    let cl0 = delivery_tags::Sequence::Change.lookup(&genesis, &ck, 0);
+    let ct0 = DiscoveryTag::from_bytes(delivery_tags::Sequence::Change.tag(&genesis, &ck, 0, &cmx));
+    let ct1 = DiscoveryTag::from_bytes(delivery_tags::Sequence::Change.tag(&genesis, &ck, 1, &cmx));
+    let ct0_other_cmx = DiscoveryTag::from_bytes(delivery_tags::Sequence::Change.tag(
+        &genesis,
+        &ck,
+        0,
+        &[0x05; 32],
+    ));
+    assert_eq!(ct0.lookup(), cl0);
+    assert_eq!(ct0.lookup(), ct0_other_cmx.lookup());
+    assert_ne!(ct0, ct0_other_cmx);
+    assert_ne!(ct0.lookup(), ct1.lookup());
 
     // PIR-H9 (Option 7A): Sorted 36-byte rank index lookup.
     let d_a = KeyDigest::from_bytes([0x01; 32]);
@@ -1604,7 +1612,9 @@ fn native_p8_roundtrip_pki_and_discovery() {
     .unwrap();
 
     let dverifier = DiscoveryScanVerifier::new(genesis, engine);
-    let dpending = dverifier.prepare_bucket_lookups(&dmap, 0, tag).unwrap();
+    let dpending = dverifier
+        .prepare_bucket_lookups(&dmap, 0, tag.lookup())
+        .unwrap();
     assert_eq!(dpending.len(), 1);
     let (dhdr, draw_q) =
         parse_discovery_query_frame(&dpending[0].request_frame, dpending[0].session_id()).unwrap();
@@ -1617,8 +1627,171 @@ fn native_p8_roundtrip_pki_and_discovery() {
         .complete_bucket_lookups(
             &dpending,
             &[(&disc_prepared.public_setup, &drep_frame)],
-            tag,
+            tag.lookup(),
+            |_| *tag.as_bytes(),
         )
         .unwrap();
     assert_eq!(found, vec![disc_entry]);
+}
+
+/// Verifies `common` `hybrid-delivery-vectors.json` parity plus end-to-end
+/// 16 B lookup PIR placement/spill and local 32 B `cmx`-bound tag verification.
+#[test]
+fn common_frozen_tag_vectors_and_16b_lookup_pir_roundtrip() {
+    use delivery_tags::Sequence;
+    let d32 = |s: &str| -> [u8; 32] { hex::decode(s).unwrap().try_into().unwrap() };
+
+    let genesis = d32("382c4a332661c7ed0671f32a34d724619f086c61873bce7c99859dd9920aa605");
+    let secret = d32("0303030303030303030303030303030303030303030303030303030303030303");
+    let cmx = d32("0404040404040404040404040404040404040404040404040404040404040404");
+
+    // Frozen channel_secret, change[0..2], channel[0..2] plus key_digest / first_tag_from_raw parity.
+    let ek = make_valid_ek(42);
+    let kd = ek.digest(&genesis);
+    assert_eq!(
+        kd.as_bytes(),
+        &delivery_tags::key_digest(&genesis, ek.as_bytes())
+    );
+    assert_ne!(
+        delivery_tags::first_tag_from_raw(&genesis, &[0x33; 43], ek.as_bytes()),
+        delivery_tags::first_tag_from_raw(&[0xff; 32], &[0x33; 43], ek.as_bytes())
+    );
+    assert_eq!(
+        delivery_tags::channel_secret(&d32(
+            "30f07f0088013c5f0e2ea3b38d1e8534ea94d42930f2d6a3498c9872519faa4f"
+        )),
+        d32("d8d7d7a6724bf468a88213fd790e2268277b5616800298e29e48d7ec49e36db2")
+    );
+    let change_0 = DiscoveryTag::from_bytes(Sequence::Change.tag(&genesis, &secret, 0, &cmx));
+    let chan_1 = DiscoveryTag::from_bytes(Sequence::Channel.tag(&genesis, &secret, 1, &cmx));
+    for (actual, expected) in [
+        (
+            *change_0.as_bytes(),
+            "b36dabb1ac03f7925b903c823ec52c056009064bb7f81745aea1876b06709e05",
+        ),
+        (
+            Sequence::Change.tag(&genesis, &secret, 1u64 << 40, &cmx),
+            "4b3d6da04a1ad29d9294429e788c2a2221b8d195803f5217cebae31fe0965693",
+        ),
+        (
+            *chan_1.as_bytes(),
+            "9f8eafca1b790eb6e8156ad9a95584ed1a82d71ff6380603a9064db989acb3d6",
+        ),
+        (
+            Sequence::Channel.tag(&genesis, &secret, 1u64 << 40, &cmx),
+            "6f4b91a4a1614646c05d92bdab3ac3f9760853296f1cf7126ea7ef7ab566f710",
+        ),
+    ] {
+        assert_eq!(hex::encode(actual), expected);
+    }
+
+    // 16 B lookup PIR + K=4 per-lookup spill cap + local 32 B cmx verification rejecting spoofs.
+    let mut genuine_change = make_discovery_entry(0x10, 500, 0, 0);
+    (genuine_change.cmx, genuine_change.tag) = (cmx, change_0);
+    let mut spoof_change = make_discovery_entry(0x11, 500, 1, 0);
+    (spoof_change.cmx, spoof_change.tag) = ([0x99; 32], change_0);
+    let mut entries = vec![genuine_change.clone(), spoof_change];
+    for i in 0..4u32 {
+        let mut spoof = make_discovery_entry(0x20 + i as u8, 501, i, 0);
+        let mut t = *chan_1.as_bytes();
+        t[31] ^= (i + 1) as u8;
+        (spoof.cmx, spoof.tag) = ([0xa0 + i as u8; 32], DiscoveryTag::from_bytes(t));
+        entries.push(spoof);
+    }
+    let mut genuine_chan = make_discovery_entry(0x30, 501, 4, 0);
+    (genuine_chan.cmx, genuine_chan.tag) = (cmx, chan_1);
+    entries.push(genuine_chan.clone());
+
+    let built = build_discovery_scope_tables(&genesis, 0, &entries).unwrap();
+    assert_eq!((built.pir_entries_count, built.spill_entries.len()), (6, 1));
+
+    let backend = MockPirBackend::discovery(genesis);
+    let mut preps = Vec::new();
+    let mut descs = Vec::new();
+    for s in &built.segments {
+        let p = backend
+            .prepare_discovery_table(&s.rows, &s.row_counts)
+            .unwrap();
+        descs.push(
+            DiscoverySegmentDescriptor::new(
+                &genesis,
+                0,
+                s.bucket,
+                s.segment,
+                s.seed,
+                s.entries_count,
+                p.rows_sha256,
+                p.public_sha256,
+            )
+            .unwrap(),
+        );
+        preps.push(p);
+    }
+    let ep = DiscoveryEpochDescriptor::new(
+        &genesis,
+        0,
+        500,
+        501,
+        501,
+        entries.len() as u32,
+        built.pir_entries_count,
+        1,
+        built.spill_sha256,
+        built.n_buckets,
+        built.scope_seed,
+        descs,
+    )
+    .unwrap();
+    let dmap = DiscoveryMapDocument::new(DiscoveryMapDocumentParams {
+        genesis_hash: genesis,
+        activation_height: 500,
+        anchor_height: 501,
+        anchor_hash: [0x77; 32],
+        total_entries_count: entries.len() as u64,
+        running_hash: [0x88; 32],
+        epochs: vec![ep.clone()],
+    })
+    .unwrap();
+
+    let verifier = DiscoveryScanVerifier::new(genesis, backend.clone());
+    let pool = QueryScratchPool::new(1).unwrap();
+    let mut scratch = pool.try_acquire().unwrap();
+    let change_lookup = Sequence::Change.lookup(&genesis, &secret, 0);
+    let pending = verifier
+        .prepare_bucket_lookups(&dmap, 0, change_lookup)
+        .unwrap();
+    let replies: Vec<Vec<u8>> = pending
+        .iter()
+        .zip(&preps)
+        .map(|(req, p)| {
+            let (hdr, raw_q) =
+                parse_discovery_query_frame(&req.request_frame, req.session_id()).unwrap();
+            let raw_rep = backend
+                .evaluate_query(&p.data, raw_q, scratch.as_mut_slice())
+                .unwrap();
+            encode_discovery_reply_frame(&hdr, &raw_rep).unwrap()
+        })
+        .collect();
+    let pairs: Vec<(&[u8], &[u8])> = preps
+        .iter()
+        .zip(&replies)
+        .map(|(p, r)| (p.public_setup.as_slice(), r.as_slice()))
+        .collect();
+    // Client API enforces full 32 B cmx-bound tag verification and drops spoofed candidates.
+    let verified = verifier
+        .complete_bucket_lookups(&pending, &pairs, change_lookup, |cmx| {
+            Sequence::Change.tag(&genesis, &secret, 0, cmx)
+        })
+        .unwrap();
+    assert_eq!(verified, vec![genuine_change]);
+
+    let spill_verified = verifier
+        .verify_and_scan_spill_file(
+            &ep,
+            &built.spill_bytes,
+            Sequence::Channel.lookup(&genesis, &secret, 1),
+            |cmx| Sequence::Channel.tag(&genesis, &secret, 1, cmx),
+        )
+        .unwrap();
+    assert_eq!(spill_verified, vec![genuine_chan]);
 }
