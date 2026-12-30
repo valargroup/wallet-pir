@@ -119,7 +119,7 @@ pub async fn run<E: PublisherExecutor + IngestionExecutor>(
         EnhanceJournal::open(&config.data_dir)?,
         application::CanonicalSource {
             rpc,
-            prevouts: Prevouts::new(config.prevout_cache_outputs),
+            prevouts: std::sync::Arc::new(Prevouts::new(config.prevout_cache_outputs)),
         },
         serving,
         shutdown,
