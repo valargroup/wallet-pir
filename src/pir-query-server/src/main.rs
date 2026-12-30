@@ -61,7 +61,9 @@ const PRODUCTS: &[&str] = &[
     #[cfg(feature = "recovery-witness")]
     "recovery_witness",
     #[cfg(feature = "ironwood")]
-    "ironwood",
+    "registry",
+    #[cfg(feature = "ironwood")]
+    "discovery",
 ];
 const BACKENDS: &[&str] = &[
     #[cfg(feature = "cuda")]

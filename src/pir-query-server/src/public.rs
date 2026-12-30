@@ -161,17 +161,28 @@ pub fn receiver() -> Mount {
     }
 }
 
-/// Ironwood owns its canonical `/registry/v1` and `/discovery/v1` wallet namespaces.
+/// PKI Registry owns its canonical `/registry/v1` wallet namespace.
 #[cfg(feature = "ironwood")]
-pub fn ironwood() -> Mount {
+pub fn registry() -> Mount {
     Mount {
-        product: "ironwood",
+        product: "registry",
         paths: vec![
             "/registry/v1/map".into(),
             "/registry/v1/map/chunks/*operation".into(),
             "/registry/v1/rank/*operation".into(),
             "/registry/v1/public/*operation".into(),
             "/registry/v1/query".into(),
+        ],
+        slot: Slot::default(),
+    }
+}
+
+/// Payment Discovery owns its canonical `/discovery/v1` wallet namespace.
+#[cfg(feature = "ironwood")]
+pub fn discovery() -> Mount {
+    Mount {
+        product: "discovery",
+        paths: vec![
             "/discovery/v1/map".into(),
             "/discovery/v1/map/chunks/*operation".into(),
             "/discovery/v1/setup/*operation".into(),

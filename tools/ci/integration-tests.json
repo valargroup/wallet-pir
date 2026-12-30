@@ -69,7 +69,8 @@
       "wallet_continuation",
       "wallet_recut",
       "wallet_sync",
-      "receiver_http"
+      "receiver_http",
+      "ironwood_http"
     ]
   },
   "pir-publisher": {

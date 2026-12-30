@@ -124,6 +124,7 @@ ironwood = [
     "dep:ironwood-shared",
     "dep:pir-control",
     "dep:pir-observability",
+    "dep:pir-publication",
     "dep:hex",
 ]
 # Transparent history and transaction-detail serving compile independently.

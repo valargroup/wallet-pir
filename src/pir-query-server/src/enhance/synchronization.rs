@@ -1,11 +1,12 @@
 //! Enhance-owned replay floors and authority over the shared HTTPS transport.
+use crate::publisher_sync::{discover_origin, open_source, validate_origin, RemoteObjectClient};
 use enhance_shared::{
     protocol::{digest, Manifest},
     publication::{
         AuthorityRequest, AuthorityResponse, Current, Inventory, Object, METADATA_LIMIT, PREFIX,
     },
 };
-use pir_publication::{ObjectCache, VerifiedObjectFile};
+use pir_publication::VerifiedObjectFile;
 use pir_sync_manager::HttpsSource;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -210,44 +211,30 @@ pub struct Config {
 
 impl Config {
     pub fn source(&self, budget: u64) -> Result<HttpsSource, Error> {
-        let roots = self
-            .trusted_ca
-            .as_ref()
-            .map(|path| {
-                reqwest::Certificate::from_pem(&fs::read(path)?)
-                    .map_err(|e| std::io::Error::other(e.to_string()))
-            })
-            .transpose()?
-            .into_iter()
-            .collect::<Vec<_>>();
-        HttpsSource::new(&self.publisher_origin, PREFIX, budget, &roots)
+        open_source(
+            &self.publisher_origin,
+            self.trusted_ca.as_deref(),
+            PREFIX,
+            budget,
+        )
     }
 
     /// Check the publisher's service discovery before any Enhance state is
     /// opened. Uses the configured origin and trust roots; nothing is cached.
     pub async fn discover(&self) -> Result<(), Error> {
-        self.source(0)?.discover().await?;
-        Ok(())
+        discover_origin(&self.publisher_origin, self.trusted_ca.as_deref(), PREFIX).await
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        if self.download_budget_bytes < METADATA_LIMIT * 3 || self.cache_limit_bytes == 0 {
-            return Err("Enhance transfer and cache budgets are too small".into());
-        }
-        if self
-            .trusted_ca
-            .as_ref()
-            .is_some_and(|path| !path.is_absolute())
-        {
-            return Err("Enhance trusted CA path must be absolute".into());
-        }
-        HttpsSource::new(
+        validate_origin(
             &self.publisher_origin,
+            self.trusted_ca.as_deref(),
             PREFIX,
             self.download_budget_bytes,
-            &[],
+            self.cache_limit_bytes,
+            METADATA_LIMIT * 3,
+            1,
         )
-        .map(drop)
     }
 }
 
@@ -538,11 +525,8 @@ impl Lease {
 
 pub struct Client {
     pub safety: Safety,
-    source: HttpsSource,
+    remote: RemoteObjectClient,
     root: PathBuf,
-    /// Verified publication objects; holding one confers no authority.
-    cache: ObjectCache,
-    cache_limit: u64,
 }
 
 impl Client {
@@ -550,10 +534,15 @@ impl Client {
         remove_digest_part_transfers(&root.join("objects"))?;
         Ok(Self {
             safety,
-            source: config.source(config.download_budget_bytes)?,
+            remote: RemoteObjectClient::open(
+                root.join("objects"),
+                &config.publisher_origin,
+                config.trusted_ca.as_deref(),
+                PREFIX,
+                config.download_budget_bytes,
+                config.cache_limit_bytes,
+            )?,
             root: root.into(),
-            cache: ObjectCache::open(root.join("objects"))?,
-            cache_limit: config.cache_limit_bytes,
         })
     }
 
@@ -561,19 +550,14 @@ impl Client {
     /// before any product request, then a fresh download budget. A confirmed
     /// version mismatch is returned as a typed [`pir_sync_manager::DiscoveryError`].
     pub async fn begin(&mut self) -> Result<(), Error> {
-        self.source.discover().await?;
-        self.source.reset_budget();
-        Ok(())
+        self.remote.begin().await
     }
     pub fn root(&self) -> &Path {
         &self.root
     }
 
     async fn metadata(&mut self, suffix: &str, body: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
-        let mut response = match body {
-            Some(body) => self.source.post_json(suffix, body).await?,
-            None => self.source.request(suffix, None).await?,
-        };
+        let mut response = self.remote.request(suffix, None, body).await?;
         if !response.status().is_success() {
             let status = response.status();
             response.discard().await?;
@@ -650,23 +634,14 @@ impl Client {
     /// still retained exceed the cache budget. Downloaded bytes confer no
     /// authority.
     pub fn collect(&self, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
-        self.cache.collect_unreferenced(keep)?;
-        if self.cache.occupied_bytes()? > self.cache_limit {
-            return Err("Enhance cache capacity reached".into());
-        }
-        Ok(())
+        self.remote.collect(keep)
     }
 
     /// The verified cached path of `object`, downloading it within the cache
     /// budget when it is absent. A cached file whose bytes differ is replaced.
     pub async fn object(&mut self, object: &Object) -> Result<VerifiedObjectFile, Error> {
         object.validate()?;
-        pir_sync_manager::objects::ObjectFetcher::new(&mut self.source, &self.cache)
-            .with_corruption(pir_sync_manager::objects::CorruptionPolicy::ReplaceFile)
-            .with_cache_limit(self.cache_limit)
-            .fetch(&object.reference())
-            .await
-            .map(|fetched| fetched.file)
+        self.remote.fetch_object(&object.reference()).await
     }
 }
 

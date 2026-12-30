@@ -2,9 +2,13 @@
 //! Payment Discovery PIR (`/discovery/v1`, `ironwood-discovery-pir/v1`, bucket-row
 //! segments) mounted inside `pir-query-server`.
 
+#[path = "../support/status_tls.rs"]
+mod tls_support;
+
 use ironwood_shared::store::{
     DiscoveryPublishInput, DiscoverySpanInput, DiscoverySpanPublish, IronwoodPublicationStore,
-    RegistryPublishInput, RegistryTableInput,
+    RegistryPublishInput, RegistryTableInput, DISCOVERY_DISTRIBUTION_PREFIX,
+    REGISTRY_DISTRIBUTION_PREFIX,
 };
 use ironwood_shared::{
     build_discovery_scope_tables, encode_data_row, running_hash_initial, sha256_bytes,
@@ -17,7 +21,7 @@ use ironwood_shared::{
     ML_KEM_1024_POLY_BYTES, P8_PUBLIC_SETUP_BYTES, P8_QUERY_REPLY_BYTES, P8_QUERY_REQUEST_BYTES,
     ROW_BYTES, TABLE_BYTES,
 };
-use pir_query_server::ironwood::IronwoodHost;
+use pir_query_server::ironwood::{IronwoodHost, IronwoodRemoteSync, SynchronizationConfig};
 use reqwest::StatusCode;
 
 const TEST_GENESIS: [u8; 32] = [0x55u8; 32];
@@ -109,10 +113,25 @@ fn commit_registry_fixture(
     eks: &[EncapsulationKey],
     anchor_height: u32,
 ) -> ironwood_shared::store::StoredRegistryPublication {
-    let rows = build_registry_table_bytes(eks);
-    let rows_sha256 = sha256_bytes(&rows);
     let entries_count = eks.len() as u32;
-    let state = TableState::from_geometry(entries_count, None, anchor_height).unwrap();
+    let rows = if eks.is_empty() {
+        Vec::new()
+    } else {
+        build_registry_table_bytes(eks)
+    };
+    let tables = if eks.is_empty() {
+        Vec::new()
+    } else {
+        let rows_sha256 = sha256_bytes(&rows);
+        let state = TableState::from_geometry(entries_count, None, anchor_height).unwrap();
+        vec![RegistryTableInput {
+            table_index: 0,
+            entries_count,
+            state,
+            rows_bytes: &rows,
+            rows_sha256,
+        }]
+    };
     store
         .commit_registry_publication(
             reg_engine,
@@ -123,14 +142,12 @@ fn commit_registry_fixture(
                 anchor_height,
                 anchor_hash: block_hash(anchor_height),
                 total_entries_count: u64::from(entries_count),
-                running_hash: sha256_bytes(&anchor_height.to_le_bytes()),
-                tables: vec![RegistryTableInput {
-                    table_index: 0,
-                    entries_count,
-                    state,
-                    rows_bytes: &rows,
-                    rows_sha256,
-                }],
+                running_hash: if eks.is_empty() {
+                    running_hash_initial()
+                } else {
+                    sha256_bytes(&anchor_height.to_le_bytes())
+                },
+                tables,
             },
         )
         .unwrap()
@@ -239,9 +256,14 @@ async fn registry_and_discovery_full_http_round_trips() {
     let host = IronwoodHost::new(store, reg_engine.clone(), disc_engine.clone(), 4).unwrap();
     assert!(host.is_ready());
 
-    let mount = pir_query_server::public::ironwood();
-    mount.slot.install(host.router());
-    let shared = pir_query_server::public::router(&[mount]).unwrap();
+    let (reg_mount, disc_mount) = (
+        pir_query_server::public::registry(),
+        pir_query_server::public::discovery(),
+    );
+    let router = host.router();
+    reg_mount.slot.install(router.clone());
+    disc_mount.slot.install(router);
+    let shared = pir_query_server::public::router(&[reg_mount, disc_mount]).unwrap();
     let server = serve_router(shared).await;
     let client = reqwest::Client::new();
     let trusted_tip = anchor_height + CONFIRMATION_DEPTH_BLOCKS;
@@ -474,12 +496,12 @@ async fn registry_and_discovery_full_http_round_trips() {
 
     let disc_verifier = DiscoveryScanVerifier::new(TEST_GENESIS, disc_engine);
     let pending_reqs = disc_verifier
-        .prepare_bucket_lookups(&disc_map, 0, target_tag)
+        .prepare_bucket_lookups(&disc_map, 0, target_tag.lookup())
         .unwrap();
     assert_eq!(pending_reqs.len(), 1);
     // Miss and dummy lookups emit the exact same number of segment queries and wire sizes.
     let miss_reqs = disc_verifier
-        .prepare_bucket_lookups(&disc_map, 0, DiscoveryTag::from_bytes([0xFE; 32]))
+        .prepare_bucket_lookups(&disc_map, 0, [0xfe; 16])
         .unwrap();
     let dummy_reqs = disc_verifier
         .prepare_dummy_bucket_lookups(&disc_map, 0)
@@ -524,7 +546,9 @@ async fn registry_and_discovery_full_http_round_trips() {
         .map(|(s, r)| (s.as_ref(), r.as_ref()))
         .collect();
     let mut matches = disc_verifier
-        .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag)
+        .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag.lookup(), |_| {
+            *target_tag.as_bytes()
+        })
         .unwrap();
     assert_eq!(matches.len(), 4);
 
@@ -543,7 +567,12 @@ async fn registry_and_discovery_full_http_round_trips() {
     let spill_bytes = spill_resp.bytes().await.unwrap();
     assert_eq!(spill_bytes.len(), 4 * (DISCOVERY_ENTRY_BYTES as usize));
     let spill_matches = disc_verifier
-        .verify_and_scan_spill_file(&disc_map.epochs[0], &spill_bytes, target_tag)
+        .verify_and_scan_spill_file(
+            &disc_map.epochs[0],
+            &spill_bytes,
+            target_tag.lookup(),
+            |_| *target_tag.as_bytes(),
+        )
         .unwrap();
     assert_eq!(spill_matches.len(), 4);
     assert_eq!(
@@ -891,5 +920,367 @@ fn host_rejects_mismatched_map_profile() {
     assert!(
         err.to_string().contains("profile"),
         "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn independent_mounts_and_remote_https_sync_with_tamper_rejection() {
+    use axum::extract::{Path as AxumPath, State};
+    use axum::http::{header, HeaderMap, HeaderValue};
+    use axum::response::IntoResponse;
+    use axum::{routing::get, Router};
+    use std::path::PathBuf;
+
+    let (pub_reg, pub_disc, qs_reg, qs_disc) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (reg_engine, disc_engine) = build_engines(false);
+    let eks = vec![make_valid_ek(101), make_valid_ek(202)];
+    let target_tag = DiscoveryTag::from_bytes([0x99u8; 32]);
+    let disc_entries = vec![make_discovery_entry(
+        target_tag,
+        1,
+        TEST_ACTIVATION,
+        1,
+        0,
+        10,
+    )];
+    commit_registry_fixture(
+        &mut IronwoodPublicationStore::open(pub_reg.path()).unwrap(),
+        &reg_engine,
+        &eks,
+        TEST_ACTIVATION,
+    );
+    commit_discovery_fixture(
+        &mut IronwoodPublicationStore::open(pub_disc.path()).unwrap(),
+        &disc_engine,
+        &disc_entries,
+        TEST_ACTIVATION,
+    );
+
+    async fn serve_state(State(root): State<PathBuf>, hdrs: HeaderMap) -> impl IntoResponse {
+        let bytes = IronwoodPublicationStore::read_state_json_from_root(&root)
+            .unwrap()
+            .unwrap();
+        let etag = format!("\"{}\"", hex::encode(sha256_bytes(&bytes)));
+        let hdr = [(header::ETAG, HeaderValue::from_str(&etag).unwrap())];
+        if hdrs
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == etag)
+        {
+            return (axum::http::StatusCode::NOT_MODIFIED, hdr, Vec::new());
+        }
+        (axum::http::StatusCode::OK, hdr, bytes)
+    }
+    async fn serve_obj(
+        State(root): State<PathBuf>,
+        AxumPath(s): AxumPath<String>,
+    ) -> impl IntoResponse {
+        match IronwoodPublicationStore::read_retained_object_from_root(&root, &s) {
+            Ok(b) => (axum::http::StatusCode::OK, b),
+            Err(_) => (axum::http::StatusCode::NOT_FOUND, Vec::new()),
+        }
+    }
+    let disc_json = serde_json::json!({
+        "service": "pir-publisher",
+        "version": pir_sync_manager::service_discovery::version().to_string(),
+    })
+    .to_string();
+    let pub_app = Router::new()
+        .route(
+            pir_sync_manager::service_discovery::PATH,
+            get(move || async move { ([(header::CONTENT_TYPE, "application/json")], disc_json) }),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    &format!("{REGISTRY_DISTRIBUTION_PREFIX}state"),
+                    get(serve_state),
+                )
+                .route(
+                    &format!("{REGISTRY_DISTRIBUTION_PREFIX}objects/:sha256"),
+                    get(serve_obj),
+                )
+                .with_state(pub_reg.path().to_path_buf()),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    &format!("{DISCOVERY_DISTRIBUTION_PREFIX}state"),
+                    get(serve_state),
+                )
+                .route(
+                    &format!("{DISCOVERY_DISTRIBUTION_PREFIX}objects/:sha256"),
+                    get(serve_obj),
+                )
+                .with_state(pub_disc.path().to_path_buf()),
+        );
+    let pub_srv = serve_router(pub_app).await;
+    let tls = tls_support::Tls::start(&pub_srv.origin).await;
+
+    let reg_host = IronwoodHost::new_registry_only(
+        IronwoodPublicationStore::open(qs_reg.path()).unwrap(),
+        reg_engine.clone(),
+        2,
+    )
+    .unwrap();
+    let disc_host = IronwoodHost::new_discovery_only(
+        IronwoodPublicationStore::open(qs_disc.path()).unwrap(),
+        disc_engine.clone(),
+        2,
+    )
+    .unwrap();
+    let sync_cfg = SynchronizationConfig {
+        publisher_origin: tls.origin.clone(),
+        trusted_ca: Some(tls.certificate.clone()),
+        download_budget_bytes: 512 << 20,
+        cache_limit_bytes: 1 << 30,
+    };
+    let mut reg_sync =
+        IronwoodRemoteSync::new(PirDomain::Registry, qs_reg.path(), &sync_cfg).unwrap();
+    let mut disc_sync =
+        IronwoodRemoteSync::new(PirDomain::Discovery, qs_disc.path(), &sync_cfg).unwrap();
+
+    // Tampered object fails SHA-256 verification and keeps host unready.
+    std::fs::write(&tls.control, "corrupt").unwrap();
+    assert!(reg_sync.sync_once(&reg_host).await.is_err() && !reg_host.is_ready());
+
+    // Clean HTTPS sync advances both hosts; second poll returns Ok(false) via 304.
+    std::fs::write(&tls.control, "").unwrap();
+    assert!(reg_sync.sync_once(&reg_host).await.unwrap() && reg_host.is_ready());
+    assert!(!reg_sync.sync_once(&reg_host).await.unwrap());
+    assert!(disc_sync.sync_once(&disc_host).await.unwrap() && disc_host.is_ready());
+    assert!(!disc_sync.sync_once(&disc_host).await.unwrap());
+
+    // Registry-only mount serves /registry/v1/map and returns 404 for /discovery/v1/map (and vice versa).
+    let client = reqwest::Client::new();
+    let rm = pir_query_server::public::registry();
+    rm.slot.install(reg_host.router());
+    let reg_srv = serve_router(pir_query_server::public::router(&[rm]).unwrap()).await;
+    assert_eq!(
+        client
+            .get(format!("{}/registry/v1/map", reg_srv.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{}/discovery/v1/map", reg_srv.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let dm = pir_query_server::public::discovery();
+    dm.slot.install(disc_host.router());
+    let disc_srv = serve_router(pir_query_server::public::router(&[dm]).unwrap()).await;
+    assert_eq!(
+        client
+            .get(format!("{}/discovery/v1/map", disc_srv.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{}/registry/v1/map", disc_srv.origin))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn remote_sync_handles_empty_registry_and_converges_across_download_budgets() {
+    use axum::extract::{Path as AxumPath, State};
+    use axum::http::{header, HeaderMap, HeaderValue};
+    use axum::response::IntoResponse;
+    use axum::{routing::get, Router};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    let (pub_reg, qs_reg) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (reg_engine, _) = build_engines(false);
+
+    // Publish an empty Registry (0-byte rank index) first.
+    {
+        let mut pub_store = IronwoodPublicationStore::open(pub_reg.path()).unwrap();
+        commit_registry_fixture(&mut pub_store, &reg_engine, &[], TEST_ACTIVATION);
+    }
+
+    type FetchCounts = Arc<Mutex<BTreeMap<String, usize>>>;
+    let obj_fetches: FetchCounts = Arc::new(Mutex::new(BTreeMap::new()));
+    async fn serve_state(State(root): State<PathBuf>, hdrs: HeaderMap) -> impl IntoResponse {
+        let bytes = IronwoodPublicationStore::read_state_json_from_root(&root)
+            .unwrap()
+            .unwrap();
+        let etag = format!("\"{}\"", hex::encode(sha256_bytes(&bytes)));
+        let hdr = [(header::ETAG, HeaderValue::from_str(&etag).unwrap())];
+        if hdrs
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == etag)
+        {
+            return (axum::http::StatusCode::NOT_MODIFIED, hdr, Vec::new());
+        }
+        (axum::http::StatusCode::OK, hdr, bytes)
+    }
+    async fn serve_obj_counted(
+        State((root, counts)): State<(PathBuf, FetchCounts)>,
+        AxumPath(s): AxumPath<String>,
+    ) -> impl IntoResponse {
+        *counts.lock().unwrap().entry(s.clone()).or_default() += 1;
+        match IronwoodPublicationStore::read_retained_object_from_root(&root, &s) {
+            Ok(b) => (axum::http::StatusCode::OK, b),
+            Err(_) => (axum::http::StatusCode::NOT_FOUND, Vec::new()),
+        }
+    }
+    let disc_json = serde_json::json!({
+        "service": "pir-publisher",
+        "version": pir_sync_manager::service_discovery::version().to_string(),
+    })
+    .to_string();
+    let pub_app = Router::new()
+        .route(
+            pir_sync_manager::service_discovery::PATH,
+            get(move || async move { ([(header::CONTENT_TYPE, "application/json")], disc_json) }),
+        )
+        .route(
+            &format!("{REGISTRY_DISTRIBUTION_PREFIX}state"),
+            get(serve_state).with_state(pub_reg.path().to_path_buf()),
+        )
+        .route(
+            &format!("{REGISTRY_DISTRIBUTION_PREFIX}objects/:sha256"),
+            get(serve_obj_counted).with_state((pub_reg.path().to_path_buf(), obj_fetches.clone())),
+        );
+    let pub_srv = serve_router(pub_app).await;
+    let tls = tls_support::Tls::start(&pub_srv.origin).await;
+
+    let reg_host = IronwoodHost::new_registry_only(
+        IronwoodPublicationStore::open(qs_reg.path()).unwrap(),
+        reg_engine.clone(),
+        2,
+    )
+    .unwrap();
+    let mut reg_sync = IronwoodRemoteSync::new(
+        PirDomain::Registry,
+        qs_reg.path(),
+        &SynchronizationConfig {
+            publisher_origin: tls.origin.clone(),
+            trusted_ca: Some(tls.certificate.clone()),
+            download_budget_bytes: 512 << 20,
+            cache_limit_bytes: 1 << 30,
+        },
+    )
+    .unwrap();
+
+    // Empty Registry syncs and becomes ready.
+    assert!(reg_sync.sync_once(&reg_host).await.unwrap());
+    assert!(reg_host.is_ready());
+
+    // Publish a non-empty Registry whose total object bytes exceed one download budget.
+    let populated_refs = {
+        let mut pub_store = IronwoodPublicationStore::open(pub_reg.path()).unwrap();
+        let eks = vec![make_valid_ek(101), make_valid_ek(202)];
+        let pub_rec =
+            commit_registry_fixture(&mut pub_store, &reg_engine, &eks, TEST_ACTIVATION + 4);
+        pub_rec.object_references()
+    };
+    let max_single = populated_refs.iter().map(|r| r.bytes).max().unwrap();
+    let total_bytes: u64 = populated_refs.iter().map(|r| r.bytes).sum();
+    assert!(
+        total_bytes > max_single,
+        "test requires multi-object publication"
+    );
+    let state_len = IronwoodPublicationStore::read_state_json_from_root(pub_reg.path())
+        .unwrap()
+        .unwrap()
+        .len() as u64;
+    // Budget fits state + at least one largest object, but not the whole publication in one pass.
+    let tight_budget = state_len + max_single + 256;
+    assert!(tight_budget < state_len + total_bytes);
+    obj_fetches.lock().unwrap().clear();
+
+    let mut budgeted_sync = IronwoodRemoteSync::new(
+        PirDomain::Registry,
+        qs_reg.path(),
+        &SynchronizationConfig {
+            publisher_origin: tls.origin.clone(),
+            trusted_ca: Some(tls.certificate.clone()),
+            download_budget_bytes: tight_budget,
+            cache_limit_bytes: 1 << 30,
+        },
+    )
+    .unwrap();
+
+    let objects_before: std::collections::BTreeSet<_> =
+        std::fs::read_dir(qs_reg.path().join("objects"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+
+    // Pass 1 must exhaust budget without installing orphaned files into `objects/`.
+    assert!(budgeted_sync.sync_once(&reg_host).await.is_err());
+    let objects_after_pass1: std::collections::BTreeSet<_> =
+        std::fs::read_dir(qs_reg.path().join("objects"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+    assert_eq!(objects_before, objects_after_pass1);
+    // Complete staged objects in `sync-cache/` (64-hex names, excluding `.part` partials)
+    // must be reused on subsequent passes without re-downloading.
+    let cached_after_pass1: Vec<String> = std::fs::read_dir(qs_reg.path().join("sync-cache"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            (name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())).then_some(name)
+        })
+        .collect();
+    assert!(
+        !cached_after_pass1.is_empty(),
+        "pass 1 should stage at least one verified object in sync-cache"
+    );
+
+    // Subsequent passes converge using cached staging files without re-downloading completed objects.
+    let mut converged = false;
+    for _ in 0..8 {
+        if let Ok(true) = budgeted_sync.sync_once(&reg_host).await {
+            converged = true;
+            break;
+        }
+    }
+    assert!(converged, "budgeted remote sync failed to converge");
+    assert!(reg_host.is_ready());
+    let counts = obj_fetches.lock().unwrap();
+    for digest in &cached_after_pass1 {
+        assert_eq!(
+            counts.get(digest).copied(),
+            Some(1),
+            "cached digest {digest} was re-downloaded across passes"
+        );
+    }
+    let cache_leftovers: Vec<_> = std::fs::read_dir(qs_reg.path().join("sync-cache"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .collect();
+    assert!(
+        cache_leftovers.is_empty(),
+        "staging cache should be drained after activation"
     );
 }

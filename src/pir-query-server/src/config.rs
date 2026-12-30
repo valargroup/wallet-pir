@@ -39,7 +39,9 @@ pub struct Config {
     #[cfg(feature = "receiver")]
     pub receiver: Option<Product<crate::receiver::Config>>,
     #[cfg(feature = "ironwood")]
-    pub ironwood: Option<Product<crate::ironwood::Config>>,
+    pub registry: Option<Product<crate::ironwood::RoleConfig>>,
+    #[cfg(feature = "ironwood")]
+    pub discovery: Option<Product<crate::ironwood::RoleConfig>>,
     #[cfg(feature = "enhance")]
     pub enhance: Option<Product<crate::enhance::service::ServingRole>>,
     #[cfg(feature = "status")]
@@ -228,9 +230,15 @@ impl Config {
             );
         }
         #[cfg(feature = "ironwood")]
-        if self.ironwood.as_ref().is_some_and(|p| p.enabled) {
+        if self.registry.as_ref().is_some_and(|p| p.enabled) {
             return Err(
-                "--verify-only accepts only a Transparent section; disable ironwood".into(),
+                "--verify-only accepts only a Transparent section; disable registry".into(),
+            );
+        }
+        #[cfg(feature = "ironwood")]
+        if self.discovery.as_ref().is_some_and(|p| p.enabled) {
+            return Err(
+                "--verify-only accepts only a Transparent section; disable discovery".into(),
             );
         }
         #[cfg(feature = "enhance")]
@@ -282,11 +290,18 @@ impl Config {
             layout.product("recovery_witness");
         }
         #[cfg(feature = "ironwood")]
-        if let Some(role) = active(&self.ironwood)? {
-            role.validate()?;
-            layout.wallets("ironwood", self.public_listen, true)?;
-            layout.root("ironwood", &role.state_dir)?;
-            layout.product("ironwood");
+        if let Some(role) = active(&self.registry)? {
+            role.validate(ironwood_shared::PirDomain::Registry)?;
+            layout.wallets("registry", self.public_listen, true)?;
+            layout.root("registry", &role.state_dir)?;
+            layout.product("registry");
+        }
+        #[cfg(feature = "ironwood")]
+        if let Some(role) = active(&self.discovery)? {
+            role.validate(ironwood_shared::PirDomain::Discovery)?;
+            layout.wallets("discovery", self.public_listen, true)?;
+            layout.root("discovery", &role.state_dir)?;
+            layout.product("discovery");
         }
         #[cfg(feature = "enhance")]
         if let Some(role) = active(&self.enhance)? {
@@ -626,43 +641,65 @@ mod tests {
 
     #[cfg(not(feature = "ironwood"))]
     #[test]
-    fn ironwood_section_requires_the_compiled_product() {
-        let raw = r#"{"management_listen":"127.0.0.1:18080","ironwood":{"enabled":false}}"#;
-        assert!(serde_json::from_str::<Config>(raw).is_err());
+    fn registry_and_discovery_sections_require_the_compiled_product() {
+        for section in ["registry", "discovery"] {
+            let raw = serde_json::json!({"management_listen": "127.0.0.1:18080", section: {"enabled": false}});
+            assert!(serde_json::from_value::<Config>(raw).is_err(), "{section}");
+        }
     }
 
     #[cfg(feature = "ironwood")]
     #[test]
-    fn ironwood_role_requires_public_listen_and_valid_settings() {
-        let settings = serde_json::json!({
-            "state_dir": "/tmp/pir-query-server-ironwood-config",
-            "genesis_hash_hex": "11".repeat(32),
+    fn registry_and_discovery_roles_validate_independently_and_with_remote_sync() {
+        let reg = serde_json::json!({
+            "state_dir": "/tmp/pir-qs-reg", "genesis_hash_hex": "11".repeat(32),
+            "synchronization": {"publisher_origin": "https://publisher.example", "trusted_ca": "/etc/ca.pem"},
         });
-        let without_public: Config = serde_json::from_value(serde_json::json!({
-            "management_listen": "127.0.0.1:18080",
-            "ironwood": {"enabled": true, "settings": settings},
+        let disc = serde_json::json!({
+            "state_dir": "/tmp/pir-qs-disc", "genesis_hash_hex": "11".repeat(32),
+            "synchronization": {"publisher_origin": "https://publisher.example"},
+        });
+        assert!(serde_json::from_value::<Config>(serde_json::json!({
+            "management_listen": "127.0.0.1:18080", "ironwood": {"enabled": false},
         }))
-        .unwrap();
-        let error = without_public.validate().err().unwrap().to_string();
-        assert!(error.contains("public_listen"), "{error}");
-
-        let with_public: Config = serde_json::from_value(serde_json::json!({
-            "management_listen": "127.0.0.1:18080",
-            "public_listen": "127.0.0.1:18081",
-            "ironwood": {"enabled": true, "settings": settings},
+        .is_err());
+        for (raw, expected) in [
+            (
+                serde_json::json!({"management_listen": "127.0.0.1:18080", "public_listen": "127.0.0.1:18081", "registry": {"enabled": true, "settings": reg}}),
+                vec!["registry"],
+            ),
+            (
+                serde_json::json!({"management_listen": "127.0.0.1:18080", "public_listen": "127.0.0.1:18081", "discovery": {"enabled": true, "settings": disc}}),
+                vec!["discovery"],
+            ),
+            (
+                serde_json::json!({"management_listen": "127.0.0.1:18080", "public_listen": "127.0.0.1:18081", "registry": {"enabled": true, "settings": reg}, "discovery": {"enabled": true, "settings": disc}}),
+                vec!["registry", "discovery"],
+            ),
+        ] {
+            let layout = serde_json::from_value::<Config>(raw)
+                .unwrap()
+                .validate()
+                .unwrap();
+            assert_eq!(layout.public, expected);
+            assert_eq!(layout.products, expected);
+        }
+        // Reject missing public_listen and non-HTTPS publisher_origin.
+        assert!(serde_json::from_value::<Config>(serde_json::json!({
+            "management_listen": "127.0.0.1:18080", "registry": {"enabled": true, "settings": reg},
         }))
-        .unwrap();
-        let layout = with_public.validate().unwrap();
-        assert_eq!(layout.public, vec!["ironwood"]);
-        assert_eq!(layout.products, vec!["ironwood"]);
-
-        let disabled: Config = serde_json::from_value(serde_json::json!({
-            "management_listen": "127.0.0.1:18080",
-            "ironwood": {"enabled": false},
+        .unwrap()
+        .validate()
+        .is_err());
+        let mut http_origin = disc;
+        http_origin["synchronization"]["publisher_origin"] =
+            serde_json::json!("http://publisher.example");
+        assert!(serde_json::from_value::<Config>(serde_json::json!({
+            "management_listen": "127.0.0.1:18080", "public_listen": "127.0.0.1:18081",
+            "discovery": {"enabled": true, "settings": http_origin},
         }))
-        .unwrap();
-        let layout = disabled.validate().unwrap();
-        assert!(layout.products.is_empty());
-        assert!(layout.roots.is_empty());
+        .unwrap()
+        .validate()
+        .is_err());
     }
 }

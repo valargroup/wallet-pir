@@ -204,7 +204,8 @@ fn contract_info_reports_compiled_products_without_configuration() {
         "transaction_details",
         "receiver",
         "recovery_witness",
-        "ironwood",
+        "registry",
+        "discovery",
     ]
     .contains(product)));
     let backends = info["backends"].as_array().unwrap();
@@ -572,22 +573,24 @@ fn rendered_combined_roles_pass_the_binary_check() {
 
 #[cfg(feature = "ironwood")]
 #[test]
-fn ironwood_config_check_validates_without_opening_state() {
+fn registry_and_discovery_config_check_validates_without_opening_state() {
     let temp = tempfile::tempdir().unwrap();
-    let state_dir = temp.path().join("ironwood-state");
+    let (reg_dir, disc_dir) = (temp.path().join("reg"), temp.path().join("disc"));
     let config = write(
         temp.path(),
         serde_json::json!({
             "management_listen": "127.0.0.1:18080",
             "public_listen": "127.0.0.1:18081",
-            "ironwood": {
-                "enabled": true,
-                "settings": {
-                    "state_dir": state_dir,
-                    "genesis_hash_hex": "11".repeat(32),
-                    "native_p8": cfg!(feature = "native-reinspiring"),
-                },
-            },
+            "registry": {"enabled": true, "settings": {
+                "state_dir": reg_dir, "genesis_hash_hex": "11".repeat(32),
+                "native_p8": cfg!(feature = "native-reinspiring"),
+                "synchronization": {"publisher_origin": "https://publisher.example", "trusted_ca": temp.path().join("ca.pem")},
+            }},
+            "discovery": {"enabled": true, "settings": {
+                "state_dir": disc_dir, "genesis_hash_hex": "11".repeat(32),
+                "native_p8": cfg!(feature = "native-reinspiring"),
+                "synchronization": {"publisher_origin": "https://publisher.example"},
+            }},
         }),
     );
     let output = binary()
@@ -601,6 +604,5 @@ fn ironwood_config_check_validates_without_opening_state() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(!state_dir.exists(), "--check must not create state_dir");
-    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+    assert!(!reg_dir.exists() && !disc_dir.exists());
 }

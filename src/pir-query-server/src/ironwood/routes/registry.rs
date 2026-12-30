@@ -28,6 +28,9 @@ enum RegistryQueryRefusal {
 /// Serves `GET /registry/v1/map` with canonical compact JSON, `X-Map-Sha256`,
 /// and `Cache-Control: no-store`, or `503` while catching up / unpublished.
 pub(super) async fn handle_registry_map(State(host): State<IronwoodHost>) -> Response {
+    let Some(registry_engine) = host.registry_engine.as_ref() else {
+        return not_found_response("registry product is disabled");
+    };
     if host.is_registry_catching_up() {
         return unavailable_response();
     }
@@ -41,7 +44,7 @@ pub(super) async fn handle_registry_map(State(host): State<IronwoodHost>) -> Res
         }
         if store_guard
             .active_registry()
-            .is_some_and(|p| p.map.profile != host.registry_engine.profile_id())
+            .is_some_and(|p| p.map.profile != registry_engine.profile_id())
         {
             return unavailable_response();
         }
@@ -226,7 +229,9 @@ pub(super) async fn handle_registry_query(
         }
     };
 
-    let registry_engine = host.registry_engine.clone();
+    let Some(registry_engine) = host.registry_engine.clone() else {
+        return not_found_response("registry product is disabled");
+    };
     let store = Arc::clone(&host.store);
     let session_id = query_header.session_id;
     let evaluation_result = tokio::task::spawn_blocking(move || {

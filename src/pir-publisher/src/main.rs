@@ -122,7 +122,9 @@ const PRODUCTS: &[&str] = &[
     #[cfg(feature = "recovery-witness")]
     "recovery_witness",
     #[cfg(feature = "ironwood")]
-    "ironwood",
+    "registry",
+    #[cfg(feature = "ironwood")]
+    "discovery",
 ];
 #[tokio::main]
 async fn main() -> pir_publisher::Result<()> {

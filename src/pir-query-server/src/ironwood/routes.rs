@@ -14,13 +14,15 @@ use ironwood_shared::CACHE_CONTROL_NO_STORE;
 
 use super::IronwoodHost;
 
-/// Bounded observability endpoint labels for Ironwood routes.
-const OBSERVABILITY_ENDPOINTS: [&str; 10] = [
+const REGISTRY_ENDPOINTS: [&str; 5] = [
     "ironwood_registry_map",
     "ironwood_registry_chunk",
     "ironwood_registry_rank",
     "ironwood_registry_public",
     "ironwood_registry_query",
+];
+
+const DISCOVERY_ENDPOINTS: [&str; 5] = [
     "ironwood_discovery_map",
     "ironwood_discovery_chunk",
     "ironwood_discovery_setup",
@@ -75,7 +77,7 @@ async fn enforce_no_store_on_errors(mut response: Response) -> Response {
     response
 }
 
-/// Builds the Axum router serving all Ironwood wallet endpoints for `host`:
+/// Builds the Axum router serving the enabled wallet endpoints for `host`:
 /// - `GET /registry/v1/map`
 /// - `GET /registry/v1/map/chunks/:chunk_id`
 /// - `GET /registry/v1/rank/:digest`
@@ -88,41 +90,47 @@ async fn enforce_no_store_on_errors(mut response: Response) -> Response {
 /// - `POST /discovery/v1/query/:session_id`
 pub fn router(host: IronwoodHost) -> Router {
     let metrics = host.metrics.clone();
-    metrics.initialize(&OBSERVABILITY_ENDPOINTS);
-
-    Router::new()
-        .route("/registry/v1/map", get(registry::handle_registry_map))
-        .route(
-            "/registry/v1/map/chunks/:chunk_id",
-            get(registry::handle_registry_chunk),
-        )
-        .route(
-            "/registry/v1/rank/:digest",
-            get(registry::handle_registry_rank),
-        )
-        .route(
-            "/registry/v1/public/:session_id",
-            get(registry::handle_registry_public),
-        )
-        .route("/registry/v1/query", post(registry::handle_registry_query))
-        .route("/discovery/v1/map", get(discovery::handle_discovery_map))
-        .route(
-            "/discovery/v1/map/chunks/:chunk_id",
-            get(discovery::handle_discovery_chunk),
-        )
-        .route(
-            "/discovery/v1/setup/:session_id",
-            get(discovery::handle_discovery_setup),
-        )
-        .route(
-            "/discovery/v1/spill/:spill_sha256",
-            get(discovery::handle_discovery_spill),
-        )
-        .route(
-            "/discovery/v1/query/:session_id",
-            post(discovery::handle_discovery_query),
-        )
-        .layer(axum::middleware::map_response(enforce_no_store_on_errors))
+    let mut app = Router::new();
+    if host.registry_engine.is_some() {
+        metrics.initialize(&REGISTRY_ENDPOINTS);
+        app = app
+            .route("/registry/v1/map", get(registry::handle_registry_map))
+            .route(
+                "/registry/v1/map/chunks/:chunk_id",
+                get(registry::handle_registry_chunk),
+            )
+            .route(
+                "/registry/v1/rank/:digest",
+                get(registry::handle_registry_rank),
+            )
+            .route(
+                "/registry/v1/public/:session_id",
+                get(registry::handle_registry_public),
+            )
+            .route("/registry/v1/query", post(registry::handle_registry_query));
+    }
+    if host.discovery_engine.is_some() {
+        metrics.initialize(&DISCOVERY_ENDPOINTS);
+        app = app
+            .route("/discovery/v1/map", get(discovery::handle_discovery_map))
+            .route(
+                "/discovery/v1/map/chunks/:chunk_id",
+                get(discovery::handle_discovery_chunk),
+            )
+            .route(
+                "/discovery/v1/setup/:session_id",
+                get(discovery::handle_discovery_setup),
+            )
+            .route(
+                "/discovery/v1/spill/:spill_sha256",
+                get(discovery::handle_discovery_spill),
+            )
+            .route(
+                "/discovery/v1/query/:session_id",
+                post(discovery::handle_discovery_query),
+            );
+    }
+    app.layer(axum::middleware::map_response(enforce_no_store_on_errors))
         .layer(axum::middleware::from_fn_with_state(
             metrics,
             observe_request,

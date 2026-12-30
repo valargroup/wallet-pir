@@ -28,6 +28,9 @@ enum DiscoveryQueryRefusal {
 /// Serves `GET /discovery/v1/map` with canonical compact JSON, `X-Map-Sha256`,
 /// and `Cache-Control: no-store`, or `503` while catching up / unpublished.
 pub(super) async fn handle_discovery_map(State(host): State<IronwoodHost>) -> Response {
+    let Some(discovery_engine) = host.discovery_engine.as_ref() else {
+        return not_found_response("discovery product is disabled");
+    };
     if host.is_discovery_catching_up() {
         return unavailable_response();
     }
@@ -41,7 +44,7 @@ pub(super) async fn handle_discovery_map(State(host): State<IronwoodHost>) -> Re
         }
         if store_guard
             .active_discovery()
-            .is_some_and(|p| p.map.profile != host.discovery_engine.profile_id())
+            .is_some_and(|p| p.map.profile != discovery_engine.profile_id())
         {
             return unavailable_response();
         }
@@ -234,7 +237,9 @@ pub(super) async fn handle_discovery_query(
         }
     };
 
-    let discovery_engine = host.discovery_engine.clone();
+    let Some(discovery_engine) = host.discovery_engine.clone() else {
+        return not_found_response("discovery product is disabled");
+    };
     let store = Arc::clone(&host.store);
     let evaluation_result = tokio::task::spawn_blocking(move || {
         let _held_client = client_slot;

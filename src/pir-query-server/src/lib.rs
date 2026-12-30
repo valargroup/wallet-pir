@@ -10,6 +10,8 @@ mod host;
 #[cfg(feature = "ironwood")]
 pub mod ironwood;
 pub mod public;
+#[cfg(any(feature = "enhance", feature = "ironwood"))]
+pub mod publisher_sync;
 pub mod readiness;
 #[cfg(feature = "receiver")]
 pub mod receiver;
