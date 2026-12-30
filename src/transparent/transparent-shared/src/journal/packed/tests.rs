@@ -689,18 +689,8 @@ fn crash_at_active_tail_truncate_boundary_recovers_without_loss_and_preserves_in
     recovered.commit().unwrap();
     let sealed = recovered.verify_sealed_segments().unwrap();
     assert_eq!(sealed.len(), 1);
-    assert_eq!(
-        recovered
-            .height_by_hash_in_sealed_segment(0, block_hash(10, 2))
-            .unwrap(),
-        Some(10)
-    );
-    assert_eq!(
-        recovered
-            .height_by_hash_in_sealed_segment(0, block_hash(99, 2))
-            .unwrap(),
-        None
-    );
+    assert_eq!(recovered.height_by_hash(block_hash(10, 2)), Some(10));
+    assert_eq!(recovered.height_by_hash(block_hash(99, 2)), None);
 }
 
 #[test]
@@ -727,10 +717,185 @@ fn rolling_blake3_seal_matches_independent_disk_verification() {
     assert_eq!(reports[0].last_height, 7);
     assert_eq!(reports[1].first_height, 8);
     assert_eq!(reports[1].last_height, 15);
-    assert_eq!(
+    assert_eq!(writer.height_by_hash(block_hash(12, 1)), Some(12));
+}
+
+#[test]
+fn zeroed_and_empty_generation0_checkpoint_refuse_destructive_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut writer = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::EventsOnly,
+        4,
+    )
+    .unwrap();
+    for h in 0..3 {
         writer
-            .height_by_hash_in_sealed_segment(1, block_hash(12, 1))
-            .unwrap(),
-        Some(12)
+            .append_events_block(h, block_hash(h, 1), &sample_events(h, 1))
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    drop(writer);
+
+    let idx_before = std::fs::read(temp.path().join("blocks.idx")).unwrap();
+    let seg_before = std::fs::read(temp.path().join("segments/seg-000000.bin")).unwrap();
+
+    // Case 1: all-zero 32-byte checkpoint.bin must fail CRC32C check without touching data.
+    std::fs::write(
+        temp.path().join("checkpoint.bin"),
+        [0u8; crate::journal::format::CHECKPOINT_RECORD_BYTES],
+    )
+    .unwrap();
+    let err = PackedJournalStore::open(temp.path(), TEST_GENESIS, 0, JournalMode::EventsOnly)
+        .err()
+        .expect("all-zero checkpoint must fail");
+    assert!(err.to_string().contains("CRC32C mismatch"));
+    assert!(PackedJournalStore::open_existing(temp.path()).is_err());
+    assert_eq!(
+        std::fs::read(temp.path().join("blocks.idx")).unwrap(),
+        idx_before
     );
+    assert_eq!(
+        std::fs::read(temp.path().join("segments/seg-000000.bin")).unwrap(),
+        seg_before
+    );
+
+    // Case 2: valid-CRC empty generation-0 checkpoint overwritten onto populated journal
+    // must also refuse destructive recovery.
+    std::fs::write(
+        temp.path().join("checkpoint.bin"),
+        crate::journal::format::CheckpointRecord::default().encode(),
+    )
+    .unwrap();
+    let err = PackedJournalStore::open(temp.path(), TEST_GENESIS, 0, JournalMode::EventsOnly)
+        .err()
+        .expect("empty generation-0 checkpoint with existing data must fail");
+    assert!(err.to_string().contains("refusing destructive recovery"));
+    assert!(PackedJournalStore::open_existing(temp.path()).is_err());
+    assert_eq!(
+        std::fs::read(temp.path().join("blocks.idx")).unwrap(),
+        idx_before
+    );
+    assert_eq!(
+        std::fs::read(temp.path().join("segments/seg-000000.bin")).unwrap(),
+        seg_before
+    );
+}
+
+#[test]
+fn fallback_seal_after_restart_rejects_corrupted_unsealed_tail_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut writer = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::EventsOnly,
+        4,
+    )
+    .unwrap();
+    for h in 0..3 {
+        writer
+            .append_events_block(h, block_hash(h, 1), &sample_events(h, 1))
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    let entry_1 = writer.block_at(1).unwrap();
+    drop(writer);
+
+    // Flip one bit inside block 1's unsealed frame on disk.
+    let seg0_path = temp.path().join("segments/seg-000000.bin");
+    let mut seg0_bytes = std::fs::read(&seg0_path).unwrap();
+    let flip_pos = entry_1.frame_offset as usize + entry_1.frame_len as usize - 1;
+    seg0_bytes[flip_pos] ^= 0x01;
+    std::fs::write(&seg0_path, &seg0_bytes).unwrap();
+
+    // Reopen mid-segment (tail_hasher = None, forcing the fallback disk-read seal path).
+    let mut reopened = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::EventsOnly,
+        4,
+    )
+    .unwrap();
+    reopened
+        .append_events_block(3, block_hash(3, 1), &sample_events(3, 1))
+        .unwrap();
+
+    // Appending block 4 triggers sealing segment 0, which MUST fail CRC verification
+    // rather than baking the flipped bit into a valid BLAKE3 footer.
+    let err = reopened
+        .append_events_block(4, block_hash(4, 1), &sample_events(4, 1))
+        .expect_err("fallback seal must reject corrupted frame");
+    assert!(
+        err.to_string().contains("CRC32C") || err.to_string().contains("invalid v5 block frame"),
+        "unexpected fallback seal error: {err}"
+    );
+    let seg0_after = std::fs::read(&seg0_path).unwrap();
+    assert!(
+        !seg0_after.ends_with(&crate::journal::format::SEGMENT_FOOTER_MAGIC),
+        "corrupted segment must not acquire a sealed footer"
+    );
+}
+
+#[test]
+fn verify_detects_blocks_idx_event_count_bit_flip_in_active_tail_and_sealed_segment() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut writer = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::FullDetails,
+        4,
+    )
+    .unwrap();
+    for h in 0..6 {
+        let records = vec![IndexedDisplayRecord::plain(0, sample_display(h, 1)).unwrap()];
+        writer
+            .append_details_block(h, block_hash(h, 1), &records)
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    drop(writer);
+
+    let idx_path = temp.path().join("blocks.idx");
+    let orig_idx = std::fs::read(&idx_path).unwrap();
+
+    // Flip 1 bit in event_count (bytes 48..52) of active-tail block 5.
+    let mut tail_damaged = orig_idx.clone();
+    tail_damaged[5 * crate::journal::format::BLOCK_INDEX_ENTRY_BYTES + 48] ^= 0x01;
+    std::fs::write(&idx_path, &tail_damaged).unwrap();
+    let reader = PackedJournalStore::open_existing(temp.path()).unwrap();
+    let err = reader
+        .verify_active_tail()
+        .expect_err("verify_active_tail must catch FullDetails event_count corruption");
+    assert!(err.to_string().contains("active tail event count mismatch"));
+    drop(reader);
+
+    // Flip 1 bit in event_count (bytes 48..52) of sealed-segment block 2.
+    let mut sealed_damaged = orig_idx.clone();
+    sealed_damaged[2 * crate::journal::format::BLOCK_INDEX_ENTRY_BYTES + 48] ^= 0x01;
+    std::fs::write(&idx_path, &sealed_damaged).unwrap();
+    let reader = PackedJournalStore::open_existing(temp.path()).unwrap();
+    let err = reader
+        .verify_sealed_segments()
+        .expect_err("verify_sealed_segments must catch blocks.idx event_count corruption");
+    assert!(err
+        .to_string()
+        .contains("blocks.idx BLAKE3 digest mismatch"));
+    drop(reader);
+
+    // Flip 1 bit in record_count (bytes 52..56) of sealed-segment block 2.
+    let mut rec_damaged = orig_idx;
+    rec_damaged[2 * crate::journal::format::BLOCK_INDEX_ENTRY_BYTES + 52] ^= 0x01;
+    std::fs::write(&idx_path, &rec_damaged).unwrap();
+    let reader = PackedJournalStore::open_existing(temp.path()).unwrap();
+    let err = reader
+        .verify_sealed_segments()
+        .expect_err("verify_sealed_segments must catch blocks.idx record_count corruption");
+    assert!(err
+        .to_string()
+        .contains("blocks.idx BLAKE3 digest mismatch"));
 }
