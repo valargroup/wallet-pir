@@ -341,6 +341,7 @@ fn build_day_replay_block(day_block: &DayBlock, height: u64, copy: u32) -> Gener
         let coinbase = tx.index == 0;
         let txid = replay_txid(&tx.txid, copy);
         if !seen_txids.insert(txid.0) {
+            skipped_records += 1;
             continue;
         }
         let outputs: Vec<DisplayOutput> = tx
@@ -359,9 +360,9 @@ fn build_day_replay_block(day_block: &DayBlock, height: u64, copy: u32) -> Gener
             for (input_pos, input) in tx.vin.iter().enumerate() {
                 let prev_txid = replay_txid(&input.txid, copy);
                 let mut prev_n = input.n;
-                if !seen_outpoints.insert((prev_txid.0, prev_n)) {
-                    prev_n = prev_n.wrapping_add(input_pos as u32 + 1);
-                    seen_outpoints.insert((prev_txid.0, prev_n));
+                let step = input_pos as u32 + 1;
+                while !seen_outpoints.insert((prev_txid.0, prev_n)) {
+                    prev_n = prev_n.wrapping_add(step);
                 }
                 list.push(DisplayInput {
                     prevout_txid: prev_txid,
@@ -514,15 +515,12 @@ pub const fn cache_eviction_available() -> bool {
     cfg!(target_os = "linux")
 }
 
-/// Flush dirty pages and advise the Linux kernel to evict cached data pages for
-/// every file under `dir`. On non-Linux targets this is a no-op and
+/// Flush dirty pages for each file under `dir` and advise the Linux kernel to
+/// evict their cached data pages. On non-Linux targets this is a no-op and
 /// [`cache_eviction_available`] returns `false`.
 pub fn evict_file_cache(dir: &Path) {
     #[cfg(target_os = "linux")]
     {
-        unsafe {
-            libc::sync();
-        }
         evict_file_cache_tree(dir);
     }
     #[cfg(not(target_os = "linux"))]
@@ -542,6 +540,7 @@ fn evict_file_cache_tree(dir: &Path) {
             evict_file_cache_tree(&path);
         } else if path.is_file() {
             if let Ok(file) = File::open(&path) {
+                let _ = file.sync_all();
                 unsafe {
                     libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
                 }
