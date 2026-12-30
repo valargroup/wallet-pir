@@ -435,7 +435,10 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
 fn hybrid_kdf_opaque_payload_digest_fees_and_p6_outgoing_ock_recovery() {
     let genesis_a = [0x01u8; 32];
     let sk_hybrid = [0x77u8; 32];
-    assert_eq!(HYBRID_CONTEXT, b"ironwood-hybrid-mlkem1024-v1");
+    assert_eq!(
+        HYBRID_CONTEXT,
+        b"ironwood-joinsplit-hybrid-mlkem1024-kemeleon-poc1"
+    );
 
     let account_seed_01 = derive_account_kem_seed(&[0x01; 32]);
     assert_eq!(
