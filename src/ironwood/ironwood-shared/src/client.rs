@@ -11,7 +11,7 @@ use crate::protocol::{
 };
 use crate::table::{
     decode_discovery_row, decode_row_entry, decode_spill_file, discovery_bucket_index,
-    discovery_row_index, DiscoveryEntry, DiscoveryTag, SlotAddress,
+    discovery_row_index, DiscoveryEntry, DiscoveryLookup, SlotAddress,
 };
 use crate::wire::{
     encode_discovery_query_frame, encode_query_request, parse_discovery_reply_frame,
@@ -340,25 +340,25 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
         &self.backend
     }
 
-    /// Prepares one `ZDQ1` query for every segment of `tag`'s bucket in `epoch_id` (tail chunk).
+    /// Prepares one `ZDQ1` query for every segment of `lookup`'s bucket in `epoch_id` (tail chunk).
     pub fn prepare_bucket_lookups(
         &self,
         map: &DiscoveryMapDocument,
         epoch_id: u32,
-        tag: DiscoveryTag,
+        lookup: DiscoveryLookup,
     ) -> Result<Vec<PendingDiscoverySegmentLookup<B::ClientSecret>>, ClientError> {
         let epoch = map
             .epoch(epoch_id)
             .ok_or(ClientError::EpochNotFound { epoch_id })?;
-        self.prepare_bucket_lookups_for_epoch(epoch, tag)
+        self.prepare_bucket_lookups_for_epoch(epoch, lookup)
     }
 
-    /// Prepares one `ZDQ1` query for every segment of `tag`'s bucket for a verified
+    /// Prepares one `ZDQ1` query for every segment of `lookup`'s bucket for a verified
     /// [`DiscoveryEpochDescriptor`] (from either the map head or a verified chunk).
     pub fn prepare_bucket_lookups_for_epoch(
         &self,
         epoch: &DiscoveryEpochDescriptor,
-        tag: DiscoveryTag,
+        lookup: DiscoveryLookup,
     ) -> Result<Vec<PendingDiscoverySegmentLookup<B::ClientSecret>>, ClientError> {
         if epoch.tables.is_empty() {
             return Ok(Vec::new());
@@ -368,10 +368,10 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
             epoch.epoch_id,
             epoch.scope_seed,
             epoch.n_buckets,
-            tag,
+            lookup,
         );
         self.prepare_queries_for_bucket(epoch, bucket, |seg| {
-            discovery_row_index(&self.genesis_hash, epoch.epoch_id, seg.seed, tag)
+            discovery_row_index(&self.genesis_hash, epoch.epoch_id, seg.seed, lookup)
         })
     }
 
@@ -408,12 +408,14 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
     }
 
     /// Verifies a span's canonical public spill file (`GET /discovery/v1/spill/:sha256`) and
-    /// returns every spilled entry matching `tag` in canonical sorted order.
+    /// returns every spilled entry whose 16-byte lookup prefix matches `lookup` and whose full
+    /// 32-byte tag matches `expected_tag_for_cmx(&entry.cmx)` in constant time.
     pub fn verify_and_scan_spill_file(
         &self,
         epoch: &DiscoveryEpochDescriptor,
         spill_bytes: &[u8],
-        tag: DiscoveryTag,
+        lookup: DiscoveryLookup,
+        mut expected_tag_for_cmx: impl FnMut(&[u8; 32]) -> crate::crypto::delivery_tags::Tag,
     ) -> Result<Vec<DiscoveryEntry>, ClientError> {
         let entries = decode_spill_file(
             spill_bytes,
@@ -422,7 +424,12 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
             epoch.start_height,
             epoch.end_height,
         )?;
-        Ok(entries.into_iter().filter(|e| e.tag == tag).collect())
+        Ok(entries
+            .into_iter()
+            .filter(|e| {
+                e.tag.matches_lookup(lookup) && e.matches_full_tag(&expected_tag_for_cmx(&e.cmx))
+            })
+            .collect())
     }
 
     fn prepare_queries_for_bucket<F>(
@@ -461,13 +468,14 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
     /// enforcing strict zero padding, sorted canonical `(tag, height, tx_index, action_index)`
     /// order, and height bounds `[start_height, end_height]`.
     ///
-    /// Returns all entries matching `tag` in segment/ordinal order (each exposing
-    /// [`DiscoveryEntry::to_enhance_handoff`] for zero-`GetTransaction` Enhance PIR retrieval).
+    /// Returns all entries matching `lookup` whose full 32-byte tag also matches
+    /// `expected_tag_for_cmx(&entry.cmx)` in constant time.
     pub fn complete_bucket_lookups(
         &self,
         pending: &[PendingDiscoverySegmentLookup<B::ClientSecret>],
         replies: &[(&[u8], &[u8])],
-        tag: DiscoveryTag,
+        lookup: DiscoveryLookup,
+        mut expected_tag_for_cmx: impl FnMut(&[u8; 32]) -> crate::crypto::delivery_tags::Tag,
     ) -> Result<Vec<DiscoveryEntry>, ClientError> {
         if pending.len() != replies.len() {
             return Err(ClientError::SegmentReplyCountMismatch {
@@ -483,7 +491,7 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
                 self.backend
                     .decode_client_reply(&req.secret, public_setup, raw_reply)?;
             let decoded_row = decode_discovery_row(&row_bytes)?;
-            for entry in decoded_row.matching_entries(tag) {
+            for entry in decoded_row.matching_entries(lookup) {
                 if entry.height < req.start_height || entry.height > req.end_height {
                     return Err(ClientError::EntryHeightOutOfSpan {
                         height: entry.height,
@@ -491,7 +499,9 @@ impl<B: PirBackend> DiscoveryScanVerifier<B> {
                         end_height: req.end_height,
                     });
                 }
-                matches.push(entry.clone());
+                if entry.matches_full_tag(&expected_tag_for_cmx(&entry.cmx)) {
+                    matches.push(entry.clone());
+                }
             }
         }
         Ok(matches)

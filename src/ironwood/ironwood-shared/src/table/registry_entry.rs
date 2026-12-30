@@ -58,7 +58,7 @@ impl SlotAddress {
 /// Self-verifying 1,604-byte PKI PIR data entry: `digest(32) || ek(1568) || rank_index(u32 LE, 4)`.
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct DataEntry {
-    /// Network-scoped SHA-256 commitment to `ek`.
+    /// Network-scoped BLAKE2b-256 commitment to `ek` (`common` `tags::key_digest`).
     pub digest: KeyDigest,
     /// FIPS-203-validated 1,568-byte ML-KEM-1024 encapsulation key.
     pub ek: EncapsulationKey,

@@ -25,7 +25,7 @@ pub use discovery_row::{
     decode_discovery_row, encode_discovery_row, verify_discovery_row_zero_padding,
     verify_discovery_table_zero_padding, DecodedDiscoveryRow,
 };
-pub use discovery_tag::{is_discovery_span_sealed, DiscoveryTag};
+pub use discovery_tag::{is_discovery_span_sealed, DiscoveryLookup, DiscoveryTag};
 pub use registry_entry::{DataEntry, SlotAddress};
 pub use registry_row::{
     decode_data_row, decode_row_entry, encode_data_row, row_occupied_slots_count,

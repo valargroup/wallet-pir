@@ -1,4 +1,5 @@
-//! Payment Discovery tag (`DiscoveryTag`) and adaptive count-or-day span sealing predicate.
+//! Payment Discovery tag (`DiscoveryTag`), 16-byte PIR lookup prefix (`DiscoveryLookup`),
+//! and adaptive count-or-day span sealing predicate.
 
 use std::fmt;
 
@@ -9,6 +10,10 @@ use crate::protocol::{
     DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_HARD_MAX, DISCOVERY_SPAN_ENTRIES_TARGET,
     DISCOVERY_TAG_BYTES,
 };
+
+/// Predictable 16-byte (`128`-bit) discovery tag lookup prefix used for PIR placement
+/// and matching.
+pub type DiscoveryLookup = crate::crypto::delivery_tags::Lookup;
 
 /// 32-byte (`256`-bit) discovery tag carried in prefix-free discovery actions.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -36,6 +41,18 @@ impl DiscoveryTag {
     #[inline]
     pub const fn as_bytes(&self) -> &[u8; DISCOVERY_TAG_BYTES as usize] {
         &self.0
+    }
+
+    /// Extracts the leading 16-byte [`DiscoveryLookup`] prefix.
+    #[inline]
+    pub fn lookup(&self) -> DiscoveryLookup {
+        crate::crypto::delivery_tags::lookup(&self.0)
+    }
+
+    /// Returns `true` iff this tag's leading 16 bytes match `lookup`.
+    #[inline]
+    pub fn matches_lookup(&self, lookup: DiscoveryLookup) -> bool {
+        self.lookup() == lookup
     }
 
     /// Returns `true` iff all 32 bytes of the tag are zero.
