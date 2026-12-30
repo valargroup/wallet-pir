@@ -124,7 +124,7 @@ pub struct RegistryMetrics {
 /// Stored canonical registry entry indexed at contiguous `rank_index`.
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct StoredEntry {
-    /// Network-scoped SHA-256 digest of `ek`.
+    /// Network-scoped BLAKE2b-256 digest of `ek`.
     pub digest: KeyDigest,
     /// Validated FIPS 203 ML-KEM-1024 encapsulation key (`1,568 B`).
     pub ek: EncapsulationKey,

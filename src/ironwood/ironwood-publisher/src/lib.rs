@@ -44,7 +44,7 @@ pub use chain_sync::{
     ChainFuture, ChainSyncOutcome, IronwoodChainCoordinator, IronwoodChainSource,
 };
 #[cfg(feature = "chain")]
-pub use service::IronwoodPublisherConfig;
+pub use service::{DiscoveryPublisherConfig, RegistryPublisherConfig};
 
 #[cfg(test)]
 mod tests;

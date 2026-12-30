@@ -701,7 +701,8 @@ mod chain_tests {
     use super::*;
     use crate::chain_sync::{ChainFuture, IronwoodChainCoordinator, IronwoodChainSource};
     use crate::error::PublisherError;
-    use crate::service::IronwoodPublisherConfig;
+    use crate::service::{DiscoveryPublisherConfig, RegistryPublisherConfig};
+    use crate::store::PublicationRingState;
     use std::collections::HashMap;
     use std::sync::{Arc, RwLock};
     use zakura_server_chain::ironwood::{
@@ -890,25 +891,231 @@ mod chain_tests {
     #[test]
     fn publisher_service_config_static_validation() {
         let dir = tempfile::tempdir().unwrap();
-        let valid = IronwoodPublisherConfig {
-            listen: "127.0.0.1:18099".parse().unwrap(),
-            data_dir: dir.path().to_path_buf(),
+        let reg = RegistryPublisherConfig {
+            listen: "127.0.0.1:18098".parse().unwrap(),
+            data_dir: dir.path().join("reg"),
             network: "regtest".to_owned(),
             genesis_hash_hex: hex::encode(TEST_GENESIS),
             activation_height: 100,
             data_tables_capacity_max: None,
+            native_p8: false,
+        };
+        reg.validate().unwrap();
+        let mut bad_reg = reg;
+        bad_reg.data_dir = "relative/path".into();
+        assert!(bad_reg.validate().is_err());
+
+        let disc = DiscoveryPublisherConfig {
+            listen: "127.0.0.1:18099".parse().unwrap(),
+            data_dir: dir.path().join("disc"),
+            genesis_hash_hex: hex::encode(TEST_GENESIS),
+            activation_height: 100,
             discovery_epochs_capacity_max: None,
             native_p8: false,
         };
-        valid.validate().unwrap();
+        disc.validate().unwrap();
+        let mut bad_disc = disc;
+        bad_disc.genesis_hash_hex = "ZZ".repeat(32);
+        assert!(bad_disc.validate().is_err());
+    }
 
-        let mut relative_dir = valid.clone();
-        relative_dir.data_dir = "relative/path".into();
-        assert!(relative_dir.validate().is_err());
+    #[tokio::test]
+    async fn independent_registry_and_discovery_coordinators_and_remote_store_apply() {
+        let reg_dir = tempfile::tempdir().unwrap();
+        let disc_dir = tempfile::tempdir().unwrap();
+        let remote_dir = tempfile::tempdir().unwrap();
+        let reg_engine = IronwoodPirEngine::mock(PirDomain::Registry, TEST_GENESIS);
+        let disc_engine = IronwoodPirEngine::mock(PirDomain::Discovery, TEST_GENESIS);
 
-        let mut bad_hex = valid;
-        bad_hex.genesis_hash_hex = "ZZ".repeat(32);
-        assert!(bad_hex.validate().is_err());
+        let source = MockChainSource::new();
+        let mut prev = block_hash(0, 99);
+        for h in 100..=106u32 {
+            let ek = (h == 100).then(|| make_valid_ek(100));
+            let tag = (h == 101).then_some([0x55u8; 32]);
+            let blk = mk_block(1, h, prev, ek.as_ref(), tag);
+            prev = blk.block_hash;
+            source.put(blk);
+        }
+
+        let mut reg_coord = IronwoodChainCoordinator::new_registry_only(
+            RegistryPublisher::new(RegistryConfig::new("regtest", TEST_GENESIS, 100, 4)).unwrap(),
+            reg_engine.clone(),
+            IronwoodPublicationStore::open(reg_dir.path()).unwrap(),
+        );
+        let reg_out = reg_coord.sync_to_tip(&source, 106).await.unwrap();
+        assert!(reg_coord.is_ready() && reg_out.registry_published && !reg_out.discovery_published);
+        assert!(reg_coord.store().active_discovery().is_none());
+
+        let mut disc_coord = IronwoodChainCoordinator::new_discovery_only(
+            DiscoveryPublisher::new(DiscoveryConfig::new(TEST_GENESIS, 100, 4).unwrap()).unwrap(),
+            disc_engine.clone(),
+            IronwoodPublicationStore::open(disc_dir.path()).unwrap(),
+        );
+        let disc_out = disc_coord.sync_to_tip(&source, 106).await.unwrap();
+        assert!(
+            disc_coord.is_ready() && disc_out.discovery_published && !disc_out.registry_published
+        );
+        assert!(disc_coord.store().active_registry().is_none());
+
+        // Copy retained objects via root readers into a fresh remote store and apply state.
+        let state_bytes = IronwoodPublicationStore::read_state_json_from_root(reg_dir.path())
+            .unwrap()
+            .unwrap();
+        let remote_state: PublicationRingState = serde_json::from_slice(&state_bytes).unwrap();
+        let remote_objs = remote_dir.path().join("objects");
+        std::fs::create_dir_all(&remote_objs).unwrap();
+        for obj in remote_state.all_object_references() {
+            let bytes = IronwoodPublicationStore::read_retained_object_from_root(
+                reg_dir.path(),
+                &obj.sha256,
+            )
+            .unwrap();
+            std::fs::write(remote_objs.join(&obj.sha256), &bytes).unwrap();
+        }
+        let mut remote_store = IronwoodPublicationStore::open(remote_dir.path()).unwrap();
+        // Reject wrong genesis, missing tables, and bad rank-index length.
+        assert!(remote_store
+            .apply_remote_state(
+                remote_state.clone(),
+                PirDomain::Registry,
+                reg_engine.profile_id(),
+                [0x99u8; 32],
+            )
+            .is_err());
+        let mut missing_tables = remote_state.clone();
+        missing_tables
+            .registry
+            .active
+            .as_mut()
+            .unwrap()
+            .tables
+            .clear();
+        assert!(remote_store
+            .apply_remote_state(
+                missing_tables,
+                PirDomain::Registry,
+                reg_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .is_err());
+        let mut bad_rank = remote_state.clone();
+        bad_rank
+            .registry
+            .active
+            .as_mut()
+            .unwrap()
+            .rank_index_object
+            .bytes = 72;
+        assert!(remote_store
+            .apply_remote_state(
+                bad_rank,
+                PirDomain::Registry,
+                reg_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .is_err());
+        assert!(remote_store
+            .apply_remote_state(
+                remote_state.clone(),
+                PirDomain::Registry,
+                reg_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .unwrap());
+        assert!(!remote_store
+            .apply_remote_state(
+                remote_state.clone(),
+                PirDomain::Registry,
+                reg_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .unwrap());
+        assert_eq!(
+            remote_store.active_registry().unwrap().map_sha256,
+            reg_coord.store().active_registry().unwrap().map_sha256
+        );
+        // Reject empty ring erasing an active publication and lower-height snapshot dropping Final tables.
+        assert!(remote_store
+            .apply_remote_state(
+                PublicationRingState::default(),
+                PirDomain::Registry,
+                reg_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .is_err());
+        // Advance past finality depth so table 0 is Final, then confirm lower-height rollback dropping it fails.
+        for h in 107..=1120u32 {
+            let blk = mk_block(1, h, prev, None, None);
+            prev = blk.block_hash;
+            source.put(blk);
+        }
+        while reg_coord
+            .store()
+            .active_registry()
+            .unwrap()
+            .map
+            .anchor_height
+            < 1110
+        {
+            reg_coord.sync_to_tip(&source, 1120).await.unwrap();
+        }
+        let fin_bytes = IronwoodPublicationStore::read_state_json_from_root(reg_dir.path())
+            .unwrap()
+            .unwrap();
+        let fin_state: PublicationRingState = serde_json::from_slice(&fin_bytes).unwrap();
+        for obj in fin_state.all_object_references() {
+            let bytes = IronwoodPublicationStore::read_retained_object_from_root(
+                reg_dir.path(),
+                &obj.sha256,
+            )
+            .unwrap();
+            std::fs::write(remote_objs.join(&obj.sha256), &bytes).unwrap();
+        }
+        assert!(remote_store
+            .apply_remote_state(
+                fin_state,
+                PirDomain::Registry,
+                reg_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .unwrap());
+        assert!(remote_store
+            .apply_remote_state(
+                remote_state,
+                PirDomain::Registry,
+                reg_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .is_err());
+
+        // Reject Discovery publications with invalid row_counts geometry before activation.
+        let disc_bytes = IronwoodPublicationStore::read_state_json_from_root(disc_dir.path())
+            .unwrap()
+            .unwrap();
+        let mut bad_disc: PublicationRingState = serde_json::from_slice(&disc_bytes).unwrap();
+        let disc_remote_dir = tempfile::tempdir().unwrap();
+        let disc_objs = disc_remote_dir.path().join("objects");
+        std::fs::create_dir_all(&disc_objs).unwrap();
+        for obj in bad_disc.all_object_references() {
+            let bytes = IronwoodPublicationStore::read_retained_object_from_root(
+                disc_dir.path(),
+                &obj.sha256,
+            )
+            .unwrap();
+            std::fs::write(disc_objs.join(&obj.sha256), &bytes).unwrap();
+        }
+        bad_disc.discovery.active.as_mut().unwrap().epochs[0].segments[0]
+            .row_counts
+            .truncate(10);
+        let mut disc_remote = IronwoodPublicationStore::open(disc_remote_dir.path()).unwrap();
+        assert!(disc_remote
+            .apply_remote_state(
+                bad_disc,
+                PirDomain::Discovery,
+                disc_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .is_err());
     }
 
     #[tokio::test]

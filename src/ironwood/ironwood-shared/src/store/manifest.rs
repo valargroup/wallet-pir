@@ -15,6 +15,12 @@ use crate::wire::{
 /// Canonical compact JSON bytes paired with their `X-Map-Sha256` digest.
 pub type CanonicalMapPayload = (Vec<u8>, [u8; 32]);
 
+/// HTTPS distribution prefix served by the `registry` publisher.
+pub const REGISTRY_DISTRIBUTION_PREFIX: &str = "/registry/v1/distribution/";
+
+/// HTTPS distribution prefix served by the `discovery` publisher.
+pub const DISCOVERY_DISTRIBUTION_PREFIX: &str = "/discovery/v1/distribution/";
+
 /// Retained 2-slot publication ring (`[active, previous]`) keeping one predecessor
 /// alive across tick boundaries so in-flight wallet queries complete cleanly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +217,8 @@ pub struct PublicationRingState {
 }
 
 impl PublicationRingState {
-    pub(super) fn all_object_references(&self) -> Vec<ObjectReference> {
+    /// Collects every content-addressed object referenced across both retained 2-slot rings.
+    pub fn all_object_references(&self) -> Vec<ObjectReference> {
         let mut refs = Vec::new();
         for reg in self.registry.iter() {
             refs.extend(reg.object_references());

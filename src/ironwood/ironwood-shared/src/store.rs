@@ -16,7 +16,7 @@ pub use error::StoreError;
 pub use manifest::{
     CanonicalMapPayload, PublicationRingState, RetainedPair, StoredDiscoveryEpoch,
     StoredDiscoveryPublication, StoredDiscoverySegment, StoredRegistryPublication,
-    StoredRegistryTable,
+    StoredRegistryTable, DISCOVERY_DISTRIBUTION_PREFIX, REGISTRY_DISTRIBUTION_PREFIX,
 };
 pub use publish::{
     DiscoveryPublishInput, DiscoverySpanInput, DiscoverySpanPublish, RegistryPublishInput,

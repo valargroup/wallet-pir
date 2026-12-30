@@ -74,6 +74,61 @@ impl ObjectStoreHandle {
         read_from_objects(&self.objects, reference)
     }
 
+    pub(super) fn has_retained(&self, reference: &ObjectReference) -> bool {
+        self.objects
+            .open_retained(&reference.sha256)
+            .and_then(|f| f.metadata())
+            .is_ok_and(|m| m.is_file() && m.len() == reference.bytes)
+    }
+
+    pub(super) fn has_installed(&self, reference: &ObjectReference) -> bool {
+        pir_publication::is_object_digest(&reference.sha256)
+            && pir_publication::open_object_file(
+                &self.root.join(OBJECTS_SUBDIR).join(&reference.sha256),
+                Some(reference.bytes),
+            )
+            .is_ok()
+    }
+
+    pub(super) fn read_installed(
+        &self,
+        reference: &ObjectReference,
+    ) -> Result<Vec<u8>, StoreError> {
+        let mut file = pir_publication::open_object_file(
+            &self.root.join(OBJECTS_SUBDIR).join(&reference.sha256),
+            Some(reference.bytes),
+        )
+        .map_err(|_| StoreError::ObjectNotFound {
+            sha256: reference.sha256.clone(),
+        })?;
+        let mut bytes = Vec::with_capacity(reference.bytes as usize);
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn read_state_from_root(root: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+        match std::fs::read(root.join(STATE_RECORD_FILE)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(StoreError::Io(err)),
+        }
+    }
+
+    pub(super) fn read_retained_by_sha256_from_root(
+        root: &Path,
+        sha256: &str,
+    ) -> Result<Vec<u8>, StoreError> {
+        let objects = PublishedObjectStore::open(root.join(OBJECTS_SUBDIR))?;
+        let mut file = objects
+            .open_retained(sha256)
+            .map_err(|_| StoreError::ObjectNotFound {
+                sha256: sha256.to_owned(),
+            })?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     /// Reads a retained object directly from `root` without holding a lock on
     /// [`crate::store::IronwoodPublicationStore`].
     pub(super) fn read_retained_from_root(
