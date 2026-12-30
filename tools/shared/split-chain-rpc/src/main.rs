@@ -77,6 +77,10 @@ struct Args {
     /// checks remain strictly fail-closed.
     #[arg(long, default_value_t = false)]
     empty_mempool_on_forbidden: bool,
+    /// Maximum concurrent in-flight HTTP requests forwarded to the upstream devnet RPC.
+    /// Bounds post-fork bursts without throttling local pre-fork RocksDB reads.
+    #[arg(long, default_value_t = 8)]
+    upstream_max_concurrency: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -207,6 +211,7 @@ struct AppState {
     devnet_rpc_url: String,
     status_url: Option<String>,
     empty_mempool_on_forbidden: bool,
+    upstream_limit: Arc<tokio::sync::Semaphore>,
     gate: Arc<RwLock<GateSnapshot>>,
 }
 
@@ -238,11 +243,12 @@ impl AppState {
         devnet_rpc_url: String,
         status_url: Option<String>,
         empty_mempool_on_forbidden: bool,
+        upstream_max_concurrency: usize,
     ) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
-            .pool_max_idle_per_host(32)
+            .pool_max_idle_per_host(upstream_max_concurrency.max(1))
             .build()
             .map_err(|e| e.to_string())?;
         let initial = GateSnapshot {
@@ -263,6 +269,7 @@ impl AppState {
             devnet_rpc_url,
             status_url,
             empty_mempool_on_forbidden,
+            upstream_limit: Arc::new(tokio::sync::Semaphore::new(upstream_max_concurrency.max(1))),
             gate: Arc::new(RwLock::new(initial)),
         })
     }
@@ -659,22 +666,54 @@ async fn try_handle_local(state: &AppState, req: Value) -> RouteResult {
 }
 
 async fn forward_upstream(state: &AppState, payload: &Value) -> Result<Value, String> {
-    let resp = state
-        .client
-        .post(&state.devnet_rpc_url)
-        .json(payload)
-        .send()
+    let _permit = state
+        .upstream_limit
+        .acquire()
         .await
-        .map_err(|e| format!("upstream request failed: {e}"))?;
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("upstream read failed: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("upstream HTTP {status}: {body}"));
+        .map_err(|e| format!("upstream semaphore closed: {e}"))?;
+    let mut last_err = String::new();
+    for attempt in 0..3u32 {
+        let resp = match state
+            .client
+            .post(&state.devnet_rpc_url)
+            .json(payload)
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(e) => {
+                last_err = format!("upstream request failed: {e}");
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt + 1))).await;
+                    continue;
+                }
+                return Err(last_err);
+            }
+        };
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("upstream read failed: {e}"))?;
+        if status.is_success() {
+            return serde_json::from_str(&body)
+                .map_err(|e| format!("upstream JSON decode failed: {e}"));
+        }
+        last_err = format!("upstream HTTP {status}: {body}");
+        let retryable = matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        );
+        if retryable && attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt + 1))).await;
+            continue;
+        }
+        return Err(last_err);
     }
-    serde_json::from_str(&body).map_err(|e| format!("upstream JSON decode failed: {e}"))
+    Err(last_err)
 }
 
 async fn rpc_handler(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
@@ -806,6 +845,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.devnet_rpc_url,
         args.status_url,
         args.empty_mempool_on_forbidden,
+        args.upstream_max_concurrency,
     )?;
 
     let initial = state.verify_boundary().await;
@@ -1060,6 +1100,7 @@ mod tests {
             format!("{base_url}/rpc"),
             Some(format!("{base_url}/api/status")),
             false,
+            8,
         )
         .unwrap();
 
@@ -1150,7 +1191,7 @@ mod tests {
         let base_url = spawn_mock_upstream(bad_upstream).await;
         let archive = base_archive(fork_height, fork_hash);
         let pin = ForkPin::new(Network::Testnet, fork_height, &fork_hex).unwrap();
-        let state = AppState::new(pin, archive, format!("{base_url}/rpc"), None, false).unwrap();
+        let state = AppState::new(pin, archive, format!("{base_url}/rpc"), None, false, 8).unwrap();
 
         let snap = state.verify_boundary().await;
         assert!(!snap.ready);
@@ -1203,6 +1244,7 @@ mod tests {
             format!("{base_url}/rpc"),
             None,
             false,
+            8,
         )
         .unwrap();
         assert!(strict.verify_boundary().await.ready);
@@ -1226,6 +1268,7 @@ mod tests {
             format!("{base_url}/rpc"),
             None,
             true,
+            8,
         )
         .unwrap();
         assert!(fallback.verify_boundary().await.ready);
