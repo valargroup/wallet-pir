@@ -22,6 +22,8 @@ pub(crate) struct IronwoodJoinSplitNote {
     pub cm_x: [u8; 32],
     pub ephemeral_key: [u8; 32],
     pub enc_ciphertext: [u8; 580],
+    #[allow(dead_code)]
+    pub payload: [u8; zcash_transaction_wire::OPAQUE_PAYLOAD_LEN],
 }
 /// A Sapling output's compact fields: note commitment, ephemeral key and the first
 /// 52 bytes of its note ciphertext.
@@ -71,11 +73,26 @@ impl Transaction {
     /// transaction. At most [`super::MAX_BLOCK_BYTES`] are read.
     pub(crate) fn zcash_deserialize(input: &mut &[u8]) -> io::Result<Self> {
         let limited = &input[..input.len().min(super::MAX_BLOCK_BYTES as usize)];
-        let (view, rest) =
-            TransactionView::parse_prefix_with_pq_shielded(limited).map_err(io::Error::other)?;
-        let transaction = Self::from_view(&view)?;
-        *input = &input[limited.len() - rest.len()..];
-        Ok(transaction)
+        match TransactionView::parse_prefix_with_pq_shielded(limited) {
+            Ok((view, rest)) => {
+                let transaction = Self::from_view(&view)?;
+                *input = &input[limited.len() - rest.len()..];
+                Ok(transaction)
+            }
+            Err(err) => {
+                if super::v7_variant2::looks_like_v7(limited)
+                    && let Ok((transaction, rest)) =
+                        super::v7_variant2::parse_v7_variant2_prefix(limited)
+                {
+                    *input = &input[limited.len() - rest.len()..];
+                    return Ok(transaction);
+                }
+                Err(io::Error::other(err))
+            }
+        }
+    }
+    pub(super) fn set_txid(&mut self, txid: Hash) {
+        self.txid = txid;
     }
     pub(crate) fn from_exact_bytes(mut raw: &[u8]) -> io::Result<Self> {
         let tx = Self::zcash_deserialize(&mut raw)?;
@@ -268,6 +285,7 @@ impl Transaction {
                             cm_x: *output.cmx,
                             ephemeral_key: *output.ephemeral_key,
                             enc_ciphertext: *output.enc_ciphertext,
+                            payload: *output.payload,
                         })
                         .collect()
                 })

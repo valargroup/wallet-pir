@@ -7,6 +7,8 @@ pub mod enhance;
 #[cfg(any(feature = "enhance", feature = "status", feature = "receiver"))]
 mod hold;
 mod host;
+#[cfg(feature = "ironwood")]
+pub mod ironwood;
 pub mod public;
 pub mod readiness;
 #[cfg(feature = "receiver")]

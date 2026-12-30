@@ -219,3 +219,11 @@ reason = "NU9 wire fixture from the pinned wallet-libraries transaction reader."
 [[allow_data]]
 pattern = "src/shared/pir-chain/tests/sapling-withdrawal.bin"
 reason = "NU9 wire fixture from the pinned wallet-libraries transaction reader."
+
+[[allow_data]]
+pattern = "src/shared/pir-chain/tests/nu9-devnet-block-4795922.compact.bin"
+reason = "Live NU9 devnet CompactBlock fixture (height 4795922) for CompactTxStreamer gRPC decoding tests."
+
+[[allow_data]]
+pattern = "src/shared/pir-chain/tests/nu9-devnet-tx-4795922-1.bin"
+reason = "Live NU9 devnet Hinoki IronwoodJoinSplit transaction fixture (height 4795922, tx 1) for 1,952-byte payload decoding tests."

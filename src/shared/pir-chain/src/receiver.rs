@@ -366,18 +366,25 @@ mod tests {
     #[cfg(feature = "testing")]
     #[test]
     fn joinsplit_pairs_advance_receiver_positions() {
-        let raw = joinsplit_block(
-            4_726_000,
-            include_bytes!("../tests/ironwood-key-switch.bin"),
-        );
+        let tx = include_bytes!("../tests/ironwood-key-switch.bin");
+        let raw = joinsplit_block(4_726_000, tx);
         let extracted = super::extract_block(&raw, 4_726_000, 102).unwrap();
         assert_eq!(extracted.start_position, 100);
         assert_eq!(extracted.end_position, 102);
         assert_eq!(extracted.commitments.len(), 2);
         assert!(extracted.payments.is_empty());
-        let tx = include_bytes!("../tests/ironwood-key-switch.bin");
-        assert_eq!(extracted.commitments[0], tx[374..406]);
-        assert_eq!(extracted.commitments[1], tx[1098..1130]);
+        let (view, _) =
+            zcash_transaction_wire::TransactionView::parse_prefix_with_pq_shielded(tx).unwrap();
+        let expected: Vec<[u8; 32]> = view
+            .v7()
+            .unwrap()
+            .ironwood_joinsplit()
+            .unwrap()
+            .joinsplits
+            .iter()
+            .flat_map(|js| js.outputs.iter().map(|out| *out.cmx))
+            .collect();
+        assert_eq!(extracted.commitments, expected);
     }
 
     #[cfg(feature = "testing")]

@@ -31,6 +31,10 @@ fn contract_info_reports_compiled_products_without_configuration() {
         info.products.iter().any(|name| name == "enhance"),
         cfg!(feature = "enhance")
     );
+    assert_eq!(
+        info.products.iter().any(|name| name == "ironwood"),
+        cfg!(feature = "ironwood")
+    );
     assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
 }
 
@@ -178,4 +182,44 @@ print(next(iter(publisher(s,release='/release').files.values())))
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[cfg(feature = "ironwood")]
+#[test]
+fn ironwood_publisher_config_passes_offline_check_without_creating_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let data_dir = temp.path().join("ironwood-data");
+    let config = temp.path().join("ironwood-publisher.json");
+    let body = serde_json::json!({
+        "management_listen": "127.0.0.1:18080",
+        "chain": {
+            "rpc_url": "http://127.0.0.1:8232",
+            "no_auth": true,
+        },
+        "ironwood": {
+            "enabled": true,
+            "settings": {
+                "listen": "127.0.0.1:18098",
+                "data_dir": data_dir,
+                "network": "regtest",
+                "genesis_hash_hex": "11".repeat(32),
+                "activation_height": 100,
+                "native_p8": cfg!(feature = "native-reinspiring"),
+            },
+        },
+    });
+    std::fs::write(&config, serde_json::to_vec(&body).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pir-publisher"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!data_dir.exists(), "--check must not create state_dir");
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
 }

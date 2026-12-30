@@ -75,21 +75,11 @@ async fn the_tree_size_is_read_for_the_same_block() {
 #[test]
 fn ironwood_joinsplit_pairs_follow_coinbase_and_are_bound_to_the_header() {
     use sha2::{Digest, Sha256};
-    for (tx, records) in [
-        // Fixed offsets of each record's first nullifier and first commitment.
-        (
-            &include_bytes!("mixed-payment.bin")[..],
-            &[(46, 118, 2), (1568, 1736, 5)][..],
-        ),
-        (
-            &include_bytes!("ironwood-key-switch.bin")[..],
-            &[(46, 374, 2)][..],
-        ),
-        (
-            &include_bytes!("orchard-key-switch.bin")[..],
-            &[(390, 718, 2), (2168, 2496, 2)][..],
-        ),
-        (&include_bytes!("sapling-withdrawal.bin")[..], &[][..]),
+    for (tx, expected_count) in [
+        (&include_bytes!("mixed-payment.bin")[..], 7usize),
+        (&include_bytes!("ironwood-key-switch.bin")[..], 2usize),
+        (&include_bytes!("orchard-key-switch.bin")[..], 4usize),
+        (&include_bytes!("sapling-withdrawal.bin")[..], 0usize),
     ] {
         let mut expected = actions(1);
         let (mut raw, _) = note_block(HEIGHT, [7; 32], &expected);
@@ -109,16 +99,19 @@ fn ironwood_joinsplit_pairs_follow_coinbase_and_are_bound_to_the_header() {
         assert_eq!(raw[count], 1);
         raw[count] = 2;
         raw.extend_from_slice(tx);
-        for &(nf, cm, count) in records {
-            for i in 0..count {
-                let input = nf + i * 32;
-                let output = cm + i * 724;
-                expected.push(NoteAction {
-                    nullifier: tx[input..input + 32].try_into().unwrap(),
-                    cmx: tx[output..output + 32].try_into().unwrap(),
-                });
-            }
-        }
+        let joinsplit_notes: Vec<NoteAction> = payment
+            .v7()
+            .and_then(|fields| fields.ironwood_joinsplit())
+            .into_iter()
+            .flat_map(|bundle| bundle.joinsplits.iter())
+            .flat_map(|js| js.outputs.iter().zip(js.nullifiers))
+            .map(|(out, nf)| NoteAction {
+                nullifier: *nf,
+                cmx: *out.cmx,
+            })
+            .collect();
+        assert_eq!(joinsplit_notes.len(), expected_count);
+        expected.extend(joinsplit_notes);
         assert_eq!(read_block(&raw, HEIGHT).unwrap().actions, expected);
         raw[36] ^= 1;
         assert!(read_block(&raw, HEIGHT).is_err());

@@ -27,6 +27,8 @@ members = [
     "src/status/status-shared",
     "src/status/status-publisher",
     "src/transparent/transparent-shared",
+    "src/ironwood/ironwood-shared",
+    "src/ironwood/ironwood-publisher",
     # Services and operational dashboard.
     "src/enhance/enhance-publisher",
     "src/shared/pir-apm",
@@ -45,31 +47,31 @@ inspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a
 reinspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
 simplepir-kernel = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
 
-# Match the NU9 transaction reader and the reference node to one Common revision.
-zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-bellman = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-equihash = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-halo2-proofs = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-jubjub = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-recovery-primitives = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-reddsa = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-redjubjub = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
-zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "068b886afe7d2be8a646e64556c559bc337ab29c" }
+# Match the NU9 transaction reader and the reference node to one Common revision (1,952 B payloads).
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-bellman = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-equihash = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-halo2-proofs = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-jubjub = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-recovery-primitives = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-reddsa = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-redjubjub = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
 
-zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3" }
-zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3" }
-zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3" }
-zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3" }
-zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3" }
-zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "c38150ef3697305641d111bf7a2bc987841cf1a3" }
+zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "19400dc20be91dd82c834e8696084740f43d027d" }
+zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "19400dc20be91dd82c834e8696084740f43d027d" }
+zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "19400dc20be91dd82c834e8696084740f43d027d" }
+zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "19400dc20be91dd82c834e8696084740f43d027d" }
+zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "19400dc20be91dd82c834e8696084740f43d027d" }
+zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "19400dc20be91dd82c834e8696084740f43d027d" }
 
 
 # spiral-rs's Barrett reduction is intentionally wrapping: `barrett_raw_u128`
