@@ -276,7 +276,18 @@ async fn concurrent_batches_reject_gaps_forks_and_wrong_positions() {
             hash: [0; 32],
             position: 200,
         };
-        for (count, concurrency) in [(0, 2), (65, 2), (4, 0), (4, 17)] {
+        for (count, concurrency) in [
+            (0, 2),
+            (
+                zakura_server_chain::receiver::MAX_RECEIVER_BATCH_BLOCKS + 1,
+                2,
+            ),
+            (4, 0),
+            (
+                4,
+                zakura_server_chain::receiver::MAX_RECEIVER_CONCURRENCY + 1,
+            ),
+        ] {
             assert!(
                 client
                     .receiver_batch(&previous, count, concurrency)
