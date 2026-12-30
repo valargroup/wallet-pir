@@ -16,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     Router,
 };
+use pir_sync_manager::devnet_generation::GenerationGate;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 use tower::ServiceExt;
@@ -53,6 +54,12 @@ impl Slot {
     /// waiting for it to start.
     pub fn withdraw(&self) {
         self.0.send_replace(Serving::Withdrawn);
+    }
+
+    /// Reset a withdrawn slot back to `Starting` before spawning a product for
+    /// a new devnet generation cycle.
+    pub fn reset_starting(&self) {
+        self.0.send_replace(Serving::Starting);
     }
 
     pub(crate) async fn forward(self, request: Request) -> Response {
@@ -227,6 +234,14 @@ fn names(mount: &str, path: &str) -> bool {
 /// router receives the wallet's request unchanged: no outer path parameters
 /// or matched-path label precede its own.
 pub fn router(mounts: &[Mount]) -> crate::Result<Router> {
+    router_with_gate(mounts, GenerationGate::disabled())
+}
+
+/// Like [`router`], additionally enforcing a fail-closed [`GenerationGate`].
+/// While `gate` is closed, every matched wallet namespace immediately answers
+/// `503 Service Unavailable` with `Cache-Control: no-store` and `Retry-After: 1`
+/// without waiting on [`STARTING_WAIT`] or serving stale state.
+pub fn router_with_gate(mounts: &[Mount], gate: GenerationGate) -> crate::Result<Router> {
     let mut seen = std::collections::BTreeSet::new();
     let mut table = Vec::new();
     for mount in mounts {
@@ -245,8 +260,15 @@ pub fn router(mounts: &[Mount]) -> crate::Result<Router> {
             .iter()
             .find(|(path, _)| names(path, request.uri().path()))
             .map(|(_, slot)| slot.clone());
+        let gate = gate.clone();
         async move {
             match slot {
+                Some(_) if !gate.is_open() => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [("retry-after", "1"), ("cache-control", "no-store")],
+                    "devnet generation transition in progress\n",
+                )
+                    .into_response(),
                 Some(slot) => slot.forward(request).await,
                 None => StatusCode::NOT_FOUND.into_response(),
             }

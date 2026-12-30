@@ -11,6 +11,7 @@ use crate::config::active;
 use crate::{config::Config, readiness::Readiness, Result};
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
 use pir_pipeline::service::{Http, Shutdown, Tasks};
+use pir_sync_manager::devnet_generation::GenerationGate;
 use serde_json::{json, Value};
 #[cfg(any(
     feature = "enhance",
@@ -34,24 +35,45 @@ use tokio::{
 };
 
 #[derive(Clone)]
-struct Management {
-    phases: Arc<Mutex<BTreeMap<&'static str, &'static str>>>,
-    readiness: Arc<BTreeMap<&'static str, Readiness>>,
+pub(crate) struct Management {
+    pub(crate) phases: Arc<Mutex<BTreeMap<&'static str, &'static str>>>,
+    pub(crate) readiness: Arc<BTreeMap<&'static str, Readiness>>,
+    pub(crate) gate: GenerationGate,
 }
 
 impl Management {
+    /// Returns `true` iff every configured product is running and passes its
+    /// own typed readiness check (independent of the external generation gate).
+    pub(crate) async fn products_ready(&self) -> bool {
+        let phases = self.phases.lock().unwrap().clone();
+        if phases.is_empty() {
+            return true;
+        }
+        for (name, phase) in phases {
+            if phase != "running" || !self.readiness[name].ready().await {
+                return false;
+            }
+        }
+        true
+    }
+
     /// A product is ready only while it runs and its own typed check reports
-    /// an authorized, usable serving view; the host is ready when all are.
-    async fn snapshot(&self) -> (bool, Value) {
+    /// an authorized, usable serving view; the host is ready when all are and
+    /// the generation gate is open.
+    pub(crate) async fn snapshot(&self) -> (bool, Value) {
         let phases = self.phases.lock().unwrap().clone();
         let mut products = BTreeMap::new();
-        let mut all_ready = true;
+        let mut all_ready = self.gate.is_open();
         for (name, phase) in phases {
             let ready = phase == "running" && self.readiness[name].ready().await;
             all_ready &= ready;
             products.insert(name, json!({"phase": phase, "ready": ready}));
         }
-        (all_ready, json!({"ready": all_ready, "products": products}))
+        let mut report = json!({"ready": all_ready, "products": products});
+        if self.gate.is_enabled() {
+            report["devnet_generation"] = self.gate.report_json();
+        }
+        (all_ready, report)
     }
 }
 
@@ -156,7 +178,7 @@ async fn drain(
 }
 
 /// The wallet namespaces of every product validated onto `public_listen`.
-fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
+pub(crate) fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
     products
         .iter()
         .filter_map(|product| match *product {
@@ -203,7 +225,7 @@ pub async fn verify(config: Config) -> Result<()> {
 /// Check publisher service discovery for every enabled HTTPS consumer. Runs
 /// before any listener is bound, product state is opened or task is started;
 /// any failure stops the whole query server. Legacy roles are not checked.
-async fn discover(config: &Config) -> Result<()> {
+pub(crate) async fn discover(config: &Config) -> Result<()> {
     #[cfg(feature = "receiver")]
     if let Some(role) = active(&config.receiver)? {
         role.source(true)?.discover().await?;
@@ -236,6 +258,9 @@ async fn discover(config: &Config) -> Result<()> {
 /// A publisher contract version mismatch in any product, or a discovery failure
 /// that ends a product's startup, stops every product.
 pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
+    if let Some(devnet) = config.devnet_generation.clone() {
+        return crate::generation::run_with_devnet_generation(config, devnet, shutdown).await;
+    }
     let layout = config.validate()?;
     discover(&config).await?;
     let mut listeners = BTreeMap::new();
@@ -251,6 +276,7 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
     let state = Management {
         phases: Arc::default(),
         readiness: Arc::new(readiness),
+        gate: GenerationGate::disabled(),
     };
     #[cfg(feature = "receiver")]
     let receiver_operator = crate::public::Slot::default();
@@ -591,6 +617,7 @@ mod shutdown_tests {
                 ("enhance", enhance),
                 ("status", Readiness::default()),
             ])),
+            gate: GenerationGate::disabled(),
         };
         let (aggregate, report) = management.snapshot().await;
         assert!(!aggregate, "{report}");
