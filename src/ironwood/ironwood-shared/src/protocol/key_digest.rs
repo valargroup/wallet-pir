@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::constants::{
-    DIGEST_BYTES, KEY_BYTES, KEY_DIGEST_DOMAIN, ML_KEM_1024_POLY_BYTES, ML_KEM_MODULUS_Q,
-    PROTOCOL_ID, RUNNING_HASH_DOMAIN, SESSION_ID_DOMAIN,
+    DIGEST_BYTES, KEY_BYTES, ML_KEM_1024_POLY_BYTES, ML_KEM_MODULUS_Q, PROTOCOL_ID,
+    RUNNING_HASH_DOMAIN, SESSION_ID_DOMAIN,
 };
 use crate::error::ProtocolError;
 
@@ -143,7 +143,7 @@ pub fn is_valid_fips203_ek_bytes(bytes: &[u8; KEY_BYTES as usize]) -> bool {
     validate_fips203_ek_bytes(bytes).is_ok()
 }
 
-/// Network-separated 32-byte SHA-256 commitment to a validated ML-KEM-1024 encapsulation key.
+/// Network-separated 32-byte BLAKE2b-256 commitment to a validated ML-KEM-1024 encapsulation key.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct KeyDigest(#[serde(with = "hex32")] [u8; 32]);
@@ -165,7 +165,7 @@ impl KeyDigest {
         Ok(Self(bytes))
     }
 
-    /// Computes `SHA-256("zcash/ironwood/registry/v1/ek\0" || genesis_hash || ek)`.
+    /// Computes `BLAKE2b-256("ZakuraIwDiscTag1", "zcash/ironwood/registry/v1/ek\0" || genesis_hash || ek)`.
     pub fn compute(genesis_hash: &[u8; 32], ek: &EncapsulationKey) -> Self {
         Self::compute_unchecked(genesis_hash, ek.as_bytes())
     }
@@ -183,11 +183,10 @@ impl KeyDigest {
         genesis_hash: &[u8; 32],
         ek_bytes: &[u8; KEY_BYTES as usize],
     ) -> Self {
-        let mut hasher = Sha256::new();
-        hasher.update(KEY_DIGEST_DOMAIN);
-        hasher.update(genesis_hash);
-        hasher.update(ek_bytes);
-        Self(hasher.finalize().into())
+        Self(crate::crypto::delivery_tags::key_digest(
+            genesis_hash,
+            ek_bytes,
+        ))
     }
 
     /// Returns the underlying 32-byte digest array.
