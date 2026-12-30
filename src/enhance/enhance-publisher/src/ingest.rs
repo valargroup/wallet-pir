@@ -59,37 +59,47 @@ impl EnhanceJournal {
     }
 
     pub fn append_block(&mut self, block: &CanonicalBlock) -> Result<(), IngestError> {
+        self.append_blocks(std::slice::from_ref(block))
+    }
+
+    /// Appends a contiguous slice of canonical blocks in one atomic manifest
+    /// commit, preserving all tree-size continuity invariants.
+    pub fn append_blocks(&mut self, blocks: &[CanonicalBlock]) -> Result<(), IngestError> {
         self.records.ensure_healthy()?;
-        if self
-            .records
-            .last_block()
-            .is_some_and(|last| last.height >= block.height)
-        {
-            return Ok(());
+        let mut cursor_tree_size = self.records.tree_size();
+        let mut last_height = self.records.last_block().map(|last| last.height);
+        let mut staged: Vec<(u64, String, &[enhance_shared::EnhanceRecord])> =
+            Vec::with_capacity(blocks.len());
+
+        for block in blocks {
+            if last_height.is_some_and(|last| last >= block.height) {
+                continue;
+            }
+            let first_position = block
+                .tree_size
+                .checked_sub(block.records.len() as u64)
+                .ok_or_else(|| IngestError::Invariant("block exceeds tree size".to_string()))?;
+            if cursor_tree_size < first_position || cursor_tree_size > block.tree_size {
+                return Err(IngestError::Invariant(format!(
+                    "journal continuity mismatch at height {}: journal {}, block {}..{}",
+                    block.height, cursor_tree_size, first_position, block.tree_size
+                )));
+            }
+            let skip = (cursor_tree_size - first_position) as usize;
+            let slice = &block.records[skip..];
+            cursor_tree_size += slice.len() as u64;
+            if cursor_tree_size != block.tree_size {
+                return Err(IngestError::Invariant(format!(
+                    "Ironwood tree size mismatch at height {}: journal {}, Zakura {}",
+                    block.height, cursor_tree_size, block.tree_size
+                )));
+            }
+            last_height = Some(block.height);
+            staged.push((block.height, block.hash.clone(), slice));
         }
-        let first_position = block
-            .tree_size
-            .checked_sub(block.records.len() as u64)
-            .ok_or_else(|| IngestError::Invariant("block exceeds tree size".to_string()))?;
-        if self.records.tree_size() < first_position || self.records.tree_size() > block.tree_size {
-            return Err(IngestError::Invariant(format!(
-                "journal continuity mismatch at height {}: journal {}, block {}..{}",
-                block.height,
-                self.records.tree_size(),
-                first_position,
-                block.tree_size
-            )));
-        }
-        let skip = (self.records.tree_size() - first_position) as usize;
-        self.records
-            .append_block(block.height, block.hash.clone(), &block.records[skip..])?;
-        if self.records.tree_size() != block.tree_size {
-            return Err(IngestError::Invariant(format!(
-                "Ironwood tree size mismatch at height {}: journal {}, Zakura {}",
-                block.height,
-                self.records.tree_size(),
-                block.tree_size
-            )));
+
+        if !staged.is_empty() {
+            self.records.append_blocks(&staged)?;
         }
         Ok(())
     }

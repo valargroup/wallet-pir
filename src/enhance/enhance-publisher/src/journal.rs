@@ -228,50 +228,77 @@ impl RecordJournal {
         hash: String,
         records: &[R],
     ) -> Result<(), JournalError> {
+        self.append_blocks(&[(height, hash, records)])
+    }
+
+    /// Append a batch of consecutive blocks and commit the manifest once after
+    /// all record bytes in the batch are durable. Invalid input leaves the
+    /// journal unchanged; a mutation I/O failure poisons it until reopened.
+    pub fn append_blocks<R: AsRef<[u8]>>(
+        &mut self,
+        blocks: &[(u64, String, &[R])],
+    ) -> Result<(), JournalError> {
         self.ensure_healthy()?;
-        if let Some(previous) = self.last_block() {
-            if previous.height.checked_add(1) != Some(height) {
-                return Err(JournalError::Invariant(format!(
-                    "block height {height} does not follow {}",
-                    previous.height
-                )));
-            }
-        }
-        if let Some(bad) = records
-            .iter()
-            .find(|record| record.as_ref().len() != self.layout.record_bytes)
-        {
-            return Err(JournalError::Invariant(format!(
-                "record has {} bytes, layout needs {}",
-                bad.as_ref().len(),
-                self.layout.record_bytes
-            )));
+        if blocks.is_empty() {
+            return Ok(());
         }
 
-        let first_position = self.manifest.tree_size;
-        let offset = first_position
+        let mut expected_height = self.last_block().and_then(|b| b.height.checked_add(1));
+        let start_position = self.manifest.tree_size;
+        let offset = start_position
             .checked_mul(self.layout.record_bytes as u64)
             .ok_or_else(|| JournalError::Invariant("record length overflow".into()))?;
+        let mut cursor_position = start_position;
+        let mut staged_blocks = Vec::with_capacity(blocks.len());
+
+        for (height, hash, records) in blocks {
+            if let Some(expected) = expected_height {
+                if *height != expected {
+                    return Err(JournalError::Invariant(format!(
+                        "block height {height} does not follow {}",
+                        expected - 1
+                    )));
+                }
+            }
+            expected_height = height.checked_add(1);
+            if let Some(bad) = records
+                .iter()
+                .find(|record| record.as_ref().len() != self.layout.record_bytes)
+            {
+                return Err(JournalError::Invariant(format!(
+                    "record has {} bytes, layout needs {}",
+                    bad.as_ref().len(),
+                    self.layout.record_bytes
+                )));
+            }
+            let first_position = cursor_position;
+            cursor_position = first_position
+                .checked_add(records.len() as u64)
+                .ok_or_else(|| JournalError::Invariant("tree size overflow".into()))?;
+            cursor_position
+                .checked_mul(self.layout.record_bytes as u64)
+                .ok_or_else(|| JournalError::Invariant("record length overflow".into()))?;
+            staged_blocks.push(JournalBlock {
+                height: *height,
+                hash: hash.clone(),
+                first_position,
+                action_count: records.len() as u64,
+            });
+        }
+
         let mut next = self.manifest.clone();
-        next.tree_size = first_position
-            .checked_add(records.len() as u64)
-            .ok_or_else(|| JournalError::Invariant("tree size overflow".into()))?;
-        next.tree_size
-            .checked_mul(self.layout.record_bytes as u64)
-            .ok_or_else(|| JournalError::Invariant("record length overflow".into()))?;
-        next.blocks.push(JournalBlock {
-            height,
-            hash,
-            first_position,
-            action_count: records.len() as u64,
-        });
+        next.tree_size = cursor_position;
+        next.blocks.extend(staged_blocks);
+
         let result = (|| {
             let mut file = OpenOptions::new().write(true).open(&self.records_path)?;
             file.set_len(offset)?;
             file.seek(SeekFrom::Start(offset))?;
-            for record in records {
-                file.write_all(record.as_ref())?;
-                self.checkpoint("record_write")?;
+            for (_, _, records) in blocks {
+                for record in *records {
+                    file.write_all(record.as_ref())?;
+                    self.checkpoint("record_write")?;
+                }
             }
             file.sync_all()?;
             self.checkpoint("record_sync")?;
