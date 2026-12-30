@@ -92,13 +92,33 @@ impl HttpsSource {
     /// [`DISCOVERY_DEADLINE`] and [`discovery::MAX_DOCUMENT_BYTES`], and does not
     /// count against the product download budget. No result is cached.
     pub async fn discover(&self) -> Result<discovery::Version, DiscoveryError> {
-        self.discover_with_deadline(DISCOVERY_DEADLINE).await
+        self.discover_document().await.map(|(version, _)| version)
     }
 
+    /// Fetch and check the publisher's discovery document, returning both the
+    /// verified contract version and the full parsed [`discovery::Document`]
+    /// (including optional `devnet_generation`).
+    pub async fn discover_document(
+        &self,
+    ) -> Result<(discovery::Version, discovery::Document), DiscoveryError> {
+        self.discover_document_with_deadline(DISCOVERY_DEADLINE)
+            .await
+    }
+
+    #[cfg(test)]
     pub(super) async fn discover_with_deadline(
         &self,
         deadline: Duration,
     ) -> Result<discovery::Version, DiscoveryError> {
+        self.discover_document_with_deadline(deadline)
+            .await
+            .map(|(version, _)| version)
+    }
+
+    pub(super) async fn discover_document_with_deadline(
+        &self,
+        deadline: Duration,
+    ) -> Result<(discovery::Version, discovery::Document), DiscoveryError> {
         let fail = |reason| DiscoveryError {
             origin: self.origin.as_str().trim_end_matches('/').to_string(),
             reason,
@@ -130,7 +150,7 @@ impl HttpsSource {
                 }
                 body.extend_from_slice(&chunk);
             }
-            discovery::check_publisher(&body).map_err(Reason::Document)
+            discovery::check_publisher_document(&body).map_err(Reason::Document)
         };
         match tokio::time::timeout(deadline, fetch).await {
             Ok(result) => result.map_err(fail),
