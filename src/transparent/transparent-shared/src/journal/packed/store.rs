@@ -29,6 +29,19 @@ use zakura_pir_protocol::transparent::events::TransparentEvent;
 use zakura_pir_protocol::transparent::filter::{BlockHash, LookupKey};
 use zakura_pir_protocol::transparent::shard::txid::DisplayRecord;
 
+/// Initial empty checkpoint persisted when creating a new v5 journal.
+///
+/// Uses `generation = 1` so `generation = 0` (`CheckpointRecord::default()`)
+/// remains an invalid/reset sentinel that `PackedJournalStore` never writes to
+/// disk, while a legitimate crash before the first `commit()` (when
+/// `blocks_len == 0` and `generation == 1`) recovers cleanly.
+const INITIAL_EMPTY_CHECKPOINT: CheckpointRecord = CheckpointRecord {
+    blocks_len: 0,
+    tail_segment_id: 0,
+    tail_segment_len: 0,
+    generation: 1,
+};
+
 /// Verification summary for one immutable sealed segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedSegmentReport {
@@ -160,10 +173,11 @@ impl PackedJournalStore {
             found
         } else {
             let created = JournalMeta::new(genesis_hash, start_height, mode, segment_blocks)?;
-            // Persist the initial empty checkpoint before admitting appends so
-            // a missing checkpoint later is unambiguously detected as damage.
-            write_checkpoint(&dir, CheckpointRecord::default())?;
+            // Persist `meta.json` before `checkpoint.bin` so a crash between
+            // the two leaves an empty directory with metadata that `Self::load`
+            // finishes initializing cleanly instead of hitting `has_stray_data`.
             created.write_atomic(&dir)?;
+            write_checkpoint(&dir, INITIAL_EMPTY_CHECKPOINT)?;
             created
         };
 
@@ -212,7 +226,7 @@ impl PackedJournalStore {
             .open(dir.join(BLOCKS_INDEX_FILE))?;
 
         // Guard against destructive recovery when `checkpoint.bin` was lost or
-        // reset to an empty generation-0 record while index or segment data exists.
+        // reset to the uninitialized generation-0 sentinel.
         let has_data = index.metadata()?.len() > 0 || has_any_segment_files(&dir)?;
         match read_checkpoint_optional(&dir)? {
             None => {
@@ -223,12 +237,12 @@ impl PackedJournalStore {
                     )));
                 }
                 if writable {
-                    write_checkpoint(&dir, CheckpointRecord::default())?;
+                    write_checkpoint(&dir, INITIAL_EMPTY_CHECKPOINT)?;
                 }
             }
-            Some(cp) if cp.blocks_len == 0 && cp.generation == 0 && has_data => {
+            Some(cp) if cp.generation == 0 => {
                 return Err(EventStoreError::Invariant(format!(
-                    "{} has an empty generation-0 {CHECKPOINT_FILE} while holding journal data; refusing destructive recovery",
+                    "{} has an uninitialized generation-0 {CHECKPOINT_FILE}; refusing destructive recovery",
                     dir.display()
                 )));
             }
@@ -426,10 +440,9 @@ impl PackedJournalStore {
         self.blocks.get(usize::try_from(index).ok()?).copied()
     }
 
-    /// O(1) amortized lookup of block height by internal block hash.
     /// Looks up a block height by hash without allocating a separate hash-map
     /// index (scans the in-memory `blocks.idx` entries in reverse from tip so
-    /// recent lookups complete in nanoseconds with zero extra heap memory).
+    /// recent lookups complete quickly with zero extra heap memory).
     pub fn height_by_hash(&self, hash: BlockHash) -> Option<u64> {
         let target = hash.internal_bytes();
         self.blocks
@@ -704,6 +717,13 @@ impl PackedJournalStore {
             self.blocks[keep - 1].segment_id
         };
         let crossed_sealed = keep > 0 && target_seg_id < prev_tail_seg_id;
+        if crossed_sealed {
+            // Verify the destination sealed segment (including `index_blake3`
+            // and frame extent) before publishing a new checkpoint or running
+            // destructive CoW truncation so corrupted `blocks.idx` offsets can
+            // never truncate an intact sealed frame.
+            self.verify_one_sealed_segment(target_seg_id)?;
+        }
         self.commit_prefix(keep)?;
         if let Err(error) = self.reconcile_writer_tail(crossed_sealed) {
             self.poison_writer(&error);
@@ -815,12 +835,26 @@ impl PackedJournalStore {
         height: u64,
         entry: BlockIndexEntry,
     ) -> Result<Vec<u8>, EventStoreError> {
-        let bytes = self.read_cache.lock().unwrap().read_frame(
+        let bytes = match self.read_cache.lock().unwrap().read_frame(
             &self.dir,
             entry.segment_id,
             entry.frame_offset,
             entry.frame_len as usize,
-        )?;
+        ) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                // On a read-only view, a concurrent rollback may have pruned or
+                // truncated the target segment; clear the cached descriptor and
+                // report a rollback cleanly instead of a raw I/O error.
+                self.read_cache.lock().unwrap().clear();
+                if self.writer.is_none() && !self.still_committed(height, entry)? {
+                    return Err(EventStoreError::Invariant(format!(
+                        "journal rolled back while reading height {height}; refresh reader"
+                    )));
+                }
+                return Err(error);
+            }
+        };
         match verify_block_frame_identity(&bytes, height, entry.block_hash, self.meta.mode) {
             Ok(_) => Ok(bytes),
             Err(error) => {
@@ -857,6 +891,11 @@ impl PackedJournalStore {
             return Ok(None);
         };
         let bytes = self.read_checked_frame_bytes(height, entry)?;
+        if self.meta.mode == JournalMode::EventsOnly && entry.record_count != 0 {
+            return Err(EventStoreError::Invariant(
+                "nonzero record_count in blocks.idx for EventsOnly journal".into(),
+            ));
+        }
         let events = decode_block_events(&bytes)?;
         if events.len() as u32 != entry.event_count {
             return Err(EventStoreError::Invariant(
@@ -1010,6 +1049,11 @@ impl PackedJournalStore {
             let bytes = self.read_checked_frame_bytes(height, entry)?;
             match self.meta.mode {
                 JournalMode::EventsOnly => {
+                    if entry.record_count != 0 {
+                        return Err(EventStoreError::Invariant(format!(
+                            "active tail nonzero record count at height {height} in EventsOnly mode"
+                        )));
+                    }
                     let events = decode_block_events(&bytes)?;
                     if events.len() as u32 != entry.event_count {
                         return Err(EventStoreError::Invariant(format!(
@@ -1183,6 +1227,11 @@ impl PackedJournalStore {
     }
 
     fn check_files(&self, checkpoint: CheckpointRecord) -> Result<usize, EventStoreError> {
+        if checkpoint.generation == 0 {
+            return Err(EventStoreError::Invariant(
+                "uninitialized generation-0 v5 checkpoint".into(),
+            ));
+        }
         if !checkpoint
             .blocks_len
             .is_multiple_of(BLOCK_INDEX_ENTRY_BYTES as u64)
@@ -1233,6 +1282,7 @@ impl PackedJournalStore {
                 common,
                 &tail,
                 self.meta.segment_blocks,
+                self.meta.mode,
                 checkpoint,
             )?;
             Ok((common, tail))
@@ -1376,6 +1426,11 @@ impl PackedJournalSnapshot {
             return Ok(None);
         };
         let bytes = self.read_checked_frame_bytes(height, entry)?;
+        if self.meta.mode == JournalMode::EventsOnly && entry.record_count != 0 {
+            return Err(EventStoreError::Invariant(
+                "nonzero record_count in blocks.idx for EventsOnly journal".into(),
+            ));
+        }
         let events = decode_block_events(&bytes)?;
         if events.len() as u32 != entry.event_count {
             return Err(EventStoreError::Invariant(

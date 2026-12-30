@@ -899,3 +899,197 @@ fn verify_detects_blocks_idx_event_count_bit_flip_in_active_tail_and_sealed_segm
         .to_string()
         .contains("blocks.idx BLAKE3 digest mismatch"));
 }
+
+#[test]
+fn first_batch_crash_before_commit_recovers_cleanly_and_allows_concurrent_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut writer = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::EventsOnly,
+        4,
+    )
+    .unwrap();
+    // Append uncommitted blocks before the very first commit (creating seg-000000.bin).
+    for h in 0..3 {
+        writer
+            .append_events_block(h, block_hash(h, 1), &sample_events(h, 1))
+            .unwrap();
+    }
+    assert!(temp.path().join("segments/seg-000000.bin").exists());
+
+    // A concurrent lock-free reader MUST open cleanly and observe 0 committed blocks.
+    let reader = PackedJournalStore::open_existing(temp.path()).unwrap();
+    assert_eq!(reader.covered_through(), None);
+    assert_eq!(reader.blocks_covered(), 0);
+    drop(reader);
+
+    // Simulate a crash mid-first-commit after flushing blocks.idx bytes before checkpoint update.
+    drop(writer);
+    std::fs::write(
+        temp.path().join("blocks.idx"),
+        vec![0x55u8; crate::journal::format::BLOCK_INDEX_ENTRY_BYTES * 2],
+    )
+    .unwrap();
+
+    // Reopening writable MUST recover cleanly back to empty and accept new commits.
+    let mut recovered = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::EventsOnly,
+        4,
+    )
+    .unwrap();
+    assert_eq!(recovered.covered_through(), None);
+    assert_eq!(
+        std::fs::metadata(temp.path().join("blocks.idx"))
+            .unwrap()
+            .len(),
+        0
+    );
+    assert!(!temp.path().join("segments/seg-000000.bin").exists());
+
+    recovered
+        .append_events_block(0, block_hash(0, 2), &sample_events(0, 2))
+        .unwrap();
+    recovered.commit().unwrap();
+    assert_eq!(recovered.covered_through(), Some(0));
+}
+
+#[test]
+fn fallback_seal_rejects_corrupted_blocks_idx_event_count_and_events_only_nonzero_record_count() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut writer = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::FullDetails,
+        4,
+    )
+    .unwrap();
+    for h in 0..3 {
+        let records = vec![IndexedDisplayRecord::plain(0, sample_display(h, 1)).unwrap()];
+        writer
+            .append_details_block(h, block_hash(h, 1), &records)
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    drop(writer);
+
+    // Corrupt event_count in blocks.idx for committed unsealed block 1.
+    let idx_path = temp.path().join("blocks.idx");
+    let mut idx_bytes = std::fs::read(&idx_path).unwrap();
+    idx_bytes[crate::journal::format::BLOCK_INDEX_ENTRY_BYTES + 48] ^= 0x01;
+    std::fs::write(&idx_path, &idx_bytes).unwrap();
+
+    // Reopen mid-segment and append past the segment boundary to trigger fallback sealing.
+    let mut reopened = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::FullDetails,
+        4,
+    )
+    .unwrap();
+    let r3 = vec![IndexedDisplayRecord::plain(0, sample_display(3, 1)).unwrap()];
+    reopened
+        .append_details_block(3, block_hash(3, 1), &r3)
+        .unwrap();
+    let r4 = vec![IndexedDisplayRecord::plain(0, sample_display(4, 1)).unwrap()];
+    let err = reopened
+        .append_details_block(4, block_hash(4, 1), &r4)
+        .expect_err("fallback seal must reject corrupted blocks.idx event_count");
+    assert!(err.to_string().contains("event count disagrees"));
+
+    // Also verify EventsOnly rejects nonzero record_count in blocks.idx on open.
+    let ev_temp = tempfile::tempdir().unwrap();
+    let mut ev_writer = PackedJournalStore::open_with_segment_blocks(
+        ev_temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::EventsOnly,
+        4,
+    )
+    .unwrap();
+    ev_writer
+        .append_events_block(0, block_hash(0, 1), &sample_events(0, 1))
+        .unwrap();
+    ev_writer.commit().unwrap();
+    drop(ev_writer);
+
+    let ev_idx_path = ev_temp.path().join("blocks.idx");
+    let mut ev_idx = std::fs::read(&ev_idx_path).unwrap();
+    ev_idx[52] = 1;
+    std::fs::write(&ev_idx_path, &ev_idx).unwrap();
+    let err = PackedJournalStore::open_existing(ev_temp.path())
+        .err()
+        .expect("EventsOnly must reject nonzero record_count in blocks.idx");
+    assert!(err.to_string().contains("nonzero record_count"));
+}
+
+#[test]
+fn rollback_into_sealed_segment_verifies_destination_before_mutating_checkpoint_or_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut writer = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::EventsOnly,
+        4,
+    )
+    .unwrap();
+    for h in 0..6 {
+        writer
+            .append_events_block(h, block_hash(h, 1), &sample_events(h, 1))
+            .unwrap();
+    }
+    writer.commit().unwrap();
+    drop(writer);
+
+    // Corrupt frame_len (bytes 44..48) of the last block (height 3) in sealed segment 0.
+    // Because segment 1 starts at offset 0, index continuity alone does not catch this.
+    let idx_path = temp.path().join("blocks.idx");
+    let mut idx_bytes = std::fs::read(&idx_path).unwrap();
+    let len_off = 3 * crate::journal::format::BLOCK_INDEX_ENTRY_BYTES + 44;
+    let orig_len = u32::from_le_bytes(idx_bytes[len_off..len_off + 4].try_into().unwrap());
+    idx_bytes[len_off..len_off + 4].copy_from_slice(&(orig_len - 1).to_le_bytes());
+    std::fs::write(&idx_path, &idx_bytes).unwrap();
+
+    let cp_before = std::fs::read(temp.path().join("checkpoint.bin")).unwrap();
+    let seg0_before = std::fs::read(temp.path().join("segments/seg-000000.bin")).unwrap();
+    let seg1_before = std::fs::read(temp.path().join("segments/seg-000001.bin")).unwrap();
+
+    let mut reopened = PackedJournalStore::open_with_segment_blocks(
+        temp.path(),
+        TEST_GENESIS,
+        0,
+        JournalMode::EventsOnly,
+        4,
+    )
+    .unwrap();
+    let err = reopened
+        .rollback_to(Some(3))
+        .expect_err("rollback into sealed segment with corrupted blocks.idx must fail");
+    assert!(
+        err.to_string().contains("footer offset")
+            || err
+                .to_string()
+                .contains("blocks.idx BLAKE3 digest mismatch"),
+        "unexpected rollback error: {err}"
+    );
+    assert_eq!(
+        std::fs::read(temp.path().join("checkpoint.bin")).unwrap(),
+        cp_before,
+        "checkpoint must remain untouched when rollback verification fails"
+    );
+    assert_eq!(
+        std::fs::read(temp.path().join("segments/seg-000000.bin")).unwrap(),
+        seg0_before
+    );
+    assert_eq!(
+        std::fs::read(temp.path().join("segments/seg-000001.bin")).unwrap(),
+        seg1_before
+    );
+}

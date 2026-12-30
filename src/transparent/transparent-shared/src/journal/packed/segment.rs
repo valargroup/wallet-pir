@@ -4,9 +4,10 @@
 use super::metadata::SEGMENTS_DIR;
 use crate::journal::events::EventStoreError;
 use crate::journal::format::{
-    decode_segment_footer_parts, encode_segment_footer_with_hasher, verify_block_frame_identity,
-    BlockIndexEntry, JournalMode, SegmentFooter, SegmentHashEntry, FOOTER_HEADER_BYTES,
-    HASH_ENTRY_BYTES, SEGMENT_FOOTER_MAGIC, SEGMENT_FOOTER_TRAILER_BYTES,
+    decode_block_display_records, decode_block_events, decode_segment_footer_parts,
+    encode_segment_footer_with_hasher, verify_block_frame_identity, BlockIndexEntry, JournalMode,
+    SegmentFooter, SegmentHashEntry, FOOTER_HEADER_BYTES, HASH_ENTRY_BYTES, SEGMENT_FOOTER_MAGIC,
+    SEGMENT_FOOTER_TRAILER_BYTES,
 };
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -169,6 +170,36 @@ fn verify_and_hash_segment_frames(
         frame_buf.resize(frame_len, 0);
         file.read_exact_at(&mut frame_buf, entry.frame_offset)?;
         verify_block_frame_identity(&frame_buf, height, entry.block_hash, mode)?;
+        match mode {
+            JournalMode::EventsOnly => {
+                if entry.record_count != 0 {
+                    return Err(EventStoreError::Invariant(format!(
+                        "segment {segment_id} entry at height {height} has nonzero record_count {} in EventsOnly mode",
+                        entry.record_count
+                    )));
+                }
+                let events = decode_block_events(&frame_buf)?;
+                if events.len() as u32 != entry.event_count {
+                    return Err(EventStoreError::Invariant(format!(
+                        "segment {segment_id} frame event count disagrees with blocks.idx at height {height}"
+                    )));
+                }
+            }
+            JournalMode::FullDetails => {
+                let records = decode_block_display_records(&frame_buf)?;
+                if records.len() as u32 != entry.record_count {
+                    return Err(EventStoreError::Invariant(format!(
+                        "segment {segment_id} frame record count disagrees with blocks.idx at height {height}"
+                    )));
+                }
+                let events = decode_block_events(&frame_buf)?;
+                if events.len() as u32 != entry.event_count {
+                    return Err(EventStoreError::Invariant(format!(
+                        "segment {segment_id} frame event count disagrees with blocks.idx at height {height}"
+                    )));
+                }
+            }
+        }
         hasher.update(&frame_buf);
         expected_offset = expected_offset
             .checked_add(u64::from(entry.frame_len))
@@ -301,6 +332,13 @@ pub(super) fn prune_segments_above(
         let Some(name_str) = name.to_str() else {
             continue;
         };
+        if name_str.starts_with(".tmp") && entry.metadata()?.is_file() {
+            // Clean up orphaned copy-on-write temp files left behind by a crash
+            // during `truncate_segment_cow`.
+            std::fs::remove_file(entry.path())?;
+            removed_any = true;
+            continue;
+        }
         let Some(id) = parse_segment_id(name_str) else {
             continue;
         };

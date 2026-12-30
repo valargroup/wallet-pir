@@ -2,7 +2,7 @@
 
 use crate::journal::events::EventStoreError;
 use crate::journal::format::{
-    BlockIndexEntry, CheckpointRecord, BLOCK_INDEX_ENTRY_BYTES, MAX_BLOCK_FRAME_BYTES,
+    BlockIndexEntry, CheckpointRecord, JournalMode, BLOCK_INDEX_ENTRY_BYTES, MAX_BLOCK_FRAME_BYTES,
 };
 use std::fs::File;
 use std::ops::Range;
@@ -29,6 +29,7 @@ pub(super) fn validate_index_tail(
     first_ordinal: usize,
     tail: &[BlockIndexEntry],
     segment_blocks: u64,
+    mode: JournalMode,
     checkpoint: CheckpointRecord,
 ) -> Result<(), EventStoreError> {
     let mut prev = previous;
@@ -40,6 +41,12 @@ pub(super) fn validate_index_tail(
             return Err(EventStoreError::Invariant(format!(
                 "blocks.idx ordinal {ordinal} points to segment {}, expected {expected_segment}",
                 entry.segment_id
+            )));
+        }
+        if mode == JournalMode::EventsOnly && entry.record_count != 0 {
+            return Err(EventStoreError::Invariant(format!(
+                "blocks.idx ordinal {ordinal} has nonzero record_count {} in EventsOnly mode",
+                entry.record_count
             )));
         }
         if entry.frame_len == 0 || entry.frame_len as usize > MAX_BLOCK_FRAME_BYTES {
