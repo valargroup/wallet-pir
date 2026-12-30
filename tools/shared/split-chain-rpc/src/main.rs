@@ -72,6 +72,11 @@ struct Args {
     /// cannot invalidate held table files.
     #[arg(long, default_value_t = 900)]
     refresh_secondary_secs: u64,
+    /// When set, `getrawmempool` returns an empty mempool (`[]` or `{}`) if the upstream
+    /// read-only RPC rejects it with HTTP 403 Forbidden. All block/header/tx and fork-boundary
+    /// checks remain strictly fail-closed.
+    #[arg(long, default_value_t = false)]
+    empty_mempool_on_forbidden: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -201,6 +206,7 @@ struct AppState {
     client: reqwest::Client,
     devnet_rpc_url: String,
     status_url: Option<String>,
+    empty_mempool_on_forbidden: bool,
     gate: Arc<RwLock<GateSnapshot>>,
 }
 
@@ -231,6 +237,7 @@ impl AppState {
         archive: Arc<dyn LocalArchive>,
         devnet_rpc_url: String,
         status_url: Option<String>,
+        empty_mempool_on_forbidden: bool,
     ) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -255,6 +262,7 @@ impl AppState {
             client,
             devnet_rpc_url,
             status_url,
+            empty_mempool_on_forbidden,
             gate: Arc::new(RwLock::new(initial)),
         })
     }
@@ -635,6 +643,17 @@ async fn try_handle_local(state: &AppState, req: Value) -> RouteResult {
                 Err(e) => RouteResult::Local(rpc_error(id, -32603, e.to_string())),
             }
         }
+        "getrawmempool" if state.empty_mempool_on_forbidden => {
+            let verbose = params.first().and_then(Value::as_bool).unwrap_or(false);
+            match forward_upstream(state, &req).await {
+                Ok(resp) => RouteResult::Local(resp),
+                Err(err) if err.contains("403 Forbidden") => {
+                    let empty = if verbose { json!({}) } else { json!([]) };
+                    RouteResult::Local(rpc_ok(id, empty))
+                }
+                Err(err) => RouteResult::Local(rpc_error(id, -32098, err)),
+            }
+        }
         _ => RouteResult::Forward(req),
     }
 }
@@ -781,7 +800,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "opening Zakura archive RocksDB read-only secondary"
     );
     let archive = Arc::new(RocksDbArchive::open(&args.state_dir, network)?);
-    let state = AppState::new(pin, archive, args.devnet_rpc_url, args.status_url)?;
+    let state = AppState::new(
+        pin,
+        archive,
+        args.devnet_rpc_url,
+        args.status_url,
+        args.empty_mempool_on_forbidden,
+    )?;
 
     let initial = state.verify_boundary().await;
     if !initial.ready {
@@ -949,10 +974,23 @@ mod tests {
                                 }
                             };
                             match payload {
-                                Value::Array(items) => {
-                                    Json(Value::Array(items.iter().map(handle_one).collect()))
+                                Value::Array(items) => (
+                                    StatusCode::OK,
+                                    Json(Value::Array(items.iter().map(handle_one).collect())),
+                                )
+                                    .into_response(),
+                                single => {
+                                    if single.get("method").and_then(Value::as_str)
+                                        == Some("getrawmempool")
+                                    {
+                                        return (
+                                            StatusCode::FORBIDDEN,
+                                            Json(json!({"error": "forbidden"})),
+                                        )
+                                            .into_response();
+                                    }
+                                    (StatusCode::OK, Json(handle_one(&single))).into_response()
                                 }
-                                single => Json(handle_one(&single)),
                             }
                         }
                     }
@@ -1021,6 +1059,7 @@ mod tests {
             archive.clone(),
             format!("{base_url}/rpc"),
             Some(format!("{base_url}/api/status")),
+            false,
         )
         .unwrap();
 
@@ -1111,7 +1150,7 @@ mod tests {
         let base_url = spawn_mock_upstream(bad_upstream).await;
         let archive = base_archive(fork_height, fork_hash);
         let pin = ForkPin::new(Network::Testnet, fork_height, &fork_hex).unwrap();
-        let state = AppState::new(pin, archive, format!("{base_url}/rpc"), None).unwrap();
+        let state = AppState::new(pin, archive, format!("{base_url}/rpc"), None, false).unwrap();
 
         let snap = state.verify_boundary().await;
         assert!(!snap.ready);
@@ -1136,5 +1175,102 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn empty_mempool_on_forbidden_only_applies_when_enabled() {
+        let fork_height = 4_791_353;
+        let fork_hash =
+            hash::parse_display("00007c20d898e97482f783eae976719b8651f49bf6474e182ee3e0a42bf50744")
+                .unwrap();
+        let fork_hex = hash::display(&fork_hash);
+
+        let upstream = Arc::new(MockUpstream {
+            fork_height,
+            genesis_hex: hash::display(&Network::Testnet.genesis_hash()),
+            fork_hex: fork_hex.clone(),
+            next_hex: "dac5e74094893a4027ccfd7b3668accfff26f93c4a8cc575e1eff287f209f6ff".into(),
+            next_prev_hex: fork_hex.clone(),
+            generation: RwLock::new("gen-1".into()),
+            upstream_hits: AtomicUsize::new(0),
+        });
+        let base_url = spawn_mock_upstream(upstream).await;
+        let pin = ForkPin::new(Network::Testnet, fork_height, &fork_hex).unwrap();
+
+        let strict = AppState::new(
+            pin.clone(),
+            base_archive(fork_height, fork_hash),
+            format!("{base_url}/rpc"),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(strict.verify_boundary().await.ready);
+        let req_strict = axum::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&json!({
+                    "jsonrpc":"2.0","id":1,"method":"getrawmempool","params":[]
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let resp_strict = router(strict).oneshot(req_strict).await.unwrap();
+        assert_eq!(resp_strict.status(), StatusCode::BAD_GATEWAY);
+
+        let fallback = AppState::new(
+            pin,
+            base_archive(fork_height, fork_hash),
+            format!("{base_url}/rpc"),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(fallback.verify_boundary().await.ready);
+        let app = router(fallback);
+
+        let req_arr = axum::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&json!({
+                    "jsonrpc":"2.0","id":2,"method":"getrawmempool","params":[]
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let resp_arr = app.clone().oneshot(req_arr).await.unwrap();
+        assert_eq!(resp_arr.status(), StatusCode::OK);
+        let body_arr: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_arr.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body_arr["result"], json!([]));
+
+        let req_obj = axum::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&json!({
+                    "jsonrpc":"2.0","id":3,"method":"getrawmempool","params":[true]
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let resp_obj = app.oneshot(req_obj).await.unwrap();
+        assert_eq!(resp_obj.status(), StatusCode::OK);
+        let body_obj: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_obj.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body_obj["result"], json!({}));
     }
 }
