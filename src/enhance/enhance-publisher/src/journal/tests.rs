@@ -192,3 +192,43 @@ fn rewind_truncates_records_and_allows_replacement_blocks() {
         record(4).as_bytes().to_vec()
     );
 }
+
+#[test]
+fn append_blocks_commits_atomically_and_rejects_gaps_without_mutation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut store = open(dir.path());
+    let b10 = [record(1)];
+    let b11: [EnhanceRecord; 0] = [];
+    let b12 = [record(2), record(3)];
+    store
+        .append_blocks(&[
+            (10, "aa".into(), &b10[..]),
+            (11, "bb".into(), &b11[..]),
+            (12, "cc".into(), &b12[..]),
+        ])
+        .unwrap();
+    assert_eq!(store.tree_size(), 3);
+    assert_eq!(store.last_block().unwrap().height, 12);
+
+    // Non-contiguous batch must fail before touching disk or manifest.
+    let b13 = [record(4)];
+    let b15 = [record(5)];
+    assert!(store
+        .append_blocks(&[(13, "dd".into(), &b13[..]), (15, "ff".into(), &b15[..])])
+        .is_err());
+    assert_eq!(store.tree_size(), 3);
+    assert_eq!(store.last_block().unwrap().height, 12);
+
+    drop(store);
+    let reopened = open(dir.path());
+    assert_eq!(reopened.tree_size(), 3);
+    assert_eq!(
+        reopened.read_records(0, 3).unwrap(),
+        [
+            record(1).as_bytes().as_slice(),
+            record(2).as_bytes().as_slice(),
+            record(3).as_bytes().as_slice(),
+        ]
+        .concat()
+    );
+}

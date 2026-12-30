@@ -93,8 +93,10 @@ impl Ingestion for EnhanceIngestion {
             enhance_shared::EnhanceNetwork::Main => zakura_server_chain::Network::Mainnet,
             enhance_shared::EnhanceNetwork::Test => zakura_server_chain::Network::Testnet,
         };
-        const CONCURRENCY: usize = 32;
+        const CONCURRENCY: usize = 64;
+        const COMMIT_BATCH: usize = 2048;
         let mut inflight = std::collections::VecDeque::with_capacity(CONCURRENCY);
+        let mut pending_commit = Vec::with_capacity(COMMIT_BATCH);
         let mut next_height = from;
         while next_height <= through || !inflight.is_empty() {
             while next_height <= through && inflight.len() < CONCURRENCY {
@@ -110,8 +112,15 @@ impl Ingestion for EnhanceIngestion {
                 let block = handle
                     .await
                     .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })??;
-                self.journal.append_block(&block)?;
+                pending_commit.push(block);
+                if pending_commit.len() >= COMMIT_BATCH {
+                    self.journal.append_blocks(&pending_commit)?;
+                    pending_commit.clear();
+                }
             }
+        }
+        if !pending_commit.is_empty() {
+            self.journal.append_blocks(&pending_commit)?;
         }
         Ok(())
     }
