@@ -6,6 +6,7 @@ mod tests;
 mod validation;
 
 use crate::Result;
+use pir_sync_manager::devnet_generation::{DevnetGenerationConfig, ResetTarget};
 use serde::Deserialize;
 use std::net::SocketAddr;
 
@@ -23,6 +24,10 @@ pub struct Product<T> {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub management_listen: SocketAddr,
+    /// Optional devnet generation-ID monitoring and automatic reset configuration.
+    /// Omitted on mainnet.
+    #[serde(default)]
+    pub devnet_generation: Option<DevnetGenerationConfig>,
     /// The one node source followed for every configured product.
     pub chain: Option<Chain>,
     #[cfg(feature = "enhance")]
@@ -116,7 +121,101 @@ impl Config {
         &self,
         publishers: &[pir_pipeline::publisher::PublisherDefinition<axum::Router>],
     ) -> Result<layout::PublisherLayout> {
-        validation::validate(self.management_listen, publishers)
+        validation::validate_with_devnet(
+            self.management_listen,
+            publishers,
+            self.devnet_generation.as_ref(),
+        )
+    }
+
+    /// Returns the deterministic reset targets for every enabled product so
+    /// devnet generation transitions can restore pre-reset snapshots or wipe
+    /// stale derived state cleanly.
+    pub(crate) fn reset_targets(&self) -> Result<Vec<ResetTarget>> {
+        #[allow(unused_mut)]
+        let mut targets = Vec::new();
+        #[cfg(feature = "enhance")]
+        if let Some(settings) = validation::active(&self.enhance, "enhance")? {
+            targets.push(ResetTarget {
+                product: "enhance".into(),
+                state_dir: settings.data_dir.clone(),
+                snapshot_product: Some("enhance".into()),
+                extra_wipe_dirs: vec![settings.data_dir.join("publication")],
+            });
+        }
+        #[cfg(feature = "status")]
+        if let Some(settings) = validation::active(&self.status, "status")? {
+            targets.push(ResetTarget {
+                product: "status".into(),
+                state_dir: settings.publisher.state_dir.clone(),
+                snapshot_product: None,
+                extra_wipe_dirs: Vec::new(),
+            });
+        }
+        #[cfg(feature = "transparent-history")]
+        if let Some(settings) =
+            validation::active(&self.transparent_history, "transparent_history")?
+        {
+            let mut extra = Vec::new();
+            if let Some(snap_dir) = &settings.snapshot_dir {
+                extra.push(snap_dir.clone());
+            }
+            if settings.follow_journal {
+                targets.push(ResetTarget {
+                    product: "transparent_history".into(),
+                    state_dir: settings.publication_root.clone(),
+                    snapshot_product: None,
+                    extra_wipe_dirs: extra,
+                });
+            } else {
+                extra.push(settings.publication_root.clone());
+                targets.push(ResetTarget {
+                    product: "transparent_history".into(),
+                    state_dir: settings.data_dir.clone(),
+                    snapshot_product: Some("transparent_history".into()),
+                    extra_wipe_dirs: extra,
+                });
+            }
+        }
+        #[cfg(feature = "transparent-detail")]
+        if let Some(settings) =
+            validation::active(&self.transaction_details, "transaction_details")?
+        {
+            targets.push(ResetTarget {
+                product: "transaction_details".into(),
+                state_dir: settings.journal.clone(),
+                snapshot_product: Some("transaction_details".into()),
+                extra_wipe_dirs: vec![settings.root.clone()],
+            });
+        }
+        #[cfg(feature = "recovery-witness")]
+        if let Some(settings) = validation::active(&self.recovery_witness, "recovery_witness")? {
+            targets.push(ResetTarget {
+                product: "recovery_witness".into(),
+                state_dir: settings.data_dir.clone(),
+                snapshot_product: Some("recovery_witness".into()),
+                extra_wipe_dirs: Vec::new(),
+            });
+        }
+        #[cfg(feature = "receiver")]
+        if let Some(settings) = validation::active(&self.receiver, "receiver")? {
+            targets.push(ResetTarget {
+                product: "receiver".into(),
+                state_dir: settings.data_dir.clone(),
+                snapshot_product: Some("receiver".into()),
+                extra_wipe_dirs: Vec::new(),
+            });
+        }
+        #[cfg(feature = "ironwood")]
+        if let Some(settings) = validation::active(&self.ironwood, "ironwood")? {
+            targets.push(ResetTarget {
+                product: "ironwood".into(),
+                state_dir: settings.data_dir.clone(),
+                snapshot_product: Some("ironwood".into()),
+                extra_wipe_dirs: Vec::new(),
+            });
+        }
+        Ok(targets)
     }
     pub(crate) fn publishers(
         &self,

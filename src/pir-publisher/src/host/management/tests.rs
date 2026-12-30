@@ -239,13 +239,8 @@ async fn a_stalled_json_body_is_also_bounded() {
         std::future::pending::<()>().await;
     });
     let _server = Server { address, task };
-    let state = Management {
-        status: PublisherStatus::default(),
-        client: reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap(),
-    };
+    let state =
+        Management::new(PublisherStatus::default(), GenerationGate::disabled(), None).unwrap();
     let probe = ReadinessProbe {
         address,
         path: "/probe",

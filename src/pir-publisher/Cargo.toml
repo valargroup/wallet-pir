@@ -34,6 +34,8 @@ transparent-publisher = { path = "../transparent/transparent-publisher", optiona
 receiver-indexer = { path = "../receiver/receiver-indexer", optional = true }
 ironwood-publisher = { path = "../ironwood/ironwood-publisher", optional = true }
 pir-pipeline = { path = "../shared/pir-pipeline" }
+pir-publication = { path = "../shared/pir-publication" }
+pir-sync-manager = { path = "../shared/pir-sync-manager" }
 pir-node-rpc = { path = "../shared/pir-node-rpc", optional = true }
 pir-service-discovery = { version = "1.0.0", path = "../shared/pir-service-discovery" }
 axum = "0.7"
@@ -42,6 +44,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -50,7 +53,6 @@ hex = "0.4"
 zakura-server-chain = { path = "../shared/pir-chain", default-features = false, features = ["receiver", "testing-node"] }
 pir-publication = { path = "../shared/pir-publication", features = ["test-support"] }
 tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
 
 [[test]]
 name = "lifecycle"

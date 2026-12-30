@@ -2302,6 +2302,7 @@ dependencies = [
  "pir-pipeline",
  "pir-publication",
  "pir-service-discovery",
+ "pir-sync-manager",
  "receiver-indexer",
  "recovery-witness-publisher",
  "reqwest",
