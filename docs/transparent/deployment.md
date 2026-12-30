@@ -43,10 +43,12 @@ upgrade and diff counts cover the entire requested range and report identical
 `upgrade.json`'s `stream_sha256 == diff.json`'s `right_stream_sha256` — which
 also verifies node-filled `tx_index` values — and
 `stream_sha256 == right_stream_sha256` when the v4 source has complete
-`display-index/` coverage) and `right_counts.missing_indices == 0`. Complete
-any missing v4 `display-index/` files before dispatching the offline
-`PrivateNetwork=yes` workflow. If a rollback changed the prefix, retain the
-failed copy and use a fresh destination on the new branch.
+`display-index/` coverage) and `right_counts.missing_indices == 0`. If the v4
+source has unresolved missing `display-index/` positions, run
+`pir-publisher journal upgrade` with `--zakura-cookie` and `journal diff`
+directly on the coordinator (rather than the offline `PrivateNetwork=yes`
+workflow). If a rollback changed the prefix, retain the failed copy and use a
+fresh destination on the new branch.
 
 For a timed run on the coordinator, stage a complete genesis copy under
 `/srv/transparent-journal-upgrade/{history,details}/v4` and create an empty
@@ -61,14 +63,21 @@ digests before any restart. Builds before the flag skip the check and still
 deploy and roll back.
 
 During the v4-to-v5 cutover, `pirctl` swaps only the binary symlink and leaves
-publisher configuration untouched. If a v5 build passes `--check-journals`
-during prepare but fails health or probe checks after restart, `pirctl`
-automatically restores the previous v4 binary, which refuses a v5 journal
-(`full-v5/journal`). To complete rollback, flip the publisher configuration
-back to the retained untouched v4 directory (`/srv/transparent-activity/full-v4/journal`
-and the Details equivalent) by hand and restart the publisher (or run
-`pir-deploy rollback publisher`). Keep the v4 directories intact until the
-rollback window closes.
+publisher configuration untouched. Keep the retained v4 directories
+(`/srv/transparent-activity/full-v4/journal` and the Details equivalent) intact
+until the rollback window closes, and follow the matching rollback procedure:
+
+- **Failed cutover (automatic `pirctl` rollback already ran):** `pirctl` has
+  already restored `current` to the v4 binary (and moved `previous` to the
+  failed v5 binary), so the v4 binary refuses `full-v5/journal`. Do **not** run
+  `pir-deploy rollback publisher` (that would swap `current` back to the failed
+  v5 binary). Verify the `current` symlink points to the v4 release, flip the
+  publisher configuration back to the retained v4 directory by hand, and restart
+  the publisher service.
+- **Deliberate rollback from a running v5 cutover:** Flip the publisher
+  configuration back to the retained v4 directory by hand and run
+  `pir-deploy rollback publisher`, then verify `current` points to the v4
+  release and the publisher passes health checks.
 
 ### Verify the upgrade
 
