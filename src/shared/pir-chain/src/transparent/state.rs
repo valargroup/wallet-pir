@@ -81,6 +81,19 @@ pub enum StateError {
     HeightRange(u64),
 }
 
+/// Plain chain-neutral block metadata read from a finalized RocksDB snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockSummary {
+    pub height: u64,
+    pub hash: [u8; 32],
+    pub parent: [u8; 32],
+    pub time: i64,
+    pub sapling_tree_size: Option<u64>,
+    pub orchard_tree_size: Option<u64>,
+    pub ironwood_tree_size: Option<u64>,
+    pub txids: Vec<[u8; 32]>,
+}
+
 /// A read-only view of a running node's finalized state.
 ///
 /// Holds the `ReadStateService` and the non-finalized sender that
@@ -154,6 +167,92 @@ impl StateReader {
             .hash(height)
             .map(|hash| hash.0)
             .ok_or(StateError::MissingBlock(u64::from(height.0)))
+    }
+
+    /// The finalized height for `hash` (protocol byte order), if present.
+    pub fn block_height(&self, hash: [u8; 32]) -> Option<u64> {
+        self.db
+            .height(zakura_chain::block::Hash(hash))
+            .map(|h| u64::from(h.0))
+    }
+
+    /// Raw serialized bytes of the finalized block at `height`.
+    pub fn raw_block_by_height(&self, height: u64) -> Result<Vec<u8>, StateError> {
+        let bytes = self
+            .db
+            .raw_block_result(HashOrHeight::Height(to_height(height)?))
+            .map_err(|e| StateError::Decode {
+                height,
+                reason: e.to_string(),
+            })?
+            .ok_or(StateError::MissingBlock(height))?;
+        Ok(bytes.to_vec())
+    }
+
+    /// Raw serialized bytes of a finalized transaction mined at or below `max_height`.
+    pub fn raw_transaction_up_to_height(
+        &self,
+        txid: [u8; 32],
+        max_height: u64,
+    ) -> Result<Option<Vec<u8>>, StateError> {
+        let tx_hash = zakura_chain::transaction::Hash(txid);
+        let Some(location) = self.db.transaction_location(tx_hash) else {
+            return Ok(None);
+        };
+        if u64::from(location.height.0) > max_height {
+            return Ok(None);
+        }
+        let raw = self
+            .db
+            .raw_transaction_result(tx_hash)
+            .map_err(|e| StateError::Decode {
+                height: u64::from(location.height.0),
+                reason: e.to_string(),
+            })?;
+        Ok(raw.map(|bytes| bytes.to_vec()))
+    }
+
+    /// Plain block summary (header, txids, and shielded tree sizes) at `height`.
+    pub fn block_summary(&self, height: u64) -> Result<BlockSummary, StateError> {
+        let block_height = to_height(height)?;
+        let hash = self
+            .db
+            .hash(block_height)
+            .ok_or(StateError::MissingBlock(height))?
+            .0;
+        let header = self
+            .db
+            .block_header(HashOrHeight::Height(block_height))
+            .ok_or(StateError::MissingBlock(height))?;
+        let txids = self
+            .db
+            .transaction_hashes_for_block(HashOrHeight::Height(block_height))
+            .ok_or(StateError::MissingBlock(height))?
+            .iter()
+            .map(|h| h.0)
+            .collect();
+        let sapling_tree_size = self
+            .db
+            .sapling_tree_by_hash_or_height(HashOrHeight::Height(block_height))
+            .map(|t| t.count());
+        let orchard_tree_size = self
+            .db
+            .orchard_tree_by_hash_or_height(HashOrHeight::Height(block_height))
+            .map(|t| t.count());
+        let ironwood_tree_size = self
+            .db
+            .ironwood_tree_by_hash_or_height(HashOrHeight::Height(block_height))
+            .map(|t| t.count());
+        Ok(BlockSummary {
+            height,
+            hash,
+            parent: header.previous_block_hash.0,
+            time: header.time.timestamp(),
+            sapling_tree_size,
+            orchard_tree_size,
+            ironwood_tree_size,
+            txids,
+        })
     }
 
     /// The full finalized block at `height`.

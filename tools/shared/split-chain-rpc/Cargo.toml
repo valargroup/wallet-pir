@@ -1,0 +1,21 @@
+[package]
+name = "split-chain-rpc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Fail-closed split-chain JSON-RPC proxy combining a read-only Zakura RocksDB prefix with an upstream devnet RPC tail"
+
+[dependencies]
+axum = "0.7"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zakura-server-chain = { path = "../../../src/shared/pir-chain", default-features = false, features = ["rocksdb"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
