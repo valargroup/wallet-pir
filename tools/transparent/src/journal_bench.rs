@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "linux")]
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::time::Instant;
@@ -35,6 +36,7 @@ pub struct GeneratedBlock {
     pub records: Vec<TransparentDisplayRecordV2x>,
     pub transaction_indices: Vec<u16>,
     pub events: Vec<(LookupKey, TransparentEvent)>,
+    pub skipped_records: u64,
 }
 
 /// Ownership marker placed inside directories created by `journal_bench` so
@@ -74,6 +76,8 @@ pub struct JournalBenchReport {
     pub store_version: u16,
     pub blocks: u64,
     pub commit_every: u64,
+    pub cache_eviction_available: bool,
+    pub skipped_records: u64,
     pub write: PhaseMetrics,
     pub disk: DiskFootprint,
     pub scan_display_warm: PhaseMetrics,
@@ -310,6 +314,7 @@ fn build_synthetic_block(height: u64) -> GeneratedBlock {
         records,
         transaction_indices: indices,
         events,
+        skipped_records: 0,
     }
 }
 
@@ -330,6 +335,7 @@ fn build_day_replay_block(day_block: &DayBlock, height: u64, copy: u32) -> Gener
     let mut indices = Vec::with_capacity(day_block.transactions.len() + 1);
     let mut seen_txids = BTreeSet::new();
     let mut max_index = 0u16;
+    let mut skipped_records = 0u64;
 
     for tx in &day_block.transactions {
         let coinbase = tx.index == 0;
@@ -400,6 +406,7 @@ fn build_day_replay_block(day_block: &DayBlock, height: u64, copy: u32) -> Gener
             inputs,
         };
         if record.display_record().is_err() {
+            skipped_records += 1;
             continue;
         }
         max_index = tx.index;
@@ -420,6 +427,7 @@ fn build_day_replay_block(day_block: &DayBlock, height: u64, copy: u32) -> Gener
         records,
         transaction_indices: indices,
         events,
+        skipped_records,
     }
 }
 
@@ -501,18 +509,39 @@ where
     })
 }
 
-/// Advise the Linux kernel to evict cached data pages for every file under `dir`.
+/// Whether this platform supports evicting cached file pages before cold scans.
+pub const fn cache_eviction_available() -> bool {
+    cfg!(target_os = "linux")
+}
+
+/// Flush dirty pages and advise the Linux kernel to evict cached data pages for
+/// every file under `dir`. On non-Linux targets this is a no-op and
+/// [`cache_eviction_available`] returns `false`.
 pub fn evict_file_cache(dir: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe {
+            libc::sync();
+        }
+        evict_file_cache_tree(dir);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn evict_file_cache_tree(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            evict_file_cache(&path);
+            evict_file_cache_tree(&path);
         } else if path.is_file() {
             if let Ok(file) = File::open(&path) {
-                #[cfg(target_os = "linux")]
                 unsafe {
                     libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
                 }
@@ -587,6 +616,7 @@ pub fn run_event_store_benchmark(
     // Pre-generate blocks outside the timed write phase so write metrics measure
     // journal persistence rather than SHA-256 fixture synthesis.
     let generated: Vec<GeneratedBlock> = (0..blocks).map(|h| source.block_at(h)).collect();
+    let skipped_records: u64 = generated.iter().map(|block| block.skipped_records).sum();
 
     let mut store = EventStore::open(journal_dir, MAINNET_GENESIS_DISPLAY, 0)?;
     let store_version = store.version();
@@ -654,6 +684,8 @@ pub fn run_event_store_benchmark(
         store_version,
         blocks,
         commit_every,
+        cache_eviction_available: cache_eviction_available(),
+        skipped_records,
         write,
         disk,
         scan_display_warm,
@@ -674,9 +706,51 @@ mod tests {
             run_event_store_benchmark(&BlockSource::synthetic(), &temp.path().join("j"), 32, 16)
                 .expect("benchmark succeeds");
         assert_eq!(report.blocks, 32);
+        assert_eq!(report.cache_eviction_available, cfg!(target_os = "linux"));
+        assert_eq!(report.skipped_records, 0);
         assert_eq!(report.write.items, 32 * 12 + 1);
         assert_eq!(report.scan_display_cold.items, report.write.items);
         assert_eq!(report.scan_events_cold.items, 32 * 46);
+    }
+
+    #[test]
+    fn day_replay_counts_skipped_records_and_keeps_valid_blocks_at_zero() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let valid_day_path = temp.path().join("valid-day.jsonl");
+        let valid_script = hex::encode(p2pkh_script(1));
+        let txid = "11".repeat(32);
+        let line = serde_json::json!({
+            "type": "block",
+            "transactions": [{
+                "index": 0,
+                "txid": txid,
+                "vin": [],
+                "vout": [{"value_zat": 50_000, "script": valid_script}]
+            }]
+        });
+        fs::write(&valid_day_path, format!("{line}\n")).unwrap();
+
+        let source = BlockSource::load_mainnet_day(&valid_day_path).expect("load valid day");
+        let report =
+            run_event_store_benchmark(&source, &temp.path().join("j-valid"), 4, 2).unwrap();
+        assert_eq!(report.skipped_records, 0);
+        assert_eq!(report.write.items, 4);
+
+        let invalid_day = DayBlock {
+            transactions: vec![DayTransaction {
+                index: 0,
+                txid: "22".repeat(32),
+                vin: Vec::new(),
+                vout: vec![DayOutput {
+                    // Exceeds Zcash MAX_MONEY (21M ZEC), so display_record() rejects it.
+                    value_zat: 2_100_000_000_000_001,
+                    script: valid_script,
+                }],
+            }],
+        };
+        let block = build_day_replay_block(&invalid_day, 0, 0);
+        assert_eq!(block.skipped_records, 1);
+        assert!(block.records.is_empty());
     }
 
     #[test]
