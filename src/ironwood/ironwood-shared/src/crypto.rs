@@ -1,4 +1,4 @@
-//! Canonical `common-hybrid-mlkem` KDF (`ironwood-hybrid-mlkem1024-v1`), discovery tag
+//! Canonical `common-hybrid-mlkem` KDF (`ironwood-joinsplit-hybrid-mlkem1024-kemeleon-poc1`), discovery tag
 //! derivation, direct ML-KEM trial decryption, outgoing `outCiphertext` (`ock'`) recovery,
 //! and [`EnhancePirHandoff`] for zero-`GetTransaction` Enhance PIR retrieval.
 
@@ -63,7 +63,7 @@ pub struct EnhancePirHandoff {
 }
 
 /// Action-scoped cryptographic inputs for hybrid note-key derivation and direct trial
-/// decryption under `ironwood-hybrid-mlkem1024-v1`.
+/// decryption under `ironwood-joinsplit-hybrid-mlkem1024-kemeleon-poc1`.
 #[derive(Copy, Clone, Debug)]
 pub struct HybridNoteActionContext<'a> {
     /// 32-byte classical note key derived from `(ivk, ephemeralKey)`.
@@ -117,7 +117,7 @@ pub fn derive_context_hash(context: &[u8]) -> [u8; 32] {
     blake2b_hash(&PERSONAL_CONTEXT_HASH, &[context])
 }
 
-/// Computes the canonical `context_hash` for `ironwood-hybrid-mlkem1024-v1`.
+/// Computes the canonical `context_hash` for `ironwood-joinsplit-hybrid-mlkem1024-kemeleon-poc1`.
 pub fn default_context_hash() -> [u8; 32] {
     derive_context_hash(HYBRID_CONTEXT)
 }

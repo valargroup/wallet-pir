@@ -152,7 +152,7 @@ pub const DEFAULT_PREPARED_TABLE_CACHE_MAX: usize = 16;
 // ---------------------------------------------------------------------------
 
 /// Public scheme context label bound into hybrid note keys and `ock'`.
-pub const HYBRID_CONTEXT: &[u8] = b"ironwood-hybrid-mlkem1024-v1";
+pub const HYBRID_CONTEXT: &[u8] = b"ironwood-joinsplit-hybrid-mlkem1024-kemeleon-poc1";
 /// BLAKE2b personalization for deriving account-level 64-byte FIPS 203 `(d || z)` KEM seeds.
 pub const PERSONAL_KEM_SEED: [u8; 16] = *b"ZakuraIwHybKemSd";
 /// BLAKE2b personalization for deriving per-diversifier 64-byte FIPS 203 `(d || z)` KEM seeds.
