@@ -1,6 +1,6 @@
-//! NU9 Opaque Action Payloads for Ironwood bundle digest and single-entry sibling
-//! authentication (`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, fixed `1,600 B`,
-//! without a length prefix).
+//! NU9 Hinoki `IronwoodJoinSplit` opaque payload bundle digest and single-entry sibling
+//! authentication (`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, fixed `1,690 B`,
+//! without a length prefix, matching `zakura-core/common` PR `#1456`).
 
 use blake2b_simd::Params as Blake2bParams;
 
@@ -11,7 +11,7 @@ use super::constants::{
 use crate::error::ProtocolError;
 
 /// Computes `payload_leaf_hash[i] = BLAKE2b-256("ZTxIdIrnPaylLeaf", entry)` for one fixed
-/// `1,600`-byte opaque payload entry.
+/// `1,690`-byte opaque payload entry.
 pub fn opaque_payload_entry_hash(entry: &[u8]) -> Result<[u8; 32], ProtocolError> {
     let len = u32::try_from(entry.len()).unwrap_or(u32::MAX);
     if len != OPAQUE_PAYLOAD_LEN {
@@ -26,7 +26,7 @@ pub fn opaque_payload_entry_hash(entry: &[u8]) -> Result<[u8; 32], ProtocolError
     Ok(out)
 }
 
-/// Computes the NU9 Variant 2 opaque payload bundle digest from individual payload leaf hashes:
+/// Computes the NU9 Hinoki Variant 1 opaque payload bundle digest from individual payload leaf hashes:
 /// `BLAKE2b-256("ZTxIdIrnPaylList", leaf[0] || ... || leaf[n - 1])`.
 ///
 /// No count or length prefix is hashed into `ZTxIdIrnPaylList`.
@@ -50,7 +50,7 @@ pub fn ironwood_opaque_payload_digest(
     Ok(out)
 }
 
-/// Computes the NU9 Variant 2 opaque payload bundle digest directly from fixed `1,600`-byte
+/// Computes the NU9 Hinoki Variant 1 opaque payload bundle digest directly from fixed `1,690`-byte
 /// raw opaque payload entries.
 pub fn ironwood_opaque_payload_digest_from_entries(
     entries: &[&[u8]],
@@ -73,9 +73,9 @@ pub fn ironwood_opaque_payload_digest_from_entries(
     Ok(out)
 }
 
-/// Authenticates one retrieved `1,600`-byte `opaquePayload` entry at `action_index` against a
+/// Authenticates one retrieved `1,690`-byte `opaquePayload` entry at `action_index` against a
 /// consensus-committed `expected_digest` (`ZTxIdIrnPaylList`) given the `n - 1` sibling
-/// `ZTxIdIrnPaylLeaf` hashes in action order.
+/// `ZTxIdIrnPaylLeaf` hashes in JoinSplit-then-output order.
 pub fn verify_opaque_payload_entry_against_digest(
     action_index: u32,
     entry: &[u8],

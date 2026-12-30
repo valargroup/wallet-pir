@@ -11,6 +11,7 @@
     "pir-serving",
     "pir-cuda",
     "zakura-server-chain",
+    "ironwood-shared",
     "recovery-witness-shared",
     "recovery-witness-publisher"
   ],

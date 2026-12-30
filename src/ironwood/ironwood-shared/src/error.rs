@@ -160,8 +160,8 @@ pub enum ProtocolError {
         reason: &'static str,
     },
 
-    /// NU9 Ironwood opaque payload length violated `payload_len == OPAQUE_PAYLOAD_LEN (1,600)`.
-    #[error("invalid NU9 opaque payload length {payload_len} (must be 1600)")]
+    /// NU9 Ironwood opaque payload length violated `payload_len == OPAQUE_PAYLOAD_LEN (1,690)`.
+    #[error("invalid NU9 opaque payload length {payload_len} (must be 1690)")]
     InvalidOpaquePayloadLength {
         /// Observed invalid opaque payload entry length.
         payload_len: u32,
