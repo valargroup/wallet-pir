@@ -40,6 +40,8 @@ anchor before each commit. Rerun the same command after interruption.
 The converter verifies the committed prefix before extending it. The
 upgrade and diff counts cover the entire requested range and report identical
 `content_sha256` digests (`content_sha256 == right_content_sha256`, plus
+`upgrade.json`'s `stream_sha256 == diff.json`'s `right_stream_sha256` — which
+also verifies node-filled `tx_index` values — and
 `stream_sha256 == right_stream_sha256` when the v4 source has complete
 `display-index/` coverage) and `right_counts.missing_indices == 0`. Complete
 any missing v4 `display-index/` files before dispatching the offline
@@ -57,6 +59,16 @@ switches the live publisher. During prepare and dry runs, `pirctl` passes
 candidate opens the configured journals read-only and verifies sealed segment
 digests before any restart. Builds before the flag skip the check and still
 deploy and roll back.
+
+During the v4-to-v5 cutover, `pirctl` swaps only the binary symlink and leaves
+publisher configuration untouched. If a v5 build passes `--check-journals`
+during prepare but fails health or probe checks after restart, `pirctl`
+automatically restores the previous v4 binary, which refuses a v5 journal
+(`full-v5/journal`). To complete rollback, flip the publisher configuration
+back to the retained untouched v4 directory (`/srv/transparent-activity/full-v4/journal`
+and the Details equivalent) by hand and restart the publisher (or run
+`pir-deploy rollback publisher`). Keep the v4 directories intact until the
+rollback window closes.
 
 ### Verify the upgrade
 

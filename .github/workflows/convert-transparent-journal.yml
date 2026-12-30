@@ -77,8 +77,8 @@ jobs:
             --stop-height "$STOP" "${flags[@]}" | tee receipts/upgrade.json
           run_journal diff "$root/v4" "$root/v5" --stop-height "$STOP" \
             "${verify[@]}" | tee receipts/diff.json
-          jq -e --arg product "$PRODUCT" \
-            '.start_height == 0 and .details == ($product == "details") and .content_sha256 == .right_content_sha256 and .right_counts.missing_indices == 0' receipts/diff.json
+          jq -e --arg product "$PRODUCT" --slurpfile up receipts/upgrade.json \
+            '.source_version == 4 and .store_version == 5 and .start_height == 0 and .details == ($product == "details") and .content_sha256 == .right_content_sha256 and .right_stream_sha256 == $up[0].stream_sha256 and .right_counts.missing_indices == 0' receipts/diff.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && env.receipts != ''
         with:
