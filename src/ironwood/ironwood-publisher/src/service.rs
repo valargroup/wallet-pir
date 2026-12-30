@@ -304,7 +304,9 @@ fn init_runtime(
     };
     let discovery = DiscoveryPublisher::new(disc_cfg)?;
     let (reg_engine, disc_engine) = config.build_engines(genesis_hash)?;
-    let store = IronwoodPublicationStore::open(&config.data_dir)?;
+    // Publisher persists public setups to disk and never serves PIR queries; disable
+    // the in-memory prepared-table cache so multi-epoch backfills stay bounded in RAM.
+    let store = IronwoodPublicationStore::open_with_cache_limit(&config.data_dir, 0)?;
 
     // PIR-H12: Never advertise ready=true before the first chain observation reconciles.
     let ready = Arc::new(AtomicBool::new(false));

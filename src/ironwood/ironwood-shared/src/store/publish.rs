@@ -85,7 +85,8 @@ pub struct DiscoverySpanInput {
     pub segments: Vec<BuiltDiscoverySegment>,
 }
 
-/// Per-span publication action: reuse the active snapshot's objects or prepare new segments.
+/// Per-span publication action: reuse the active snapshot's objects, install a pre-staged
+/// epoch whose artifacts are already persisted on disk, or prepare new segments inline.
 #[derive(Clone, Debug)]
 pub enum DiscoverySpanPublish {
     /// Reuse the active publication's segment and spill artifacts for `epoch_id`, updating only
@@ -100,7 +101,10 @@ pub enum DiscoverySpanPublish {
         /// Total canonical discovery entries indexed in this span.
         entries_count: u32,
     },
-    /// Prepare and install a freshly built span.
+    /// Already-prepared epoch produced by [`IronwoodPublicationStore::stage_discovery_span`],
+    /// allowing callers to serialize multi-epoch cold-start table preparation in `O(1)` memory.
+    Staged(StoredDiscoveryEpoch),
+    /// Prepare and install a freshly built span inline.
     Built(DiscoverySpanInput),
 }
 
@@ -208,7 +212,9 @@ impl IronwoodPublicationStore {
                     meta.rows_sha256,
                     prepared.public_sha256,
                 )?;
-                newly_prepared.push((descriptor.session_id, prepared));
+                if self.registry_cache.max_entries() > 0 {
+                    newly_prepared.push((descriptor.session_id, prepared));
+                }
                 stored_tables.push(StoredRegistryTable {
                     descriptor: descriptor.clone(),
                     rows_object,
@@ -265,6 +271,117 @@ impl IronwoodPublicationStore {
         Ok(publication)
     }
 
+    /// Prepares and persists one Discovery span's segment tables and public spill artifact
+    /// directly to disk, reusing unchanged segments from the active publication and dropping
+    /// raw 32 MiB row buffers and native P8 matrices before returning.
+    ///
+    /// Callers with multiple dirty epochs (e.g. cold-start backfill) should stage one epoch
+    /// at a time and pass [`DiscoverySpanPublish::Staged`] to
+    /// [`Self::commit_discovery_publication`] so peak memory stays bounded to a single epoch.
+    pub fn stage_discovery_span(
+        &mut self,
+        engine: &IronwoodPirEngine,
+        genesis_hash: [u8; 32],
+        anchor_height: u32,
+        built: DiscoverySpanInput,
+    ) -> Result<StoredDiscoveryEpoch, StoreError> {
+        if engine.domain() != PirDomain::Discovery {
+            return Err(StoreError::Integrity {
+                reason: "expected Discovery PIR engine domain".to_owned(),
+            });
+        }
+        let prev_active = self.state.discovery.active.as_ref();
+        let mut stored_segments = Vec::with_capacity(built.segments.len());
+        let mut seg_descriptors = Vec::with_capacity(built.segments.len());
+        let mut prepared_for_cache = Vec::new();
+
+        for seg in built.segments {
+            let reusable_seg = prev_active
+                .and_then(|prev| prev.epoch_by_id(built.epoch_id))
+                .and_then(|prev_e| {
+                    prev_e.segments.iter().find(|prev_s| {
+                        prev_s.descriptor.bucket == seg.bucket
+                            && prev_s.descriptor.segment == seg.segment
+                            && prev_s.descriptor.seed == seg.seed
+                            && prev_s.descriptor.entries_count == seg.entries_count
+                            && prev_s.descriptor.rows_sha256 == seg.rows_sha256
+                    })
+                });
+            if let Some(prev_s) = reusable_seg {
+                let seg_desc = DiscoverySegmentDescriptor::new(
+                    &genesis_hash,
+                    built.epoch_id,
+                    seg.bucket,
+                    seg.segment,
+                    seg.seed,
+                    seg.entries_count,
+                    seg.rows_sha256,
+                    prev_s.descriptor.public_sha256,
+                )?;
+                stored_segments.push(StoredDiscoverySegment {
+                    descriptor: seg_desc.clone(),
+                    rows_object: prev_s.rows_object.clone(),
+                    setup_object: prev_s.setup_object.clone(),
+                    row_counts: seg.row_counts.to_vec(),
+                });
+                seg_descriptors.push(seg_desc);
+            } else {
+                let prepared = engine.prepare_discovery_table(&seg.rows, &seg.row_counts)?;
+                let rows_object = self.storage.install_bytes(&seg.rows)?;
+                let setup_object = self.storage.install_bytes(&prepared.public_setup)?;
+                let seg_desc = DiscoverySegmentDescriptor::new(
+                    &genesis_hash,
+                    built.epoch_id,
+                    seg.bucket,
+                    seg.segment,
+                    seg.seed,
+                    seg.entries_count,
+                    seg.rows_sha256,
+                    prepared.public_sha256,
+                )?;
+                if self.discovery_cache.max_entries() > 0 {
+                    prepared_for_cache.push((seg_desc.session_id, prepared));
+                }
+                stored_segments.push(StoredDiscoverySegment {
+                    descriptor: seg_desc.clone(),
+                    rows_object,
+                    setup_object,
+                    row_counts: seg.row_counts.to_vec(),
+                });
+                seg_descriptors.push(seg_desc);
+            }
+        }
+
+        let spill_object = if built.spill_entries_count > 0 {
+            Some(self.storage.install_bytes(&built.spill_bytes)?)
+        } else {
+            None
+        };
+
+        let descriptor = DiscoveryEpochDescriptor::new(
+            &genesis_hash,
+            built.epoch_id,
+            built.start_height,
+            built.end_height,
+            anchor_height,
+            built.entries_count,
+            built.pir_entries_count,
+            built.spill_entries_count,
+            built.spill_sha256,
+            built.n_buckets,
+            built.scope_seed,
+            seg_descriptors,
+        )?;
+        for (session_id, prepared) in prepared_for_cache {
+            self.discovery_cache.insert(session_id, prepared);
+        }
+        Ok(StoredDiscoveryEpoch {
+            descriptor,
+            segments: stored_segments,
+            spill_object,
+        })
+    }
+
     /// Commits a Payment Discovery snapshot: prepares dirty bucket-row segment tables,
     /// persists canonical public spill files and immutable map chunks, reuses unchanged spans,
     /// enforces finality immutability across all chunks, and advances the 2-slot ring.
@@ -282,7 +399,6 @@ impl IronwoodPublicationStore {
         let prev_active = self.state.discovery.active.clone();
         let mut stored_epochs = Vec::with_capacity(input.spans.len());
         let mut descriptors = Vec::with_capacity(input.spans.len());
-        let mut newly_prepared = Vec::new();
 
         for span in input.spans {
             match span {
@@ -325,61 +441,19 @@ impl IronwoodPublicationStore {
                     });
                     descriptors.push(descriptor);
                 }
+                DiscoverySpanPublish::Staged(stored) => {
+                    descriptors.push(stored.descriptor.clone());
+                    stored_epochs.push(stored);
+                }
                 DiscoverySpanPublish::Built(built) => {
-                    let mut stored_segments = Vec::with_capacity(built.segments.len());
-                    let mut seg_descriptors = Vec::with_capacity(built.segments.len());
-
-                    for seg in built.segments {
-                        let prepared =
-                            engine.prepare_discovery_table(&seg.rows, &seg.row_counts)?;
-                        let rows_object = self.storage.install_bytes(&seg.rows)?;
-                        let setup_object = self.storage.install_bytes(&prepared.public_setup)?;
-                        let seg_desc = DiscoverySegmentDescriptor::new(
-                            &input.genesis_hash,
-                            built.epoch_id,
-                            seg.bucket,
-                            seg.segment,
-                            seg.seed,
-                            seg.entries_count,
-                            seg.rows_sha256,
-                            prepared.public_sha256,
-                        )?;
-                        newly_prepared.push((seg_desc.session_id, prepared));
-                        stored_segments.push(StoredDiscoverySegment {
-                            descriptor: seg_desc.clone(),
-                            rows_object,
-                            setup_object,
-                            row_counts: seg.row_counts.to_vec(),
-                        });
-                        seg_descriptors.push(seg_desc);
-                    }
-
-                    let spill_object = if built.spill_entries_count > 0 {
-                        Some(self.storage.install_bytes(&built.spill_bytes)?)
-                    } else {
-                        None
-                    };
-
-                    let descriptor = DiscoveryEpochDescriptor::new(
-                        &input.genesis_hash,
-                        built.epoch_id,
-                        built.start_height,
-                        built.end_height,
+                    let stored = self.stage_discovery_span(
+                        engine,
+                        input.genesis_hash,
                         input.anchor_height,
-                        built.entries_count,
-                        built.pir_entries_count,
-                        built.spill_entries_count,
-                        built.spill_sha256,
-                        built.n_buckets,
-                        built.scope_seed,
-                        seg_descriptors,
+                        built,
                     )?;
-                    stored_epochs.push(StoredDiscoveryEpoch {
-                        descriptor: descriptor.clone(),
-                        segments: stored_segments,
-                        spill_object,
-                    });
-                    descriptors.push(descriptor);
+                    descriptors.push(stored.descriptor.clone());
+                    stored_epochs.push(stored);
                 }
             }
         }
@@ -420,9 +494,6 @@ impl IronwoodPublicationStore {
         next_state.discovery.push(publication.clone());
         self.commit_ring_state(next_state)?;
 
-        for (session_id, prepared) in newly_prepared {
-            self.discovery_cache.insert(session_id, prepared);
-        }
         self.prune_prepared_caches();
         Ok(publication)
     }

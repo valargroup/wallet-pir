@@ -132,19 +132,28 @@ impl IronwoodStorePublishExt for IronwoodPublicationStore {
                             reason: err.to_string(),
                         })?;
                 built_epoch_ids.push(epoch_id);
-                spans.push(DiscoverySpanPublish::Built(DiscoverySpanInput {
-                    epoch_id,
-                    start_height: built.start_height,
-                    end_height: built.end_height,
-                    entries_count: built.entries_count,
-                    pir_entries_count: built.pir_entries_count,
-                    spill_entries_count: built.spill_entries_count,
-                    spill_bytes: built.spill_bytes,
-                    spill_sha256: built.spill_sha256,
-                    n_buckets: built.n_buckets,
-                    scope_seed: built.scope_seed,
-                    segments: built.segments,
-                }));
+                // Serialize epoch table preparation one epoch at a time: persist this epoch's
+                // raw rows and public setup to disk immediately and drop its 32 MiB row buffers
+                // before building the next epoch so cold-start backfill stays O(1) in RAM.
+                let staged = self.stage_discovery_span(
+                    engine,
+                    cfg.genesis_hash,
+                    anchor_height,
+                    DiscoverySpanInput {
+                        epoch_id,
+                        start_height: built.start_height,
+                        end_height: built.end_height,
+                        entries_count: built.entries_count,
+                        pir_entries_count: built.pir_entries_count,
+                        spill_entries_count: built.spill_entries_count,
+                        spill_bytes: built.spill_bytes,
+                        spill_sha256: built.spill_sha256,
+                        n_buckets: built.n_buckets,
+                        scope_seed: built.scope_seed,
+                        segments: built.segments,
+                    },
+                )?;
+                spans.push(DiscoverySpanPublish::Staged(staged));
             }
         }
 

@@ -110,10 +110,14 @@ pub(super) struct PreparedTableLru {
 impl PreparedTableLru {
     pub(super) fn new(max_entries: usize) -> Self {
         Self {
-            max_entries: max_entries.max(1),
+            max_entries,
             order: VecDeque::new(),
             entries: HashMap::new(),
         }
+    }
+
+    pub(super) fn max_entries(&self) -> usize {
+        self.max_entries
     }
 
     pub(super) fn get(
@@ -130,6 +134,9 @@ impl PreparedTableLru {
         session_id: SessionId,
         table: PreparedPirTable<IronwoodTableData>,
     ) {
+        if self.max_entries == 0 {
+            return;
+        }
         self.entries.insert(session_id, table);
         self.touch(session_id);
         while self.entries.len() > self.max_entries {

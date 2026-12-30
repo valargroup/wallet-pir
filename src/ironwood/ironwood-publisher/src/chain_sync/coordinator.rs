@@ -147,6 +147,7 @@ impl IronwoodChainCoordinator {
             ..Default::default()
         };
         let mut fetched_blocks: HashMap<u32, IronwoodBlockPayloads> = HashMap::new();
+        let mut unique_blocks_fetched: u32 = 0;
         let mut first_err: Option<PublisherError> = None;
 
         // Product 1: PKI Registry (isolated error & gate handling).
@@ -156,6 +157,7 @@ impl IronwoodChainCoordinator {
                 activation,
                 target_registry_tick,
                 &mut fetched_blocks,
+                &mut unique_blocks_fetched,
             )
             .await
         {
@@ -171,7 +173,13 @@ impl IronwoodChainCoordinator {
 
         // Product 2: Payment Discovery (isolated error & gate handling).
         match self
-            .sync_discovery_product(source, activation, target_anchor, &mut fetched_blocks)
+            .sync_discovery_product(
+                source,
+                activation,
+                target_anchor,
+                &mut fetched_blocks,
+                &mut unique_blocks_fetched,
+            )
             .await
         {
             Ok((anc, published)) => {
@@ -191,7 +199,7 @@ impl IronwoodChainCoordinator {
             }
         }
 
-        outcome.blocks_ingested = fetched_blocks.len() as u32;
+        outcome.blocks_ingested = unique_blocks_fetched;
         outcome.registry_catching_up = self.store.is_registry_catching_up();
         outcome.discovery_catching_up = self.store.is_discovery_catching_up();
         outcome.is_catching_up = outcome.registry_catching_up || outcome.discovery_catching_up;
@@ -208,6 +216,7 @@ impl IronwoodChainCoordinator {
         activation: u32,
         target_registry_tick: u32,
         fetched_blocks: &mut HashMap<u32, IronwoodBlockPayloads>,
+        unique_blocks_fetched: &mut u32,
     ) -> Result<(Option<u32>, bool), PublisherError> {
         let mut anc_seen = None;
         let mut forked = false;
@@ -246,7 +255,8 @@ impl IronwoodChainCoordinator {
 
         let mut next_reg = self.registry.current_height().map_or(activation, |h| h + 1);
         while next_reg <= target_registry_tick {
-            let block = fetch_block_cached(source, fetched_blocks, next_reg).await?;
+            let block =
+                fetch_block_cached(source, fetched_blocks, unique_blocks_fetched, next_reg).await?;
             if let Some(prev_hash) = self.registry.current_block_hash() {
                 if block.prev_block_hash != prev_hash {
                     self.store.set_registry_catching_up(true)?;
@@ -291,6 +301,7 @@ impl IronwoodChainCoordinator {
         activation: u32,
         target_anchor: u32,
         fetched_blocks: &mut HashMap<u32, IronwoodBlockPayloads>,
+        unique_blocks_fetched: &mut u32,
     ) -> Result<(Option<u32>, bool), PublisherError> {
         let mut anc_seen = None;
         let mut forked = false;
@@ -328,7 +339,10 @@ impl IronwoodChainCoordinator {
 
         let mut next_disc = self.discovery.last_height().map_or(activation, |h| h + 1);
         while next_disc <= target_anchor {
-            let block = fetch_block_cached(source, fetched_blocks, next_disc).await?;
+            // Take from the cache so decoded block payloads are freed incrementally
+            // during multi-hundred-block cold-start backfills.
+            let block =
+                take_block_cached(source, fetched_blocks, unique_blocks_fetched, next_disc).await?;
             if self.discovery.last_height().is_some()
                 && block.prev_block_hash != self.discovery.last_block_hash()
             {
@@ -337,7 +351,7 @@ impl IronwoodChainCoordinator {
                     "discovery block {next_disc} prev_block_hash diverged mid-replay"
                 )));
             }
-            ingest_discovery_decoded_block(&mut self.discovery, block)?;
+            ingest_discovery_decoded_block(&mut self.discovery, &block)?;
             next_disc += 1;
         }
 
@@ -426,6 +440,7 @@ impl IronwoodChainCoordinator {
 async fn fetch_block_cached<'a, S: IronwoodChainSource>(
     source: &S,
     cache: &'a mut HashMap<u32, IronwoodBlockPayloads>,
+    unique_blocks_fetched: &mut u32,
     height: u32,
 ) -> Result<&'a IronwoodBlockPayloads, PublisherError> {
     if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(height) {
@@ -436,7 +451,28 @@ async fn fetch_block_cached<'a, S: IronwoodChainSource>(
                 block.height
             )));
         }
+        *unique_blocks_fetched = unique_blocks_fetched.saturating_add(1);
         entry.insert(block);
     }
     Ok(cache.get(&height).expect("just populated block height"))
+}
+
+async fn take_block_cached<S: IronwoodChainSource>(
+    source: &S,
+    cache: &mut HashMap<u32, IronwoodBlockPayloads>,
+    unique_blocks_fetched: &mut u32,
+    height: u32,
+) -> Result<IronwoodBlockPayloads, PublisherError> {
+    if let Some(block) = cache.remove(&height) {
+        return Ok(block);
+    }
+    let block = source.block_payloads(height).await?;
+    if block.height != height {
+        return Err(PublisherError::ChainSync(format!(
+            "expected block height {height}, source returned {}",
+            block.height
+        )));
+    }
+    *unique_blocks_fetched = unique_blocks_fetched.saturating_add(1);
+    Ok(block)
 }
