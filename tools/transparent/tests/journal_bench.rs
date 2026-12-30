@@ -31,6 +31,18 @@ fn v5_packed_journal_meets_file_disk_syscall_and_no_sidecar_budgets() {
     assert_eq!(v5.scan_events_cold.items, expected_events);
     assert!(v5.disk.files <= 8, "v5 files: {}", v5.disk.files);
     assert!(v5.disk.allocated_bytes >= v5.disk.apparent_bytes);
+    // Deterministic 256-block synthetic fixture measures ~729 KiB apparent / ~741 KiB allocated.
+    // Enforce upper bounds so frame-encoding bloat fails CI even after the v4 baseline is retired.
+    assert!(
+        v5.disk.apparent_bytes <= 850_000,
+        "v5 apparent bytes regressed above 850 KB budget: {}",
+        v5.disk.apparent_bytes
+    );
+    assert!(
+        v5.disk.allocated_bytes <= 900_000,
+        "v5 allocated bytes regressed above 900 KB budget: {}",
+        v5.disk.allocated_bytes
+    );
     assert!(
         v5.scan_display_cold.wall_seconds < 2.0,
         "v5 cold display scan exceeded 2s budget: {:.3}s",

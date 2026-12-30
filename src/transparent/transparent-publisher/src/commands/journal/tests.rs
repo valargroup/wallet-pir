@@ -146,6 +146,22 @@ fn v5_diff_and_check_verify_events_display_and_eventless_indices() {
         assert!(!left.path().join("display-index").exists());
 
         let diff_report = diff(left.path(), Some(right.path()), details, None, None).unwrap();
+        // Pinned canonical receipt digests computed against the frozen PR #515
+        // v4/v5 `hash_canonical_block` encoding so any silent encoding drift
+        // breaks this test even after v4 is retired.
+        let (expected_stream_sha256, expected_content_sha256) = if details {
+            (
+                "2358b1721f37f7c77f15229d88476ac9b76e2bde269cd2982e891a6d3ba75056",
+                "eb1e1d0741092e484574586252189d0cb1ed6141ff86b4cc8dd9aa65ff008037",
+            )
+        } else {
+            (
+                "27b9e4e978f64b9f27a65fb81fc5e888a9a0f9dec0badc3de777d4bec83d9ad1",
+                "27b9e4e978f64b9f27a65fb81fc5e888a9a0f9dec0badc3de777d4bec83d9ad1",
+            )
+        };
+        assert_eq!(diff_report["stream_sha256"], expected_stream_sha256);
+        assert_eq!(diff_report["content_sha256"], expected_content_sha256);
         assert_eq!(diff_report["source_version"], 5);
         assert_eq!(diff_report["store_version"], 5);
         assert_eq!(diff_report["counts"]["missing_indices"], 0);
