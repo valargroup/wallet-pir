@@ -13,7 +13,7 @@ use crate::error::DiscoveryError;
 
 impl DiscoveryPublisher {
     /// Ingests one canonical block's non-coinbase Ironwood actions, indexing
-    /// `1,600 B` non-`"ZKR1"` discovery payloads together with `action_pos` and `148 B` compact fields.
+    /// `1,690 B` non-`"ZKR1"` discovery payloads together with `action_pos` and `148 B` compact fields.
     pub fn ingest_block(
         &mut self,
         height: u32,

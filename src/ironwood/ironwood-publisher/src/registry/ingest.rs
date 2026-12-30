@@ -28,7 +28,7 @@ impl RegistryPublisher {
     }
 
     /// Ingests one canonical NU9 block enforcing ZIP 218 action limits (`<= 330`) and
-    /// fixed `1,600`-byte opaque payload length.
+    /// fixed `1,690`-byte opaque payload length.
     ///
     /// Malformed `ZKR1` actions are skipped per-entry and counted in metrics without
     /// aborting the block; duplicate digests are ignored so earliest canonical inclusion wins.
@@ -48,7 +48,7 @@ impl RegistryPublisher {
             .any(|a| a.opaque_bytes.len() != OPAQUE_PAYLOAD_LEN as usize)
         {
             return Err(RegistryError::InvalidOpaquePayloadBounds {
-                reason: "opaque payload action length must equal 1600",
+                reason: "opaque payload action length must equal 1690",
             });
         }
         self.ingest_bounded(

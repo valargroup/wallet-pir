@@ -26,7 +26,7 @@ pub trait IronwoodChainSource: Send + Sync {
     /// Returns the protocol-order 32-byte block hash at canonical `height`.
     fn block_hash_at(&self, height: u32) -> ChainFuture<'_, [u8; 32]>;
 
-    /// Reads and decodes canonical NU9 Ironwood Variant 2 opaque action payloads at `height`.
+    /// Reads and decodes canonical NU9 Hinoki Ironwood Variant 1 (`(4, 1)`) JoinSplit opaque payloads at `height`.
     fn block_payloads(&self, height: u32) -> ChainFuture<'_, IronwoodBlockPayloads>;
 }
 

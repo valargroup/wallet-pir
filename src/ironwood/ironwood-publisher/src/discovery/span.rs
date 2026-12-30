@@ -34,7 +34,7 @@ impl SpanIndex {
 }
 
 /// Validates ZIP 218 block action count, strict ascending `(tx_index, action_index)` order,
-/// and fixed `1,600`-byte opaque payload length bounds.
+/// and fixed `1,690`-byte opaque payload length bounds.
 pub(super) fn validate_discovery_block_actions(
     height: u32,
     actions: &[DiscoveryBlockAction<'_>],
@@ -57,7 +57,7 @@ pub(super) fn validate_discovery_block_actions(
         if action.opaque_bytes.len() != OPAQUE_PAYLOAD_LEN as usize {
             return Err(DiscoveryError::InvalidOpaquePayloadBounds {
                 height,
-                reason: "opaque payload action length must equal OPAQUE_PAYLOAD_LEN (1,600 B)",
+                reason: "opaque payload action length must equal OPAQUE_PAYLOAD_LEN (1,690 B)",
             });
         }
     }
