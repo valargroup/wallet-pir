@@ -14,14 +14,21 @@ pub(crate) struct Action {
     pub enc_ciphertext: [u8; 580],
     pub out_ciphertext: [u8; 80],
 }
-/// One Ironwood JoinSplit output. The pair has no value commitment, so Enhance
-/// records and zero-OVK receiver recovery cannot use it as an ordinary Action.
+/// One Ironwood JoinSplit output (`v7::pq_shielded::IronwoodOutput`).
+///
+/// JoinSplit value conservation is proven per-JoinSplit against its single
+/// `value_balance`, so outputs carry `enc_ciphertext` and `out_ciphertext` on
+/// the wire but legitimately have no per-output Pedersen value commitment
+/// (`cv_net`). Zero-OVK receiver recovery therefore skips JoinSplit outputs,
+/// while Enhance records emit a zero `cv_net` alongside the real ciphertext
+/// suffix, `out_ciphertext`, and canonical transaction metadata.
 #[derive(Debug)]
 pub(crate) struct IronwoodJoinSplitNote {
     pub nullifier: [u8; 32],
     pub cm_x: [u8; 32],
     pub ephemeral_key: [u8; 32],
     pub enc_ciphertext: [u8; 580],
+    pub out_ciphertext: [u8; 80],
     #[allow(dead_code)]
     pub payload: [u8; zcash_transaction_wire::OPAQUE_PAYLOAD_LEN],
 }
@@ -285,6 +292,7 @@ impl Transaction {
                             cm_x: *output.cmx,
                             ephemeral_key: *output.ephemeral_key,
                             enc_ciphertext: *output.enc_ciphertext,
+                            out_ciphertext: *output.out_ciphertext,
                             payload: *output.payload,
                         })
                         .collect()
