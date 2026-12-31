@@ -289,25 +289,37 @@ impl IronwoodRemoteSync {
         for obj in &missing {
             staged.push((obj.clone(), self.client.fetch_object(obj).await?));
         }
+        let mut installed_refs = Vec::new();
         if !staged.is_empty() || need_empty_rank {
             let objs_dir = root.join("objects");
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                let objects = PublishedObjectStore::open(objs_dir)?;
-                if need_empty_rank {
-                    let installed = objects.store(&[])?;
-                    if installed.bytes != 0 || installed.sha256 != empty_sha256 {
-                        return Err("installed empty rank index mismatch".into());
+            let (done, install_res) = tokio::task::spawn_blocking(move || {
+                let mut done = Vec::new();
+                let res = (|| -> Result<()> {
+                    let objects = PublishedObjectStore::open(objs_dir)?;
+                    if need_empty_rank {
+                        let installed = objects.store(&[])?;
+                        if installed.bytes != 0 || installed.sha256 != empty_sha256 {
+                            return Err("installed empty rank index mismatch".into());
+                        }
+                        done.push(installed);
                     }
-                }
-                for (expected, verified) in staged {
-                    let installed = objects.store_stream(fs::File::open(verified.path())?)?;
-                    if installed != expected {
-                        return Err("installed remote object digest/length mismatch".into());
+                    for (expected, verified) in staged {
+                        let installed = objects.store_stream(fs::File::open(verified.path())?)?;
+                        if installed != expected {
+                            return Err("installed remote object digest/length mismatch".into());
+                        }
+                        done.push(installed);
                     }
-                }
-                Ok(())
+                    Ok(())
+                })();
+                (done, res)
             })
-            .await??;
+            .await?;
+            if let Err(err) = install_res {
+                cleanup_uncommitted_objects(&root, &done);
+                return Err(err);
+            }
+            installed_refs = done;
         }
 
         let engine = match self.domain {
@@ -333,22 +345,44 @@ impl IronwoodRemoteSync {
         let changed = match apply_result {
             Ok(changed) => changed,
             Err(err) => {
-                // Remove newly installed objects from `objects/` so a rejected state leaves no orphans.
-                let objs_dir = root.join("objects");
-                for obj in &missing {
-                    let _ = fs::remove_file(objs_dir.join(&obj.sha256));
-                }
-                if need_empty_rank {
-                    if let Some(ref obj) = empty_rank_ref {
-                        let _ = fs::remove_file(objs_dir.join(&obj.sha256));
-                    }
-                }
+                // Reconcile against durable `state.json` before deleting anything so an uncertain
+                // post-persist error never removes objects referenced by a committed manifest.
+                reconcile_failed_apply(host, &root, &installed_refs);
                 return Err(err.into());
             }
         };
         self.client.collect(&BTreeSet::new())?;
         self.last_etag = Some(etag);
         Ok(changed)
+    }
+}
+
+fn reconcile_failed_apply(host: &IronwoodHost, root: &Path, installed: &[ObjectReference]) {
+    let _ = host.reload_from_disk();
+    cleanup_uncommitted_objects(root, installed);
+}
+
+fn cleanup_uncommitted_objects(root: &Path, candidates: &[ObjectReference]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let keep: BTreeSet<String> = match IronwoodPublicationStore::read_state_json_from_root(root) {
+        Ok(Some(bytes)) => match serde_json::from_slice::<PublicationRingState>(&bytes) {
+            Ok(persisted) => persisted
+                .all_object_references()
+                .into_iter()
+                .map(|r| r.sha256)
+                .collect(),
+            Err(_) => return,
+        },
+        Ok(None) => BTreeSet::new(),
+        Err(_) => return,
+    };
+    let objs_dir = root.join("objects");
+    for obj in candidates {
+        if !keep.contains(&obj.sha256) {
+            let _ = fs::remove_file(objs_dir.join(&obj.sha256));
+        }
     }
 }
 
@@ -424,4 +458,105 @@ async fn run_role(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironwood_shared::store::RegistryPublishInput;
+
+    #[test]
+    fn cleanup_reconciles_persisted_state_and_never_deletes_committed_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let genesis = [0x11u8; 32];
+        let engine = IronwoodPirEngine::mock(PirDomain::Registry, genesis);
+        let mut store = IronwoodPublicationStore::open(dir.path()).unwrap();
+        let pub_a = store
+            .commit_registry_publication(
+                &engine,
+                RegistryPublishInput {
+                    network: "regtest",
+                    genesis_hash: genesis,
+                    activation_height: 100,
+                    anchor_height: 100,
+                    anchor_hash: [0x22u8; 32],
+                    total_entries_count: 0,
+                    running_hash: ironwood_shared::running_hash_initial(),
+                    tables: Vec::new(),
+                },
+            )
+            .unwrap();
+        let host = IronwoodHost::new_registry_only(
+            IronwoodPublicationStore::open(dir.path()).unwrap(),
+            engine.clone(),
+            4,
+        )
+        .unwrap();
+        let objs = PublishedObjectStore::open(dir.path().join("objects")).unwrap();
+
+        // 1. Pre-commit rejection: unreferenced candidate is removed while committed pub_a stays valid.
+        let orphan = objs.store(b"uncommitted-object-bytes").unwrap();
+        assert!(dir.path().join("objects").join(&orphan.sha256).exists());
+        reconcile_failed_apply(&host, dir.path(), std::slice::from_ref(&orphan));
+        assert!(!dir.path().join("objects").join(&orphan.sha256).exists());
+        assert_eq!(
+            IronwoodPublicationStore::open(dir.path())
+                .unwrap()
+                .active_registry()
+                .unwrap()
+                .map_sha256,
+            pub_a.map_sha256
+        );
+
+        // 2. Commit succeeded on disk (pub_b persisted to state.json) before reporting an error
+        //    while host memory still held pub_a: reconcile reloads pub_b, retains all referenced
+        //    objects, removes only unreferenced extras, and reopening succeeds on pub_b.
+        let pub_b = store
+            .commit_registry_publication(
+                &engine,
+                RegistryPublishInput {
+                    network: "regtest",
+                    genesis_hash: genesis,
+                    activation_height: 100,
+                    anchor_height: 104,
+                    anchor_hash: [0x33u8; 32],
+                    total_entries_count: 0,
+                    running_hash: ironwood_shared::running_hash_initial(),
+                    tables: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_ne!(pub_a.map_sha256, pub_b.map_sha256);
+        let extra = objs.store(b"unreferenced-extra").unwrap();
+        let mut installed = pub_b.object_references();
+        installed.push(extra.clone());
+        reconcile_failed_apply(&host, dir.path(), &installed);
+        assert!(!dir.path().join("objects").join(&extra.sha256).exists());
+        for r in &pub_b.object_references() {
+            assert!(dir.path().join("objects").join(&r.sha256).exists());
+        }
+        assert_eq!(
+            host.store
+                .lock()
+                .unwrap()
+                .active_registry()
+                .unwrap()
+                .map_sha256,
+            pub_b.map_sha256
+        );
+        assert_eq!(
+            IronwoodPublicationStore::open(dir.path())
+                .unwrap()
+                .active_registry()
+                .unwrap()
+                .map_sha256,
+            pub_b.map_sha256
+        );
+
+        // 3. Unreadable/corrupt state.json on disk: fail safe and delete nothing.
+        let candidate = objs.store(b"uncertain-manifest-object").unwrap();
+        fs::write(dir.path().join("state.json"), b"{not valid json").unwrap();
+        reconcile_failed_apply(&host, dir.path(), std::slice::from_ref(&candidate));
+        assert!(dir.path().join("objects").join(&candidate.sha256).exists());
+    }
 }
