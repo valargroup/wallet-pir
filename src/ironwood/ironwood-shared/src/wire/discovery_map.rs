@@ -1,4 +1,4 @@
-//! Canonical `/discovery/v1/map` Head + Chunks JSON documents (`ironwood-discovery-pir/v1`),
+//! Canonical `/discovery/v1/map` Head + Chunks JSON documents (`ironwood-discovery-pir/v2`),
 //! contiguity & sum invariant checks, compact JSON canonicalization, and 3-inclusive-confirmation
 //! freshness validation.
 
@@ -38,7 +38,7 @@ pub struct DiscoveryMapDocumentParams {
 /// `protocol`, `genesis_hash`, `chunk_id`, `chunk_size`, `epochs`.
 #[derive(Clone, Eq, PartialEq, Debug, Serialize, Deserialize)]
 pub struct DiscoveryMapChunkDocument {
-    /// Canonical protocol identifier (`"ironwood-discovery-pir/v1"`).
+    /// Canonical protocol identifier (`"ironwood-discovery-pir/v2"`).
     pub protocol: String,
     /// 32-byte genesis block hash of the active Zcash network.
     #[serde(with = "hex32")]
@@ -151,7 +151,7 @@ impl DiscoveryMapChunkDocument {
 /// `running_hash`, `chunk_size`, `chunks_count`, `chunk_sha256s`, `tail_chunk_id`, `epochs`.
 #[derive(Clone, Eq, PartialEq, Debug, Serialize, Deserialize)]
 pub struct DiscoveryMapDocument {
-    /// Canonical protocol identifier (`"ironwood-discovery-pir/v1"`).
+    /// Canonical protocol identifier (`"ironwood-discovery-pir/v2"`).
     pub protocol: String,
     /// PIR profile identifier (`PROFILE_ID` for native P8, `MOCK_PROFILE_ID` for mock).
     pub profile: String,
