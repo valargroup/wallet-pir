@@ -1,5 +1,5 @@
 //! Stable, read-only journal capabilities used by publication builders.
-use transparent_shared::journal::events::{BlockEntry, EventStore, EventStoreError};
+use transparent_shared::journal::events::{BlockEntry, EventStoreError};
 use transparent_shared::journal::packed::{PackedJournalSnapshot, PackedJournalStore};
 use zakura_pir_protocol::transparent::events as transparent_events;
 use zakura_pir_publisher::transparent as transparent_shard;
@@ -17,33 +17,6 @@ pub trait EventJournal {
         &self,
         height: u64,
     ) -> Result<Option<Vec<(LookupKey, transparent_events::TransparentEvent)>>, EventStoreError>;
-}
-impl EventJournal for EventStore {
-    fn journal_version(&self) -> u16 {
-        self.version()
-    }
-    fn genesis_hash(&self) -> &str {
-        self.genesis_hash()
-    }
-    fn start_height(&self) -> u64 {
-        self.start_height()
-    }
-    fn covered_through(&self) -> Option<u64> {
-        self.covered_through()
-    }
-    fn events_stored(&self) -> u64 {
-        self.events_stored()
-    }
-    fn block_at(&self, height: u64) -> Option<BlockEntry> {
-        self.block_at(height)
-    }
-    fn events_at(
-        &self,
-        height: u64,
-    ) -> Result<Option<Vec<(LookupKey, transparent_events::TransparentEvent)>>, EventStoreError>
-    {
-        self.events_at(height)
-    }
 }
 
 impl EventJournal for PackedJournalStore {
@@ -120,14 +93,7 @@ pub trait DisplayJournal: EventJournal {
         height: u64,
     ) -> Result<Vec<transparent_shard::txid::DisplayRecord>, EventStoreError>;
 }
-impl DisplayJournal for EventStore {
-    fn display_at(
-        &self,
-        height: u64,
-    ) -> Result<Vec<transparent_shard::txid::DisplayRecord>, EventStoreError> {
-        self.display_at(height)
-    }
-}
+
 impl DisplayJournal for PackedJournalStore {
     fn display_at(
         &self,
@@ -136,6 +102,7 @@ impl DisplayJournal for PackedJournalStore {
         self.display_at(height)
     }
 }
+
 impl DisplayJournal for PackedJournalSnapshot {
     fn display_at(
         &self,

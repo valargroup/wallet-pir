@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(result.transaction_indices, [0, 2]);
         let records = result.transaction_indices.into_iter().zip(&result.display);
         assert_eq!(
-            super::super::display_journal::implied_events(1, records).unwrap(),
+            super::super::journal_format::implied_events(1, records).unwrap(),
             result.events
         );
     }
@@ -960,7 +960,7 @@ mod tests {
             decoded.record.outputs[1].script
         );
         assert_eq!(
-            super::super::display_journal::synthetic_events(1, &[decoded]).unwrap(),
+            super::super::journal_format::synthetic_events(1, &[decoded]).unwrap(),
             block.events
         );
     }

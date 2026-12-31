@@ -224,12 +224,10 @@ entries carrying mandatory `tx_index: u16`, a sorted per-block `tx_directory`
 for `O(log T)` tx-index lookups, forward-compatible TLV extensions, and a
 per-block `CRC32C`. History events are derived directly from those records via
 `implied_events`, so display records, transaction positions, and derived events
-cannot drift out of sync and no per-block sidecar directories (`display-v2x/` or
-`display-index/`) exist. Sealed segments carry a sorted `(block_hash, height)`
-footer and a trailing `BLAKE3` digest verified on upgrade and check. Live ingest
-and publication require v5; the [upgrade command](deployment.md#convert-a-v4-journal-to-v5)
-converts committed v4 journals into a separate v5 directory with byte-for-byte
-canonical stream verification while keeping the original v4 directory for rollback.
+cannot drift out of sync and no per-block sidecar directories exist. Sealed
+segments carry a sorted `(block_hash, height)` footer and a trailing `BLAKE3`
+digest verified by `journal check` and `journal diff`. Live ingest and
+publication require v5 and refuse older journal versions.
 
 ## Private record layout
 
