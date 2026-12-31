@@ -35,6 +35,7 @@ pub mod enhance;
 mod error;
 mod fee;
 pub mod hash;
+pub mod ironwood;
 #[cfg(feature = "receiver")]
 pub mod receiver;
 #[cfg(feature = "recovery-witness")]
