@@ -1,6 +1,6 @@
 //! Protocol constants, wire sizes, domain separators, operational bounds,
 //! and compile-time structural invariants for Ironwood ML-KEM PKI Registry and
-//! Payment Discovery PIR (`ironwood-discovery-pir/v1`).
+//! Payment Discovery PIR (`ironwood-discovery-pir/v2`).
 
 // ---------------------------------------------------------------------------
 // Cryptographic & wire sizes (bytes)
@@ -235,7 +235,8 @@ pub const QUERY_CONCURRENCY_MAX: u32 = 16;
 /// Canonical PKI registry protocol identifier reported in `/registry/v1/map`.
 pub const PROTOCOL_ID: &str = "ironwood-registry-pir-v1";
 /// Canonical Payment Discovery protocol identifier reported in `/discovery/v1/map`.
-pub const DISCOVERY_PROTOCOL_ID: &str = "ironwood-discovery-pir/v1";
+/// Version 2 places entries by the first [`DISCOVERY_LOOKUP_BYTES`] of the tag instead of all of it.
+pub const DISCOVERY_PROTOCOL_ID: &str = "ironwood-discovery-pir/v2";
 /// Canonical native P8 PIR profile identifier reported in production map documents.
 pub const PROFILE_ID: &str = "reinspiring-two-mask-p8-g27x1-m22-dq28-r10-v1";
 /// Test-only mock PIR profile identifier (MUST be rejected by production clients and hosts).
