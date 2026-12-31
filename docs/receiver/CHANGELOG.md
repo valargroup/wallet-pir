@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The directory lists payments made with Ironwood JoinSplits, which replace Ironwood
+  Actions after NU9, when they were sent with the zero OVK. Before this, a swap payout to
+  a one-time address after NU9 would not have been found. The record format is unchanged,
+  and `action_index` counts outputs across all of the transaction's JoinSplits. A publisher
+  must run this before NU9 activates, since it does not read indexed blocks again.
+
 - The NEAR audit gives each explorer read a start time. Without one, NEAR's explorer
   fails a read's second page with HTTP 500 after about 40 s, so a feed stopped for
   good once its window outgrew one page. The excess refund feed did on 2026-12-30,

@@ -3,9 +3,10 @@
 The receiver directory lets a restored wallet find Ironwood payments to keys it
 cannot rescan for, such as its one-time IVK refund and incoming keys. It maps each
 canonical 43-byte Ironwood receiver to the payments recoverable with the all-zero
-outgoing viewing key (OVK). Coinbase recipients are excluded. Every Ironwood
-Action still counts toward note positions, including coinbase and unrecoverable
-outputs.
+outgoing viewing key (OVK), from Ironwood Actions and, after NU9, from the outputs
+of Ironwood JoinSplits. Coinbase recipients and the zero-value outputs that fill a
+JoinSplit are excluded. Every Ironwood Action and JoinSplit output still counts
+toward note positions, including coinbase and unrecoverable outputs.
 
 Receiver is a product of wallet-libraries' PIR role packages, each with a
 `receiver` module and feature. `zakura-pir-protocol` owns the canonical fixed
