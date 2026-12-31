@@ -404,7 +404,7 @@ async fn collection_commits_survive_withdrawal_restart_and_reorg_without_consume
             EnhancePublisher::open(&publisher_root, rpc.clone()).unwrap(),
             CanonicalSource {
                 rpc: rpc.clone(),
-                prevouts: Prevouts::new(100),
+                prevouts: std::sync::Arc::new(Prevouts::new(100)),
             },
         )
     };
