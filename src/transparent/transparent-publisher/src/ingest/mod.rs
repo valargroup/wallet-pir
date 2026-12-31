@@ -15,6 +15,6 @@ pub mod zakura;
 // the standalone txid sizing exporter can compile the same file beside its
 // own copies of these modules.
 #[cfg(all(test, feature = "fixtures"))]
-use transparent_shared::journal::{display_journal, events};
+use transparent_shared::journal::display_journal;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

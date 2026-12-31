@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use transparent_filter::BlockHash;
 use transparent_shard::build::build_directory_shard;
 use transparent_shared::history::shardset::{ShardSet, DEFAULT_RETAIN_REVISIONS};
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore as EventStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 

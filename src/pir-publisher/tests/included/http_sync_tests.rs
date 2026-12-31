@@ -12,7 +12,7 @@ use std::{
     },
 };
 use tower::ServiceExt;
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 use super::display_world;
 
@@ -164,7 +164,7 @@ async fn full_display_consumers_follow_https_and_restart_without_building() {
     let scratch = tempfile::tempdir().unwrap();
     let journal = scratch.path().join("journal");
     fixture::write_journal(&journal, 0, 8, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let root = scratch.path().join("publisher");
     let initial = bootstrap(&store, &root, &fixture::layout(&store, 1, 16), 7).unwrap();
     assert!(
@@ -400,7 +400,7 @@ async fn http_display_publisher_recovers_after_an_offline_reorg() {
         let journal = scratch.path().join("journal");
         fixture::write_journal(&journal, 0, 3, 0);
         let root = scratch.path().join("publisher");
-        let store = EventStore::open_existing(&journal).unwrap();
+        let store = PackedJournalStore::open_existing(&journal).unwrap();
         let mut layout = fixture::layout(&store, 1, 16);
         layout.seal.archive_target = 1_000;
         let initial = bootstrap(&store, &root, &layout, 3).unwrap();
@@ -437,11 +437,8 @@ async fn http_display_publisher_recovers_after_an_offline_reorg() {
             // A crash after journal replacement left the old active pointer.
             let mut store = open_writer(&journal).unwrap();
             store.rollback_to(Some(2)).unwrap();
-            let events =
-                transparent_shared::journal::display_journal::synthetic_events(3, &records)
-                    .unwrap();
             store
-                .append_block_with_display(3, fork_hash, &events, &records)
+                .append_synthetic_display(3, fork_hash, &records)
                 .unwrap();
             store.commit().unwrap();
             vec![]
@@ -551,7 +548,7 @@ async fn recheck_after_recovery(phase: Recheck, reorg: bool) {
     let scratch = tempfile::tempdir().unwrap();
     let journal = scratch.path().join("journal");
     fixture::write_journal(&journal, 0, 4, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let mut layout = fixture::layout(&store, 1, 16);
     layout.seal.archive_target = 1_000;
     let root = scratch.path().join("publisher");
@@ -563,21 +560,13 @@ async fn recheck_after_recovery(phase: Recheck, reorg: bool) {
         let mut fork = super::source::open_writer(&fork_journal).unwrap();
         for height in 3..=4 {
             let records = fixture::chain_sources(1, height);
-            let events =
-                transparent_shared::journal::display_journal::synthetic_events(height, &records)
-                    .unwrap();
-            fork.append_block_with_display(
-                height,
-                fixture::block_hash(1, height),
-                &events,
-                &records,
-            )
-            .unwrap();
+            fork.append_synthetic_display(height, fixture::block_hash(1, height), &records)
+                .unwrap();
         }
         fork.commit().unwrap();
     }
     let recovered = bootstrap(
-        &EventStore::open_existing(&fork_journal).unwrap(),
+        &PackedJournalStore::open_existing(&fork_journal).unwrap(),
         &scratch.path().join("recovered"),
         &layout,
         4,
@@ -780,7 +769,7 @@ async fn display_consumers_check_publisher_discovery_at_startup_and_every_pass()
     let scratch = tempfile::tempdir().unwrap();
     let journal = scratch.path().join("journal");
     fixture::write_journal(&journal, 0, 8, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let root = scratch.path().join("publisher");
     let initial = bootstrap(&store, &root, &fixture::layout(&store, 1, 16), 7).unwrap();
     let node = axum::Router::new().route(
@@ -964,7 +953,7 @@ async fn cold_display_bootstrap_retries_a_publication_changed_during_loading() {
     let scratch = tempfile::tempdir().unwrap();
     let journal = scratch.path().join("journal");
     fixture::write_journal(&journal, 0, 4, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let mut layout = fixture::layout(&store, 1, 16);
     layout.seal.archive_target = 1_000;
     let root = scratch.path().join("publisher");
@@ -1098,7 +1087,7 @@ async fn a_stopped_display_restore_commits_nothing_and_can_resume() {
     let scratch = tempfile::tempdir().unwrap();
     let journal = scratch.path().join("journal");
     fixture::write_journal(&journal, 0, 8, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let root = scratch.path().join("publisher");
     let initial = bootstrap(&store, &root, &fixture::layout(&store, 1, 16), 7).unwrap();
     let (rpc, asked, node_task) = counting_node(scratch.path()).await;
@@ -1144,7 +1133,7 @@ async fn a_display_restore_stopped_mid_scan_keeps_its_evidence() {
     let scratch = tempfile::tempdir().unwrap();
     let journal = scratch.path().join("journal");
     fixture::write_journal(&journal, 0, 8, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let root = scratch.path().join("publisher");
     let initial = bootstrap(&store, &root, &fixture::layout(&store, 1, 16), 7).unwrap();
     let (rpc, asked, node_task) = counting_node(scratch.path()).await;
@@ -1296,7 +1285,7 @@ async fn activation_refuses_a_restart_record_for_another_prepared_map() {
     let scratch = tempfile::tempdir().unwrap();
     let journal = scratch.path().join("journal");
     fixture::write_journal(&journal, 0, 4, 0);
-    let store = EventStore::open_existing(&journal).unwrap();
+    let store = PackedJournalStore::open_existing(&journal).unwrap();
     let root = scratch.path().join("publisher");
     let initial = bootstrap(&store, &root, &fixture::layout(&store, 1, 16), 3).unwrap();
     let (rpc, _, node) = counting_node(scratch.path()).await;

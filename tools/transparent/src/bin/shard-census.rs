@@ -30,7 +30,7 @@ use transparent_shard::seal::{
     ChoiceMeasure, DecoupledPolicy, DisplacementSealer, Limit, PageBasis, SealPolicy, SealReason,
     SealedDirectory, SealedShard, Sealer,
 };
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore as EventStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 

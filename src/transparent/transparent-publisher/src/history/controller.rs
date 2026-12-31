@@ -52,7 +52,10 @@ use std::{
     },
 };
 use transparent_filter::BlockHash;
-use transparent_shared::journal::events::{EventStore, EventStoreError, Refreshed};
+use transparent_shared::journal::events::{EventStoreError, Refreshed};
+#[cfg(all(test, any(feature = "fixtures", feature = "qualification-tests")))]
+use transparent_shared::journal::format::JournalMode;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 pub use crate::history::config::Config;
 
@@ -171,7 +174,7 @@ type HistorySeal = fn(&Geometry) -> DecoupledPolicy;
 async fn publish_once(
     config: &Config,
     rpc: &NodeClient,
-    store: &Arc<tokio::sync::Mutex<EventStore>>,
+    store: &Arc<tokio::sync::Mutex<PackedJournalStore>>,
     authority: &Authority,
 ) -> Result<(), BoxError> {
     publish_candidate(
@@ -190,7 +193,7 @@ async fn publish_once(
 async fn publish_candidate(
     config: &Config,
     rpc: &NodeClient,
-    store: &Arc<tokio::sync::Mutex<EventStore>>,
+    store: &Arc<tokio::sync::Mutex<PackedJournalStore>>,
     authority: &Authority,
     seal: HistorySeal,
     archive_geometry: Option<String>,
@@ -245,7 +248,7 @@ async fn prepare_candidate<'a>(
 async fn acquire_history(
     config: &Config,
     rpc: &NodeClient,
-    store: &Arc<tokio::sync::Mutex<EventStore>>,
+    store: &Arc<tokio::sync::Mutex<PackedJournalStore>>,
     authority: &Authority,
 ) -> Result<Input<HistoryWork>, BoxError> {
     let old = authority.0.active.read().unwrap().clone();
@@ -358,7 +361,7 @@ mod tests {
     async fn publish_follow(
         config: &Config,
         rpc: &NodeClient,
-        store: &Arc<tokio::sync::Mutex<EventStore>>,
+        store: &Arc<tokio::sync::Mutex<PackedJournalStore>>,
         authority: &Authority,
     ) -> Result<(), BoxError> {
         #[cfg(not(feature = "qualification-tests"))]
@@ -491,15 +494,16 @@ mod tests {
         std::fs::write(&cookie, "fixture:fixture").unwrap();
         let client = crate::ingest::zakura::connect(format!("http://{address}"), &cookie).unwrap();
         let journal_dir = root.path().join("journal");
-        let mut journal = EventStore::open(
+        let mut journal = PackedJournalStore::open(
             &journal_dir,
             &hash(&chain.read().unwrap()[0]).to_display_hex(),
             0,
+            JournalMode::EventsOnly,
         )
         .unwrap();
         for h in 0..3 {
             journal
-                .append_block(h, hash(&chain.read().unwrap()[h as usize]), &[])
+                .append_events_block(h, hash(&chain.read().unwrap()[h as usize]), &[])
                 .unwrap();
         }
         journal.commit().unwrap();
@@ -612,7 +616,7 @@ mod tests {
         // Preparation failure cannot undo the independent source commit; a
         // restarted reader sees it before any successful publication.
         assert_eq!(
-            EventStore::open_existing(&config.data_dir)
+            PackedJournalStore::open_existing(&config.data_dir)
                 .unwrap()
                 .covered_through(),
             Some(4)
@@ -833,15 +837,16 @@ mod tests {
         std::fs::write(&cookie, "fixture:fixture").unwrap();
         let client = crate::ingest::zakura::connect(format!("http://{address}"), &cookie).unwrap();
         let journal_dir = root.path().join("journal");
-        let mut journal = EventStore::open(
+        let mut journal = PackedJournalStore::open(
             &journal_dir,
             &hash(&chain.read().unwrap()[0]).to_display_hex(),
             0,
+            JournalMode::EventsOnly,
         )
         .unwrap();
         for h in 0..3 {
             journal
-                .append_block(h, hash(&chain.read().unwrap()[h as usize]), &[])
+                .append_events_block(h, hash(&chain.read().unwrap()[h as usize]), &[])
                 .unwrap();
         }
         journal.commit().unwrap();
@@ -1126,7 +1131,7 @@ mod tests {
         server: tokio::task::JoinHandle<()>,
         client: NodeClient,
         config: Config,
-        store: Arc<tokio::sync::Mutex<EventStore>>,
+        store: Arc<tokio::sync::Mutex<PackedJournalStore>>,
         /// The node's chain; a test extends it to advance the tip.
         chain: Chain,
         #[cfg_attr(not(feature = "qualification-tests"), allow(dead_code))]
@@ -1157,10 +1162,11 @@ mod tests {
         std::fs::write(&cookie, "fixture:fixture").unwrap();
         let client = crate::ingest::zakura::connect(format!("http://{address}"), &cookie).unwrap();
         let journal_dir = root.path().join("journal");
-        let mut journal = EventStore::open(
+        let mut journal = PackedJournalStore::open(
             &journal_dir,
             &hash(&chain.read().unwrap()[0]).to_display_hex(),
             0,
+            JournalMode::EventsOnly,
         )
         .unwrap();
         for h in 0..3 {
@@ -1191,7 +1197,7 @@ mod tests {
                 Vec::new()
             };
             journal
-                .append_block(h, hash(&chain.read().unwrap()[h as usize]), &events)
+                .append_events_block(h, hash(&chain.read().unwrap()[h as usize]), &events)
                 .unwrap();
         }
         journal.commit().unwrap();

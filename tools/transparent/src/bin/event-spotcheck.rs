@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use transparent_events::TransparentEvent;
 use transparent_publisher::ingest::zakura::NodeClient;
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore as EventStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -713,7 +713,7 @@ fn sample_heights(store: &EventStore, cli: &Cli) -> Result<Vec<u64>, BoxError> {
     for height in start..=through {
         let count = store
             .block_at(height)
-            .map(|entry| entry.event_count)
+            .map(|entry| u64::from(entry.event_count))
             .unwrap_or(0);
         if densest.len() < cli.top {
             densest.push((count, height));

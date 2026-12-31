@@ -19,7 +19,7 @@ use transparent_publisher::{
         publisher::{self, DisplayRoot},
     },
 };
-use transparent_shared::journal::{display_journal::synthetic_events, events::EventStore};
+use transparent_shared::journal::{format::JournalMode, packed::PackedJournalStore as EventStore};
 use zakura_pir_protocol::transparent::{
     events::{FeeState, ReceiveEvent, SpendEvent, TransactionMetadata, TransparentEvent, Txid},
     filter::{BlockHash, LookupKey, ScriptBytes},
@@ -58,7 +58,7 @@ fn wallet_keys() -> String {
     )
 }
 fn append(history: &Path, display: &Path, height: u64) {
-    let mut h = EventStore::open(history, GENESIS, 0).unwrap();
+    let mut h = EventStore::open(history, GENESIS, 0, JournalMode::EventsOnly).unwrap();
     let mut events = if height == 0 {
         vec![]
     } else {
@@ -112,17 +112,17 @@ fn append(history: &Path, display: &Path, height: u64) {
             ));
         }
     }
-    h.append_block(height, hash(height), &events).unwrap();
+    h.append_events_block(height, hash(height), &events)
+        .unwrap();
     h.commit().unwrap();
     drop(h);
-    let mut d = EventStore::open(display, GENESIS, 0).unwrap();
+    let mut d = EventStore::open(display, GENESIS, 0, JournalMode::FullDetails).unwrap();
     let sources = if height == 0 {
         vec![]
     } else {
         synthetic_sources(2, 0x5eed + height)
     };
-    let events = synthetic_events(height, &sources).unwrap();
-    d.append_block_with_display(height, hash(height), &events, &sources)
+    d.append_synthetic_display(height, hash(height), &sources)
         .unwrap();
     d.commit().unwrap();
 }

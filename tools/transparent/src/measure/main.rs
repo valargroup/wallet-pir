@@ -35,7 +35,7 @@ use transparent_events::TransparentEvent;
 use transparent_filter::{LookupKey, ShardMap};
 use transparent_shard::manifest::ShardManifest;
 use transparent_shared::history::shardset::{ShardSet, DEFAULT_RETAIN_REVISIONS};
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore as EventStore;
 use workload::{ScriptCensus, Workload};
 use zakura_pir_client::transparent::engine::client::Table;
 use zakura_pir_client::transparent::engine::ledger::Ledger;

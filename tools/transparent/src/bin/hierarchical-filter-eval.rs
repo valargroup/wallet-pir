@@ -687,10 +687,16 @@ mod seed_tests {
             spent_output_index: 0,
             pq: false,
         });
-        let mut store = EventStore::open(&journal, &genesis, 0).unwrap();
+        let mut store = EventStore::open(
+            &journal,
+            &genesis,
+            0,
+            transparent_shared::journal::format::JournalMode::EventsOnly,
+        )
+        .unwrap();
         for (i, event) in [receive, spend].into_iter().enumerate() {
             store
-                .append_block(
+                .append_events_block(
                     i as u64,
                     BlockHash([i as u8 + 1; 32]),
                     &[(LookupKey::legacy(script.clone()), event)],

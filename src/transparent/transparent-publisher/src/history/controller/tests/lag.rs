@@ -105,7 +105,7 @@ async fn a_node_on_another_network_withdraws_and_leaves_the_journal() {
         &notify,
     )
     .await;
-    let journal = std::fs::read(follow.config.data_dir.join("blocks.bin")).unwrap();
+    let journal = std::fs::read(follow.config.data_dir.join("blocks.idx")).unwrap();
     let served_blocks = follow.node.blocks_served.load(Ordering::Relaxed);
 
     // A shorter chain with another genesis: lag alone must not hide it.
@@ -119,7 +119,7 @@ async fn a_node_on_another_network_withdraws_and_leaves_the_journal() {
     assert!(authority.0.withdrawn.load(Ordering::Acquire));
     assert_eq!(follow.store.lock().await.covered_through(), Some(4));
     assert_eq!(
-        std::fs::read(follow.config.data_dir.join("blocks.bin")).unwrap(),
+        std::fs::read(follow.config.data_dir.join("blocks.idx")).unwrap(),
         journal
     );
     assert_eq!(

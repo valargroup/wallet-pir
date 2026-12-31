@@ -12,7 +12,7 @@ use transparent_publisher::history::{
 };
 use transparent_shared::{
     history::shardset::{LoadOptions, ShardSet, DEFAULT_RETAIN_REVISIONS},
-    journal::events::EventStore,
+    journal::{format::JournalMode, packed::PackedJournalStore},
     publication::{CheckedRuntimes, Finalized, Kind},
     runtime::prebuild::prepare_publication,
 };
@@ -21,8 +21,9 @@ use zakura_pir_protocol::transparent::events::{
 };
 use zakura_pir_publisher::transparent::filter::{BlockHash, LookupKey, ScriptBytes, RANGE_PROFILE};
 
-fn journal(path: &Path) -> EventStore {
-    let mut journal = EventStore::open(path, &"00".repeat(32), 0).unwrap();
+fn journal(path: &Path) -> PackedJournalStore {
+    let mut journal =
+        PackedJournalStore::open(path, &"00".repeat(32), 0, JournalMode::EventsOnly).unwrap();
     for height in 0..2 {
         let event = TransparentEvent::Receive(ReceiveEvent {
             metadata: Some(TransactionMetadata {
@@ -39,7 +40,7 @@ fn journal(path: &Path) -> EventStore {
             pq: false,
         });
         journal
-            .append_block(
+            .append_events_block(
                 u64::from(height),
                 BlockHash::from_internal_bytes([height as u8 + 1; 32]),
                 &[(
@@ -53,7 +54,7 @@ fn journal(path: &Path) -> EventStore {
     journal
 }
 
-fn publish_candidate(journal: &EventStore, output: &Path, previous: Option<&Path>) {
+fn publish_candidate(journal: &PackedJournalStore, output: &Path, previous: Option<&Path>) {
     publish(
         &PublishOptions {
             data_dir: PathBuf::new(),

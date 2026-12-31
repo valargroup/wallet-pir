@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use transparent_filter::ScriptBytes;
 use transparent_filter::{filter_hash, BlockHash};
 #[cfg(test)]
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::{format::JournalMode, packed::PackedJournalStore};
 
 use transparent_shard::build::{Built, BuiltChild, BuiltDirectory, ShardStream};
 use transparent_shard::layout::{by_name as geometry_by_name, Geometry};
@@ -115,12 +115,8 @@ pub fn publish_until(
     stop: &dyn Fn() -> bool,
 ) -> Result<transparent_filter::ShardMap, BoxError> {
     let stopped = || -> BoxError { Box::new(transparent_shared::publication::Stopped) };
-    if !matches!(
-        store.journal_version(),
-        transparent_shared::journal::events::STORE_VERSION
-            | transparent_shared::journal::format::V5_STORE_VERSION
-    ) {
-        return Err("v13 publication requires a v4 or v5 journal with lookup-keyed events".into());
+    if store.journal_version() != transparent_shared::journal::format::V5_STORE_VERSION {
+        return Err("v13 publication requires a v5 packed-segment journal".into());
     }
     let started = std::time::Instant::now();
     let Some(journal_end) = store.covered_through() else {
@@ -1056,7 +1052,7 @@ mod tests {
             range_profile: transparent_filter::RANGE_PROFILE.to_string(),
         }
     }
-    fn block(store: &mut EventStore, h: u64, tag: u8) {
+    fn block(store: &mut PackedJournalStore, h: u64, tag: u8) {
         use transparent_events::{ReceiveEvent, TransparentEvent};
         let events = vec![(
             transparent_filter::LookupKey::Legacy(ScriptBytes::new(vec![0x51, tag])),
@@ -1076,7 +1072,7 @@ mod tests {
             }),
         )];
         store
-            .append_block(h, BlockHash::from_internal_bytes([tag; 32]), &events)
+            .append_events_block(h, BlockHash::from_internal_bytes([tag; 32]), &events)
             .unwrap();
         store.commit().unwrap();
     }
@@ -1084,8 +1080,13 @@ mod tests {
     #[cfg(feature = "qualification-tests")]
     fn incremental_extension_reuses_sealed_prefix_and_matches_full_tables() {
         let root = tempfile::tempdir().unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }
@@ -1153,8 +1154,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join("publications");
         std::fs::create_dir(&base).unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }
@@ -1292,7 +1298,13 @@ mod tests {
         std::fs::create_dir(&base).unwrap();
         let zero = BlockHash::from_internal_bytes([0; 32]);
         let journal = |name: &str, tip: u64, fork: Option<u64>| {
-            let mut store = EventStore::open(root.path().join(name), &"00".repeat(32), 0).unwrap();
+            let mut store = PackedJournalStore::open(
+                root.path().join(name),
+                &"00".repeat(32),
+                0,
+                JournalMode::EventsOnly,
+            )
+            .unwrap();
             for h in 0..=tip {
                 let forked = if fork.is_some_and(|f| h >= f) {
                     0x80
@@ -1350,8 +1362,13 @@ mod tests {
     #[test]
     fn a_stopped_build_writes_no_map_and_can_resume() {
         let root = tempfile::tempdir().unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }
@@ -1390,7 +1407,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let zero = BlockHash::from_internal_bytes([0; 32]);
         let journal = |name: &str, tip: u64, fork: Option<u64>| {
-            let mut store = EventStore::open(root.path().join(name), &"00".repeat(32), 0).unwrap();
+            let mut store = PackedJournalStore::open(
+                root.path().join(name),
+                &"00".repeat(32),
+                0,
+                JournalMode::EventsOnly,
+            )
+            .unwrap();
             for h in 0..=tip {
                 let forked = if fork.is_some_and(|f| h >= f) {
                     0x80
@@ -1443,7 +1466,13 @@ mod tests {
             scripts: Limit::new(2, 2).unwrap(),
             ..DecoupledPolicy::for_geometry(geometry)
         };
-        let mut original = EventStore::open(root.path().join("old"), &"00".repeat(32), 0).unwrap();
+        let mut original = PackedJournalStore::open(
+            root.path().join("old"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for (height, tag) in [1, 1, 1, 2, 5].into_iter().enumerate() {
             block(&mut original, height as u64, tag);
         }
@@ -1463,7 +1492,13 @@ mod tests {
         assert_eq!(old_tail.shard_id, 1);
         assert!(old_tail.revision > initial.shards.last().unwrap().revision);
 
-        let mut fork = EventStore::open(root.path().join("fork"), &"00".repeat(32), 0).unwrap();
+        let mut fork = PackedJournalStore::open(
+            root.path().join("fork"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for (height, tag) in [1, 2, 3, 4, 5, 5].into_iter().enumerate() {
             block(&mut fork, height as u64, tag);
         }
@@ -1480,8 +1515,13 @@ mod tests {
     fn an_exhausted_previous_manifest_returns_an_error_before_incrementing() {
         let root = tempfile::tempdir().unwrap();
         let zero = BlockHash::from_internal_bytes([0; 32]);
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }
@@ -1527,7 +1567,13 @@ mod tests {
     fn a_recorded_floor_is_raised_never_lowered_and_overflow_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let zero = BlockHash::from_internal_bytes([0; 32]);
-        let mut store = EventStore::open(root.path().join("j"), &"00".repeat(32), 0).unwrap();
+        let mut store = PackedJournalStore::open(
+            root.path().join("j"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut store, h, h as u8 + 1);
         }
@@ -1557,7 +1603,13 @@ mod tests {
     fn retained_evidence_raises_a_stale_floor_and_corrupt_evidence_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let zero = BlockHash::from_internal_bytes([0; 32]);
-        let mut store = EventStore::open(root.path().join("j"), &"00".repeat(32), 0).unwrap();
+        let mut store = PackedJournalStore::open(
+            root.path().join("j"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut store, h, h as u8 + 1);
         }
@@ -1606,7 +1658,7 @@ mod tests {
     /// A block where a few busy scripts receive several times, so events are
     /// pushed out of the directory every block, and a new script appears.
     #[cfg(feature = "qualification-tests")]
-    fn busy_block(store: &mut EventStore, h: u64, fork: u8) {
+    fn busy_block(store: &mut PackedJournalStore, h: u64, fork: u8) {
         use transparent_events::{ReceiveEvent, TransparentEvent};
         let mut events = Vec::new();
         for k in 0..4u8 {
@@ -1635,7 +1687,7 @@ mod tests {
         let mut hash = [fork; 32];
         hash[..8].copy_from_slice(&h.to_le_bytes());
         store
-            .append_block(h, BlockHash::from_internal_bytes(hash), &events)
+            .append_events_block(h, BlockHash::from_internal_bytes(hash), &events)
             .unwrap();
         store.commit().unwrap();
     }
@@ -1682,8 +1734,13 @@ mod tests {
     fn block_by_block_publication_equals_a_fresh_build() {
         use std::os::unix::fs::MetadataExt;
         let root = tempfile::tempdir().unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..70 {
             busy_block(&mut journal, h, 0);
         }
@@ -1798,9 +1855,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let zero = BlockHash::from_internal_bytes([0; 32]);
         let build = |name: &str, fork_at: Option<u64>| {
-            let mut journal =
-                EventStore::open(root.path().join(name).join("journal"), &"00".repeat(32), 0)
-                    .unwrap();
+            let mut journal = PackedJournalStore::open(
+                root.path().join(name).join("journal"),
+                &"00".repeat(32),
+                0,
+                JournalMode::EventsOnly,
+            )
+            .unwrap();
             for h in 0..60 {
                 busy_block(&mut journal, h, u8::from(fork_at.is_some_and(|f| h >= f)));
             }
@@ -1850,8 +1911,13 @@ mod tests {
     #[test]
     fn directory_choice_is_added_without_changing_published_digests() {
         let root = tempfile::tempdir().unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }
@@ -1914,8 +1980,13 @@ mod tests {
     #[test]
     fn a_range_profile_change_is_a_new_publication() {
         let root = tempfile::tempdir().unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }
@@ -1992,8 +2063,13 @@ mod tests {
     #[test]
     fn superseded_tails_are_carried_as_the_per_shard_scan_did() {
         let root = tempfile::tempdir().unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }
@@ -2008,7 +2084,13 @@ mod tests {
         // A tail revision whose endpoint left the chain, and directories
         // without a readable manifest.
         let orphan = root.path().join("orphan");
-        let mut fork = EventStore::open(root.path().join("fork"), &"00".repeat(32), 0).unwrap();
+        let mut fork = PackedJournalStore::open(
+            root.path().join("fork"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..7 {
             block(&mut fork, h, if h < 5 { h as u8 + 1 } else { h as u8 + 40 });
         }
@@ -2066,8 +2148,13 @@ mod tests {
             .map(|row| row["scripts"].as_u64().unwrap())
             .collect();
         let root = tempfile::tempdir().unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }
@@ -2144,8 +2231,13 @@ mod tests {
     #[test]
     fn sealed_reorg_builds_a_separate_suffix_and_snapshot_survives_rollback() {
         let root = tempfile::tempdir().unwrap();
-        let mut journal =
-            EventStore::open(root.path().join("journal"), &"00".repeat(32), 0).unwrap();
+        let mut journal = PackedJournalStore::open(
+            root.path().join("journal"),
+            &"00".repeat(32),
+            0,
+            JournalMode::EventsOnly,
+        )
+        .unwrap();
         for h in 0..4 {
             block(&mut journal, h, h as u8 + 1);
         }

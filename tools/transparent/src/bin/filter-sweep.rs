@@ -14,7 +14,7 @@ use clap::Parser;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use transparent_filter::{BlockHash, ShardKey};
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore as EventStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 

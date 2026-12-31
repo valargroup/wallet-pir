@@ -74,9 +74,10 @@ Schema v10 is deployed; the [SSH cutover and public checks](https://github.com/v
 [architecture](architecture.md#private-record-layout),
 [storage evidence](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/compact-layout-2026-09-28/README.md) and
 [qualification gates](remaining-work.md#schema-v10-qualification-and-republication).
-The source event journal is version 4 (`transparent-shard-v13` with legacy and post-quantum
-transparent lookup keys). Operators can [convert v3 journals](deployment.md#convert-a-v3-journal)
-before resuming ingest. Normal publication still requires v4.
+The source event journal is version 5 (packed range segments supporting
+`transparent-shard-v13` with legacy and post-quantum transparent lookup keys).
+Operators can [convert v4 journals to v5](deployment.md#convert-a-v4-journal-to-v5)
+before resuming ingest. Normal publication requires v5.
 
 ## Experiments
 

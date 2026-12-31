@@ -92,13 +92,13 @@ pub(super) fn recover(root: &Path) -> Result<(), BoxError> {
 mod tests {
     use super::*;
     use crate::tx_detail::{fixture, publisher};
-    use transparent_shared::{journal::events::EventStore, publication::Eligibility};
+    use transparent_shared::{journal::packed::PackedJournalStore, publication::Eligibility};
 
     fn root() -> (tempfile::TempDir, ActiveRecord, Current) {
         let temp = tempfile::tempdir().unwrap();
         let journal = temp.path().join("journal");
         fixture::write_journal(&journal, 100, 103, 0);
-        let store = EventStore::open_existing(&journal).unwrap();
+        let store = PackedJournalStore::open_existing(&journal).unwrap();
         let layout = fixture::layout(&store, 101, 4);
         publisher::bootstrap(&store, temp.path(), &layout, 103).unwrap();
         let mut publication = ActiveRecord::load(temp.path()).unwrap();

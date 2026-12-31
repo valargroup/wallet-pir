@@ -10,7 +10,7 @@ use crate::tx_detail::{
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 use transparent_shard::display::DisplaySealParams;
-use transparent_shared::journal::events::EventStore;
+use transparent_shared::journal::packed::PackedJournalStore;
 
 #[derive(Parser)]
 #[command(
@@ -153,18 +153,24 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
             through,
             seal,
         } => {
-            // Names a missing journal before the lock file would be created.
-            drop(EventStore::open_existing(&journal)?);
-            // Refuse a concurrent ingest rather than read through a rollback.
-            let lock = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
+            // Names a missing journal before taking a read-only shared lock.
+            drop(PackedJournalStore::open_existing(&journal)?);
+            // Refuse a concurrent ingest without requiring write permissions on
+            // read-only (`0555` / `ProtectSystem=strict`) mounts.
+            let _lock = match std::fs::OpenOptions::new()
                 .read(true)
-                .write(true)
-                .open(journal.join("writer.lock"))?;
-            lock.try_lock_shared()
-                .map_err(|e| format!("journal is being written; stop its writer first: {e}"))?;
-            let store = EventStore::open_existing(&journal)?;
+                .open(journal.join("writer.lock"))
+            {
+                Ok(lock) => {
+                    lock.try_lock_shared().map_err(|e| {
+                        format!("journal is being written; stop its writer first: {e}")
+                    })?;
+                    Some(lock)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            let store = PackedJournalStore::open_existing(&journal)?;
             let layout = DisplayRoot {
                 geometry: seal.geometry.clone(),
                 seal: seal.params(),
@@ -194,7 +200,7 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
             replay_seals,
             seal,
         } => {
-            let store = EventStore::open_existing(&journal)?;
+            let store = PackedJournalStore::open_existing(&journal)?;
             print(&offline::plan_start(
                 &store,
                 &seal.params(),
