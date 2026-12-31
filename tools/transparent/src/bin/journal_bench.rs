@@ -3,9 +3,17 @@
 //! Usage:
 //!   journal_bench --work DIR --blocks 2000 [--day mainnet-day.jsonl] [--out report.json]
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
-use transparent_tools::journal_bench::{run_event_store_benchmark, BlockSource};
+use transparent_tools::journal_bench::{
+    run_event_store_benchmark, run_packed_journal_benchmark, BlockSource,
+};
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Engine {
+    V4,
+    V5,
+}
 
 #[derive(Parser)]
 #[command(
@@ -19,6 +27,9 @@ struct Cli {
     /// Optional decompressed `mainnet-day.jsonl`; uses deterministic synthetic blocks when omitted.
     #[arg(long)]
     day: Option<PathBuf>,
+    /// Journal storage engine to benchmark.
+    #[arg(long, value_enum, default_value_t = Engine::V5)]
+    engine: Engine,
     /// Number of contiguous blocks to append and scan.
     #[arg(long, default_value_t = 2_000)]
     blocks: u64,
@@ -37,7 +48,14 @@ fn main() -> anyhow::Result<()> {
         None => BlockSource::synthetic(),
     };
     let journal_dir = cli.work.join("journal");
-    let report = run_event_store_benchmark(&source, &journal_dir, cli.blocks, cli.commit_every)?;
+    let report = match cli.engine {
+        Engine::V4 => {
+            run_event_store_benchmark(&source, &journal_dir, cli.blocks, cli.commit_every)?
+        }
+        Engine::V5 => {
+            run_packed_journal_benchmark(&source, &journal_dir, cli.blocks, cli.commit_every)?
+        }
+    };
     let json = serde_json::to_string_pretty(&report)?;
     if let Some(out) = &cli.out {
         std::fs::write(out, &json)?;
