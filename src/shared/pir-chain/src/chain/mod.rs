@@ -10,6 +10,8 @@
 mod transaction;
 #[cfg(feature = "transparent")]
 pub(crate) use transaction::Action;
+#[cfg(feature = "receiver")]
+pub(crate) use transaction::IronwoodJoinSplitNote;
 pub(crate) use transaction::Transaction;
 
 use sha2::{Digest, Sha256};

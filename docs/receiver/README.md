@@ -3,9 +3,10 @@
 The receiver directory lets a restored wallet find Ironwood payments to keys it
 cannot rescan for, such as its one-time IVK refund and incoming keys. It maps each
 canonical 43-byte Ironwood receiver to the payments recoverable with the all-zero
-outgoing viewing key (OVK). Coinbase recipients are excluded. Every Ironwood
-Action still counts toward note positions, including coinbase and unrecoverable
-outputs.
+outgoing viewing key (OVK), from Ironwood Actions and, after NU9, from the outputs
+of Ironwood JoinSplits. Coinbase recipients and the zero-value outputs that fill a
+JoinSplit are excluded. Every Ironwood Action and JoinSplit output still counts
+toward note positions, including coinbase and unrecoverable outputs.
 
 Receiver is a product of wallet-libraries' PIR role packages, each with a
 `receiver` module and feature. `zakura-pir-protocol` owns the canonical fixed
@@ -158,6 +159,13 @@ transaction that opens it as version 4, so an interrupted upgrade leaves version
 the sealer reseals from the retained chain index, and the data directory's earlier
 `tables/` files are removed as not ours. An earlier release's `directory.sqlite`,
 whose records lack the ordinal, is still copied into it once and left unchanged.
+
+The first block with Ironwood JoinSplit outputs moves the store to version 5, with the
+same tables. Releases that would skip those payments refuse that version. After a
+rollback to one, Receiver stops and the publisher is not ready, while its other
+products keep running. A failed `pir-deploy rollback` does not undo itself, so run it
+again to return to the newer release. Blocks from before the store reaches version 5
+have no such protection, so no such release may be running when NU9 activates.
 
 `Store::correct` applies an indexing correction on an unchanged chain: it replaces
 stored blocks' payments, checking hashes, positions and commitments against the

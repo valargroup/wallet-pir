@@ -14,14 +14,16 @@ pub(crate) struct Action {
     pub enc_ciphertext: [u8; 580],
     pub out_ciphertext: [u8; 80],
 }
-/// One Ironwood JoinSplit output. The pair has no value commitment, so Enhance
-/// records and zero-OVK receiver recovery cannot use it as an ordinary Action.
+/// One Ironwood JoinSplit output and the nullifier it is paired with. The pair has no
+/// value commitment, so Enhance records cannot use it as an ordinary Action, and zero-OVK
+/// receiver recovery derives its key from the nullifier instead.
 #[derive(Debug)]
 pub(crate) struct IronwoodJoinSplitNote {
     pub nullifier: [u8; 32],
     pub cm_x: [u8; 32],
     pub ephemeral_key: [u8; 32],
     pub enc_ciphertext: [u8; 580],
+    pub out_ciphertext: [u8; 80],
 }
 /// A Sapling output's compact fields: note commitment, ephemeral key and the first
 /// 52 bytes of its note ciphertext.
@@ -268,6 +270,7 @@ impl Transaction {
                             cm_x: *output.cmx,
                             ephemeral_key: *output.ephemeral_key,
                             enc_ciphertext: *output.enc_ciphertext,
+                            out_ciphertext: *output.out_ciphertext,
                         })
                         .collect()
                 })

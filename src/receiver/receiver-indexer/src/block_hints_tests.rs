@@ -45,7 +45,7 @@ fn append(store: &mut Store, height: u32, hash: [u8; 32], paid: bool) {
         },
         commitments: if paid { vec![payment.cmx] } else { vec![] },
     };
-    crate::verify::append(store, &block).unwrap();
+    crate::verify::append(store, &block, false).unwrap();
 }
 
 /// The window of `store`'s hints from `from` to its tip under `revision`.

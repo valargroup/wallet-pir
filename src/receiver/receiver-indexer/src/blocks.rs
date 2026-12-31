@@ -36,15 +36,15 @@ pub async fn boundary(rpc: &NodeClient, height: u32) -> Result<Checkpoint, NodeE
     })
 }
 
-/// The `count` blocks after `previous`, checked as one chain; see
-/// [`NodeClient::receiver_batch`]. The caller must append every returned block in
-/// order from `previous`.
+/// The `count` blocks after `previous`, checked as one chain, each with whether it has
+/// JoinSplit outputs; see [`NodeClient::receiver_batch`]. The caller must append every
+/// returned block in order from `previous`.
 pub async fn batch(
     rpc: &NodeClient,
     previous: &Checkpoint,
     count: u32,
     concurrency: u32,
-) -> Result<Vec<IndexedBlock>, NodeError> {
+) -> Result<Vec<(IndexedBlock, bool)>, NodeError> {
     let previous = receiver::Checkpoint {
         height: previous.height,
         hash: previous.hash,
@@ -54,7 +54,10 @@ pub async fn batch(
         .receiver_batch(&previous, count, concurrency)
         .await?
         .into_iter()
-        .map(indexed)
+        .map(|block| {
+            let joinsplits = block.joinsplits;
+            (indexed(block), joinsplits)
+        })
         .collect())
 }
 

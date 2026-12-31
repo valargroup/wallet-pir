@@ -311,8 +311,8 @@ async fn collect_inner<'a>(
             args.concurrency,
         )
         .await?;
-        for block in batch {
-            verify::append(store, &block)?;
+        for (block, joinsplits) in batch {
+            verify::append(store, &block, joinsplits)?;
         }
         tip = store.tip()?;
         let (records, coinbase) = store.counts()?;

@@ -1,8 +1,13 @@
 //! The receiver directory's chain reads: Ironwood blocks checked against their
-//! headers and the node's tree sizes, every Action's note position, and the payments
-//! recoverable with the zero outgoing viewing key.
+//! headers and the node's tree sizes, the note position of every Action and JoinSplit
+//! output, and the payments recoverable with the zero outgoing viewing key.
 use crate::NodeError;
-use crate::chain::Block;
+use crate::chain::{Block, IronwoodJoinSplitNote};
+use orchard::{
+    keys::OutgoingViewingKey,
+    note::{ExtractedNoteCommitment, Nullifier, Rho},
+    note_encryption::JoinSplitOutput,
+};
 use zakura_pir_protocol::receiver::crypto::recovery::Action;
 
 /// Bounds retained block memory and the amount of work before an anchor check.
@@ -24,9 +29,9 @@ pub struct Checkpoint {
 /// the adapter returns this record; parsing wire bytes alone does not.
 pub use zakura_pir_protocol::receiver::wire::Payment;
 
-/// One block's Ironwood Actions: every commitment in position order, the count from
-/// coinbase transactions, whose recipients the directory excludes although their
-/// Actions take positions, and each recovered payment with its 43-byte receiver.
+/// One block's Ironwood Actions and JoinSplit outputs: every commitment in position order,
+/// the count from coinbase transactions, whose recipients the directory excludes although
+/// their Actions take positions, and each recovered payment with its 43-byte receiver.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiverBlock {
     pub height: u32,
@@ -37,6 +42,8 @@ pub struct ReceiverBlock {
     pub coinbase_actions: u64,
     pub payments: Vec<([u8; 43], Payment)>,
     pub commitments: Vec<[u8; 32]>,
+    /// Whether any of its transactions has Ironwood JoinSplit outputs.
+    pub joinsplits: bool,
 }
 
 /// The node reads, for hosts with the `rpc` client.
@@ -256,6 +263,30 @@ pub fn extract_block(
     extract(&decode_block(raw)?, height, end_position)
 }
 
+/// The receiver that the JoinSplit output `pair` pays, when it was sent with the zero
+/// outgoing viewing key. A zero-value output only fills its JoinSplit, so it gives `None`.
+/// A noncanonical nullifier or commitment is an error.
+fn recover_joinsplit(pair: &IronwoodJoinSplitNote) -> Result<Option<[u8; 43]>, NodeError> {
+    let malformed = || NodeError::Block("malformed Ironwood JoinSplit output".into());
+    let nullifier: Nullifier =
+        Option::from(Nullifier::from_bytes(&pair.nullifier)).ok_or_else(malformed)?;
+    let cmx =
+        Option::from(ExtractedNoteCommitment::from_bytes(&pair.cm_x)).ok_or_else(malformed)?;
+    let output = JoinSplitOutput::from_parts(
+        cmx,
+        pair.ephemeral_key.into(),
+        pair.enc_ciphertext,
+        pair.out_ciphertext,
+    );
+    Ok(output
+        .recover(
+            &OutgoingViewingKey::from([0; 32]),
+            Rho::from_nf_old(nullifier),
+        )
+        .filter(|(note, _, _)| note.value().inner() != 0)
+        .map(|(_, address, _)| address.to_raw_address_bytes()))
+}
+
 /// Exclude coinbase recipients while preserving their contribution to global positions.
 fn extract(block: &Block, height: u32, end_position: u64) -> Result<ReceiverBlock, NodeError> {
     if block.coinbase_height().map(|h| h.0) != Some(height) {
@@ -265,20 +296,44 @@ fn extract(block: &Block, height: u32, end_position: u64) -> Result<ReceiverBloc
     let start_position = end_position
         .checked_sub(actions)
         .ok_or_else(|| NodeError::Block("receiver tree size underflow".into()))?;
+    let block_hash = block.hash().0;
     let mut indexed = ReceiverBlock {
         height,
-        hash: block.hash().0,
+        hash: block_hash,
         parent: block.header.previous_block_hash.0,
         start_position,
         end_position,
         coinbase_actions: 0,
         payments: Vec::new(),
         commitments: Vec::new(),
+        joinsplits: false,
     };
     let mut position = start_position;
     for (tx_index, tx) in block.transactions.iter().enumerate() {
         let coinbase = tx.is_coinbase();
         let txid = tx.hash().0;
+        let payment = |action_index: usize,
+                       position,
+                       action_nullifier,
+                       cmx,
+                       ephemeral_key,
+                       enc_ciphertext: &[u8; 580]| {
+            Ok::<_, NodeError>(Payment {
+                height,
+                block_hash,
+                txid,
+                tx_index: u32::try_from(tx_index).map_err(|e| NodeError::Block(e.to_string()))?,
+                action_index: u32::try_from(action_index)
+                    .map_err(|e| NodeError::Block(e.to_string()))?,
+                position,
+                action_nullifier,
+                cmx,
+                ephemeral_key,
+                ciphertext_prefix: enc_ciphertext[..52]
+                    .try_into()
+                    .expect("fixed ciphertext prefix"),
+            })
+        };
         for (action_index, a) in tx.ironwood_actions().enumerate() {
             indexed.commitments.push(a.cm_x);
             if coinbase {
@@ -296,34 +351,35 @@ fn extract(block: &Block, height: u32, end_position: u64) -> Result<ReceiverBloc
                     .recover_receiver()
                     .map_err(|e| NodeError::Block(e.to_string()))?
                 {
-                    indexed.payments.push((
-                        *receiver.as_bytes(),
-                        Payment {
-                            height,
-                            block_hash: indexed.hash,
-                            txid,
-                            tx_index: u32::try_from(tx_index)
-                                .map_err(|e| NodeError::Block(e.to_string()))?,
-                            action_index: u32::try_from(action_index)
-                                .map_err(|e| NodeError::Block(e.to_string()))?,
-                            position,
-                            action_nullifier: action.nullifier,
-                            cmx: action.cmx,
-                            ephemeral_key: action.ephemeral_key,
-                            ciphertext_prefix: action.enc_ciphertext[..52]
-                                .try_into()
-                                .expect("fixed ciphertext prefix"),
-                        },
-                    ));
+                    let payment = payment(
+                        action_index,
+                        position,
+                        a.nullifier,
+                        a.cm_x,
+                        a.ephemeral_key,
+                        &a.enc_ciphertext,
+                    )?;
+                    indexed.payments.push((*receiver.as_bytes(), payment));
                 }
             }
             position += 1;
         }
-        // JoinSplit pairs occupy Ironwood positions and keep the directory aligned
-        // with the node's tree size. They have no value commitment, so they are
-        // not recovered as zero-OVK payments.
-        for pair in tx.ironwood_joinsplit() {
+        // Outputs are numbered across all of the transaction's JoinSplits, and each takes
+        // a position whether or not it is recovered. A coinbase has none.
+        for (action_index, pair) in tx.ironwood_joinsplit().enumerate() {
+            indexed.joinsplits = true;
             indexed.commitments.push(pair.cm_x);
+            if let Some(receiver) = recover_joinsplit(pair)? {
+                let payment = payment(
+                    action_index,
+                    position,
+                    pair.nullifier,
+                    pair.cm_x,
+                    pair.ephemeral_key,
+                    &pair.enc_ciphertext,
+                )?;
+                indexed.payments.push((receiver, payment));
+            }
             position += 1;
         }
     }
@@ -361,8 +417,7 @@ mod tests {
         assert!(super::extract_block(&raw, 4_726_001, 100).is_err());
     }
 
-    /// JoinSplit pairs occupy Ironwood positions even though they are not recovered
-    /// as zero-OVK payments.
+    /// JoinSplit pairs occupy Ironwood positions even when none is a zero-OVK payment.
     #[cfg(feature = "testing")]
     #[test]
     fn joinsplit_pairs_advance_receiver_positions() {
@@ -375,9 +430,75 @@ mod tests {
         assert_eq!(extracted.end_position, 102);
         assert_eq!(extracted.commitments.len(), 2);
         assert!(extracted.payments.is_empty());
+        assert!(extracted.joinsplits);
         let tx = include_bytes!("../tests/ironwood-key-switch.bin");
         assert_eq!(extracted.commitments[0], tx[374..406]);
         assert_eq!(extracted.commitments[1], tx[1098..1130]);
+    }
+
+    /// A zero-OVK payment in a transaction's second JoinSplit is recovered with the
+    /// nullifier it is paired with there, and numbered across both JoinSplits. The zero-OVK
+    /// padding before it is not a payment but keeps its position.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_zero_ovk_joinsplit_output_is_a_payment() {
+        use orchard::{
+            Note,
+            keys::{Diversifier, FullViewingKey, OutgoingViewingKey, Scope, SpendingKey},
+            note::{NoteVersion, RandomSeed, Rho},
+            note_encryption::JoinSplitOutput,
+            value::NoteValue,
+        };
+        let mut tx = include_bytes!("../tests/mixed-payment.bin").to_vec();
+        let pairs: Vec<_> = {
+            let (view, _) =
+                zcash_transaction_wire::TransactionView::parse_prefix_with_pq_shielded(&tx)
+                    .unwrap();
+            let bundle = view.v7().unwrap().ironwood_joinsplit().unwrap();
+            let joinsplits = bundle.joinsplits.iter();
+            joinsplits
+                .flat_map(|js| js.outputs.iter().zip(js.nullifiers))
+                .map(|(output, nullifier)| (*output.cmx, *nullifier))
+                .collect()
+        };
+        assert_eq!(pairs.len(), 7);
+        let key = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
+        let to = key.address(Diversifier::from_bytes([1; 11]), Scope::External);
+        let mut paid = None;
+        for (index, value) in [(5, 0), (6, 50_000)] {
+            let (old, nullifier) = pairs[index];
+            let rho = Rho::from_bytes(&nullifier).unwrap();
+            let seed = RandomSeed::from_bytes([3; 32], &rho).unwrap();
+            let value = NoteValue::from_raw(value);
+            let note = Note::from_parts(to, value, rho, seed, NoteVersion::V3).unwrap();
+            let ovk = OutgoingViewingKey::from([0; 32]);
+            let output = JoinSplitOutput::rebuild(&ovk, note, [0; 512]).unwrap();
+            let at = tx.windows(32).position(|w| w == old).unwrap();
+            let bytes = [
+                &output.cmx().to_bytes()[..],
+                &output.ephemeral_key().0,
+                output.enc_ciphertext(),
+                output.out_ciphertext(),
+            ]
+            .concat();
+            tx[at..at + bytes.len()].copy_from_slice(&bytes);
+            paid = Some(output);
+        }
+        let paid = paid.unwrap();
+
+        let raw = joinsplit_block(4_726_000, &tx);
+        let extracted = super::extract_block(&raw, 4_726_000, 107).unwrap();
+        assert_eq!(extracted.commitments.len(), 7);
+        let [(receiver, payment)] = &extracted.payments[..] else {
+            panic!("one payment, not {}", extracted.payments.len());
+        };
+        assert_eq!(*receiver, to.to_raw_address_bytes());
+        assert_eq!((payment.tx_index, payment.action_index), (1, 6));
+        assert_eq!(payment.position, 106);
+        assert_eq!(payment.action_nullifier, pairs[6].1);
+        assert_eq!(payment.cmx, extracted.commitments[6]);
+        assert_eq!(payment.ephemeral_key, paid.ephemeral_key().0);
+        assert_eq!(payment.ciphertext_prefix, paid.enc_ciphertext()[..52]);
     }
 
     #[cfg(feature = "testing")]
