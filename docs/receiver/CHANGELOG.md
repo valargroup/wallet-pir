@@ -6,7 +6,8 @@
   Actions after NU9, when they were sent with the zero OVK. Before this, a swap payout to
   a one-time address after NU9 would not have been found. The record format is unchanged,
   and `action_index` counts outputs across all of the transaction's JoinSplits. A publisher
-  must run this before NU9 activates, since it does not read indexed blocks again.
+  must run this before NU9 activates and must not go back to an earlier version after,
+  since blocks indexed without it lack these payments and are not read again.
 
 - The NEAR audit gives each explorer read a start time. Without one, NEAR's explorer
   fails a read's second page with HTTP 500 after about 40 s, so a feed stopped for
