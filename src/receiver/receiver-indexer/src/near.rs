@@ -877,7 +877,7 @@ impl Explorer {
                     "NEAR explorer read exceeded its page bound".into()
                 });
             }
-            let swaps = self.page(feed, after.as_ref()).await?;
+            let swaps = self.page(feed, floor, after.as_ref()).await?;
             for swap in &swaps {
                 let created = swap.created_at_timestamp.min(read_at);
                 if created >= floor {
@@ -898,16 +898,20 @@ impl Explorer {
         Ok(())
     }
 
-    /// One page of `feed`'s swaps, newest first, older than `after` when given.
+    /// One page of `feed`'s swaps from `floor` on, newest first, older than `after` when
+    /// given. Without a start time, NEAR's explorer times out on a later page.
     async fn page(
         &mut self,
         feed: Feed,
+        floor: i64,
         after: Option<&(String, Option<String>)>,
     ) -> Result<Vec<Swap>> {
         let mut query = vec![
             (feed.chain_filter(), "zec".to_owned()),
             ("statuses", feed.status().to_owned()),
             ("numberOfTransactions", feed.page().to_string()),
+            // The explorer leaves out the start time's own second.
+            ("startTimestampUnix", (floor - 1).to_string()),
         ];
         if let Some((address, memo)) = after {
             query.push(("lastDepositAddress", address.clone()));
@@ -1999,6 +2003,39 @@ mod tests {
             1
         );
         assert_eq!(store.open_refunds(0).unwrap().len(), 1);
+        server.abort();
+    }
+
+    /// A read of more than one page finds a refund from its first second, though NEAR's
+    /// explorer times out on a later page without a start time, and leaves out the start
+    /// time's own second.
+    #[tokio::test]
+    async fn later_pages_reach_the_start_of_the_read() {
+        use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
+        let (feed, start) = (Feed::ExcessRefunds, 100);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/", get(move |Query(query): Query<std::collections::HashMap<String, String>>| async move {
+            let refund = |created: i64| {
+                serde_json::json!({"createdAtTimestamp": created, "depositAddress": "d", "status": SUCCESS,
+                    "refundType": ORIGIN_CHAIN, "refundTo": UA,
+                    "originChainTxHashes": ["07".repeat(32), "08".repeat(32)]})
+            };
+            if !query.contains_key("lastDepositAddress") {
+                return Ok(Json(vec![refund(start + 1); feed.page()]));
+            }
+            match query.get("startTimestampUnix") {
+                None => Err(StatusCode::INTERNAL_SERVER_ERROR),
+                Some(after) if after.parse::<i64>().unwrap() < start => Ok(Json(vec![refund(start)])),
+                Some(_) => Ok(Json(vec![])),
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = PayoutStore::open(dir.path().join("providers.sqlite")).unwrap();
+        store.floor(feed.name(), start).unwrap();
+        let found = Explorer::at(origin).sync_refunds(&mut store, feed).await;
+        assert_eq!(found.unwrap(), feed.page() + 1);
         server.abort();
     }
 
