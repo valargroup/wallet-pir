@@ -435,7 +435,7 @@ pub fn decode_spill_file(
         let entry = DiscoveryEntry::decode(slot);
         if !entry.is_valid_non_empty() {
             return Err(ProtocolError::DiscoveryNonCanonicalOrder {
-                reason: "spill file entry has all-zero tag",
+                reason: "spill file entry has height == 0",
             });
         }
         if entry.height < start_height || entry.height > end_height {
@@ -463,14 +463,14 @@ fn validate_scope_entries(entries: &[DiscoveryEntry]) -> Result<(), ProtocolErro
     for entry in entries {
         if !entry.is_valid_non_empty() {
             return Err(ProtocolError::DiscoveryNonCanonicalOrder {
-                reason: "discovery scope entry must have non-zero tag",
+                reason: "discovery scope entry must have height > 0",
             });
         }
         let ord = entry.ordinal();
         if let Some(prev) = prev_ordinal {
-            if ord < prev {
+            if ord <= prev {
                 return Err(ProtocolError::DiscoveryNonCanonicalOrder {
-                    reason: "discovery scope entries must be in non-decreasing ordinal order",
+                    reason: "discovery scope entries must be in strictly increasing ordinal order",
                 });
             }
         }

@@ -8,8 +8,8 @@ use super::common::{is_publish_tick, latest_publish_anchor, vec_hex32, TableStat
 use crate::error::ProtocolError;
 use crate::protocol::{
     hex32, running_hash_initial, sha256_bytes, KeyDigest, SessionId, DATA_TABLE_ENTRIES_COUNT_MAX,
-    DIGEST_BYTES, MAP_CHUNK_DESCRIPTORS_MAX, PROFILE_ID, PROTOCOL_ID, PUBLISH_INTERVAL_BLOCKS,
-    REGISTRY_RANK_INDEX_RECORD_BYTES,
+    DIGEST_BYTES, MAP_CHUNK_DESCRIPTORS_MAX, MAP_DOCUMENT_BYTES_MAX, PROFILE_ID, PROTOCOL_ID,
+    PUBLISH_INTERVAL_BLOCKS, REGISTRY_RANK_INDEX_RECORD_BYTES,
 };
 
 /// Maximum total PKI registry capacity (`2^32` distinct keys = `209,716` tables).
@@ -180,6 +180,11 @@ impl RegistryMapChunkDocument {
         expected_chunk_id: u32,
         total_entries_count: u64,
     ) -> Result<Self, ProtocolError> {
+        if bytes.len() > MAP_DOCUMENT_BYTES_MAX as usize {
+            return Err(ProtocolError::InvalidMapJson {
+                reason: "registry map chunk exceeds MAP_DOCUMENT_BYTES_MAX".to_owned(),
+            });
+        }
         if sha256_bytes(bytes) != *expected_sha256 {
             return Err(ProtocolError::InvalidMapJson {
                 reason: "registry map chunk sha256 mismatch".to_owned(),
@@ -669,6 +674,11 @@ impl RegistryMapDocument {
         expected_sha256: Option<&[u8; 32]>,
         expected_profile: &str,
     ) -> Result<Self, ProtocolError> {
+        if bytes.len() > MAP_DOCUMENT_BYTES_MAX as usize {
+            return Err(ProtocolError::InvalidMapJson {
+                reason: "registry map exceeds MAP_DOCUMENT_BYTES_MAX".to_owned(),
+            });
+        }
         if let Some(expected) = expected_sha256 {
             if sha256_bytes(bytes) != *expected {
                 return Err(ProtocolError::InvalidMapJson {

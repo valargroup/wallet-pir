@@ -3,7 +3,8 @@
 //! / `uregtestpq`).
 //!
 //! The normative wallet address encoding target specified by the Ironwood PKI PIR ZIP is a
-//! ZIP 316 Unified Address typecode containing the 79-byte short receiver payload.
+//! ZIP 316 Unified Address typecode (`0x05`) carrying an 80-byte item with a 1-byte `scheme`
+//! at offset 43 (`d(11) || pk_d(32) || scheme(1) || digest(32) || rank_index(4)`).
 
 use bech32::{Bech32m, Hrp};
 

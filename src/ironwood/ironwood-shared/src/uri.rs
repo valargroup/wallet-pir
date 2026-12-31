@@ -15,10 +15,13 @@ use crate::protocol::{
     SHORT_RECEIVER_HRP_TESTNET,
 };
 
-const ALLOWED_ADDRESS_HRPS: [&str; 6] = [
+const ALLOWED_ADDRESS_HRPS: [&str; 9] = [
     "u",
     "utest",
     "uregtest",
+    "zu",
+    "zutest",
+    "zuregtest",
     SHORT_RECEIVER_HRP_MAINNET,
     SHORT_RECEIVER_HRP_TESTNET,
     SHORT_RECEIVER_HRP_REGTEST,

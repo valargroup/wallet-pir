@@ -1,7 +1,7 @@
 //! Payment Discovery `8,192 B` row codec (`4 × 1,858 B` slots + `760 B` trailing
 //! `0x00` pad) with canonical `(tag, height, tx_index, action_index)` sorting (grouping
 //! entries by their leading 16-byte [`DiscoveryLookup`] prefix, then `cmx`-bound suffix,
-//! then chain ordinal) and strict zero-tag / negative-space verification.
+//! then chain ordinal) and strict empty-slot (`height > 0`) / negative-space verification.
 
 use super::discovery_entry::DiscoveryEntry;
 use super::discovery_tag::{DiscoveryLookup, DiscoveryTag};
@@ -11,9 +11,9 @@ use crate::protocol::{
     TABLE_ROWS_COUNT,
 };
 
-/// Encodes `0..=4` non-zero-tag [`DiscoveryEntry`] items into a canonical `8,192`-byte
-/// discovery PIR row, sorted ascending by `(tag, height, tx_index, action_index)`, with strict
-/// `0x00` padding on unoccupied slots and trailing `760` bytes (`7,432..8,192`).
+/// Encodes `0..=4` valid (`height > 0`) [`DiscoveryEntry`] items into a canonical `8,192`-byte
+/// discovery PIR row, sorted strictly ascending by `(tag, height, tx_index, action_index)`, with
+/// strict `0x00` padding on unoccupied slots and trailing `760` bytes (`7,432..8,192`).
 pub fn encode_discovery_row(
     row_out: &mut [u8; ROW_BYTES as usize],
     entries: &[DiscoveryEntry],
@@ -28,11 +28,18 @@ pub fn encode_discovery_row(
     for entry in entries {
         if !entry.is_valid_non_empty() {
             return Err(ProtocolError::DiscoveryNonCanonicalOrder {
-                reason: "occupied discovery entry must have non-zero tag",
+                reason: "occupied discovery entry must have height > 0",
             });
         }
     }
     order.sort_by_key(|&idx| entries[idx].sort_key());
+    for pair in order.windows(2) {
+        if entries[pair[0]].sort_key() == entries[pair[1]].sort_key() {
+            return Err(ProtocolError::DiscoveryNonCanonicalOrder {
+                reason: "duplicate discovery entry sort key in row",
+            });
+        }
+    }
 
     row_out.fill(0u8);
     for (slot_idx, &entry_idx) in order.iter().enumerate() {
@@ -160,7 +167,7 @@ pub fn decode_discovery_row(
         let entry = DiscoveryEntry::decode(slot_bytes);
         if !entry.is_valid_non_empty() {
             return Err(ProtocolError::DiscoveryNonCanonicalOrder {
-                reason: "decoded occupied discovery entry has all-zero tag",
+                reason: "decoded occupied discovery entry has height == 0",
             });
         }
         let sort_key = entry.sort_key();

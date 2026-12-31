@@ -31,11 +31,11 @@ pub const ROW_BYTES: u32 = 8_192;
 // Short PQ receiver Bech32m human-readable parts (UTF-8 textual encoding)
 // ---------------------------------------------------------------------------
 
-/// Mainnet Bech32m HRP for UTF-8 textual short PQ receivers.
+/// Prototype/regtest Mainnet Bech32m HRP for standalone UTF-8 short PQ receivers (not final mainnet UA format).
 pub const SHORT_RECEIVER_HRP_MAINNET: &str = "upq";
-/// Testnet Bech32m HRP for UTF-8 textual short PQ receivers.
+/// Prototype/regtest Testnet Bech32m HRP for standalone UTF-8 short PQ receivers.
 pub const SHORT_RECEIVER_HRP_TESTNET: &str = "utestpq";
-/// Regtest Bech32m HRP for UTF-8 textual short PQ receivers.
+/// Prototype/regtest Regtest Bech32m HRP for standalone UTF-8 short PQ receivers.
 pub const SHORT_RECEIVER_HRP_REGTEST: &str = "uregtestpq";
 
 // ---------------------------------------------------------------------------
@@ -201,6 +201,8 @@ pub const P8_QUERY_REPLY_BYTES: u32 = 10_292;
 pub const P8_RAW_QUERY_PAYLOAD_BYTES: u32 = 28_160;
 /// Unframed native P8 encrypted reply payload size (`10,292 - 52 = 10,240 B`).
 pub const P8_RAW_REPLY_PAYLOAD_BYTES: u32 = 10_240;
+/// Maximum HTTP response body size for Registry and Discovery map and chunk JSON documents (`4 MiB`).
+pub const MAP_DOCUMENT_BYTES_MAX: u32 = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Deterministic execution, confirmations, finality, and operational bounds
@@ -255,8 +257,9 @@ pub const DISCOVERY_SESSION_ID_DOMAIN: &[u8] = b"zcash/ironwood/discovery/v1/ses
 // Onboarding & registration fee constants
 // ---------------------------------------------------------------------------
 
-/// ZIP 317 conventional fee for 1 `ZKR1` output under the fixed `1,690`-byte opaque payload
-/// (`(1 + ceil(1,690 / 500)) * 1,000 = 5,000 zat`).
+/// ZIP 2009 marginal fee for 1 `ZKR1` output under the fixed `1,690`-byte opaque payload
+/// (`(1 + ceil(1,690 / 500)) * 1,000 = 5,000 zat`; a solo `2×2` self-funded tx adds the
+/// base JoinSplit logical actions separately).
 pub const SOLO_REGISTRATION_FEE_ZAT: u64 = 5 * ZIP317_MARGINAL_FEE_ZAT;
 /// ZIP 317 conventional fee for a full 8-output `ZKR1` bundle (`40,000 zat`).
 pub const FULL_BATCH_REGISTRATION_FEE_ZAT: u64 =

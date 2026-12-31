@@ -377,10 +377,17 @@ fn discovery_row_bucket_segments_and_adaptive_sealing() {
     bad_pad[(DISCOVERY_ROW_ENTRIES_COUNT_MAX * DISCOVERY_ENTRY_BYTES) as usize] = 1;
     assert!(decode_discovery_row(&bad_pad).is_err());
 
-    // Zero tag rejected.
+    // All-zero tag is accepted when height > 0; height == 0 is rejected as an empty-slot sentinel.
     let mut zero_tag_entry = entry0.clone();
     zero_tag_entry.tag = DiscoveryTag::from_bytes([0u8; 32]);
-    assert!(encode_discovery_row(&mut row, &[zero_tag_entry]).is_err());
+    encode_discovery_row(&mut row, std::slice::from_ref(&zero_tag_entry)).unwrap();
+    assert_eq!(
+        decode_discovery_row(&row).unwrap().entries(),
+        std::slice::from_ref(&zero_tag_entry)
+    );
+    let mut zero_height_entry = entry0.clone();
+    zero_height_entry.height = 0;
+    assert!(encode_discovery_row(&mut row, &[zero_height_entry]).is_err());
 
     // Bucket divisor uses DISCOVERY_SPAN_ENTRIES_TARGET (2,048) for lambda <= 0.50.
     assert_eq!(discovery_n_buckets_for(0), 1);
@@ -772,6 +779,21 @@ fn req_pqek_uri_codec_roundtrip_and_fail_closed() {
     assert_eq!(REQ_PQEK_BASE64URL_CHARS, 2_091);
     assert_eq!(decode_ek_base64url(&b64).unwrap(), ek);
     assert!(decode_ek_base64url(&format!("{b64}=")).is_err());
+
+    // Revision 2 shielded-only Unified Address HRPs (`zu`, `zutest`, `zuregtest`) are accepted.
+    for hrp in ["zu", "zutest", "zuregtest"] {
+        let rev2_addr =
+            bech32::encode::<bech32::Bech32m>(bech32::Hrp::parse(hrp).unwrap(), &[0x42; 43])
+                .unwrap();
+        let rev2_uri = PqPaymentRequest::new(rev2_addr.clone(), ek.clone())
+            .unwrap()
+            .encode_uri()
+            .unwrap();
+        assert_eq!(
+            PqPaymentRequest::decode_uri(&rev2_uri).unwrap().address,
+            rev2_addr
+        );
+    }
 }
 
 #[test]
@@ -1490,6 +1512,12 @@ fn discovery_row_and_spill_reject_duplicate_sort_keys() {
     row[..encoded.len()].copy_from_slice(&encoded);
     row[encoded.len()..encoded.len() * 2].copy_from_slice(&encoded);
     assert!(decode_discovery_row(&row).is_err());
+    assert!(encode_discovery_row(&mut row, &[entry.clone(), entry]).is_err());
+
+    // Oversized map documents (> 4 MiB) are rejected before JSON parsing.
+    let oversized = vec![b' '; crate::MAP_DOCUMENT_BYTES_MAX as usize + 1];
+    assert!(RegistryMapDocument::from_canonical_json(&oversized, None).is_err());
+    assert!(DiscoveryMapDocument::from_canonical_json(&oversized, None).is_err());
 }
 
 #[cfg(feature = "native-reinspiring")]

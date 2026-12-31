@@ -10,7 +10,7 @@ use crate::error::ProtocolError;
 use crate::protocol::{
     hex32, sha256_bytes, CONFIRMATION_DEPTH_BLOCKS, DISCOVERY_PROTOCOL_ID,
     DISCOVERY_SPAN_BLOCKS_MAX, DISCOVERY_SPAN_ENTRIES_TARGET, MAP_CHUNK_DESCRIPTORS_MAX,
-    PROFILE_ID, PUBLISH_INTERVAL_BLOCKS,
+    MAP_DOCUMENT_BYTES_MAX, PROFILE_ID, PUBLISH_INTERVAL_BLOCKS,
 };
 
 /// Parameters for constructing a validated canonical [`DiscoveryMapDocument`] (and optional chunks).
@@ -69,6 +69,11 @@ impl DiscoveryMapChunkDocument {
         expected_chunk_id: u32,
         anchor_height: u32,
     ) -> Result<Self, ProtocolError> {
+        if bytes.len() > MAP_DOCUMENT_BYTES_MAX as usize {
+            return Err(ProtocolError::InvalidMapJson {
+                reason: "discovery map chunk exceeds MAP_DOCUMENT_BYTES_MAX".to_owned(),
+            });
+        }
         if sha256_bytes(bytes) != *expected_sha256 {
             return Err(ProtocolError::InvalidMapJson {
                 reason: "discovery map chunk sha256 mismatch".to_owned(),
@@ -321,6 +326,11 @@ impl DiscoveryMapDocument {
         expected_sha256: Option<&[u8; 32]>,
         expected_profile: &str,
     ) -> Result<Self, ProtocolError> {
+        if bytes.len() > MAP_DOCUMENT_BYTES_MAX as usize {
+            return Err(ProtocolError::InvalidMapJson {
+                reason: "discovery map exceeds MAP_DOCUMENT_BYTES_MAX".to_owned(),
+            });
+        }
         if let Some(expected) = expected_sha256 {
             if sha256_bytes(bytes) != *expected {
                 return Err(ProtocolError::InvalidMapJson {

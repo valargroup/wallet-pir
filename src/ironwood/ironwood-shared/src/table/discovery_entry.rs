@@ -231,11 +231,12 @@ impl DiscoveryEntry {
         bool::from(self.tag.as_bytes().ct_eq(expected))
     }
 
-    /// Returns `true` iff this entry is valid for placement (non-zero `tag`, ensuring
-    /// no valid occupied slot can collide with an all-zero empty slot).
+    /// Returns `true` iff this entry is valid for placement (`height > 0`, ensuring
+    /// no valid occupied slot can collide with an all-zero empty slot while allowing
+    /// any 32-byte `tag`, including all-zero tags).
     #[inline]
     pub fn is_valid_non_empty(&self) -> bool {
-        !self.tag.is_zero()
+        self.height > 0
     }
 
     /// Returns `true` iff every field encodes to zero bytes.
