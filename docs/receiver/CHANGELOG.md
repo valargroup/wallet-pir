@@ -6,10 +6,10 @@
   Actions after NU9, when they were sent with the zero OVK. Before this, a swap payout to
   a one-time address after NU9 would not have been found. The record format is unchanged,
   and `action_index` counts outputs across all of the transaction's JoinSplits. A publisher
-  must run this before NU9 activates, since blocks indexed without it lack these payments
-  and are not read again. The first block with JoinSplit outputs moves the store to
-  version 5, so an earlier release stops Receiver with a malformed store error rather than
-  skip payments. Rolling back works until then.
+  must be running this when NU9 activates, since blocks indexed without it lack these
+  payments and are not read again. The first block with JoinSplit outputs moves the store
+  to version 5, so from then on an earlier release stops Receiver with a malformed store
+  error rather than skip payments. The README covers rolling back.
 
 - The NEAR audit gives each explorer read a start time. Without one, NEAR's explorer
   fails a read's second page with HTTP 500 after about 40 s, so a feed stopped for

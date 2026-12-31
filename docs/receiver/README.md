@@ -160,6 +160,13 @@ the sealer reseals from the retained chain index, and the data directory's earli
 `tables/` files are removed as not ours. An earlier release's `directory.sqlite`,
 whose records lack the ordinal, is still copied into it once and left unchanged.
 
+The first block with Ironwood JoinSplit outputs moves the store to version 5, with the
+same tables. Releases that would skip those payments refuse that version. After a
+rollback to one, Receiver stops and the publisher is not ready, while its other
+products keep running. A failed `pir-deploy rollback` does not undo itself, so run it
+again to return to the newer release. Blocks from before the store reaches version 5
+have no such protection, so no such release may be running when NU9 activates.
+
 `Store::correct` applies an indexing correction on an unchanged chain: it replaces
 stored blocks' payments, checking hashes, positions and commitments against the
 stored blocks, and advances the store's correction revision. A payment it adds to a
