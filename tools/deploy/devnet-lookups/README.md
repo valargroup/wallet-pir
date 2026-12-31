@@ -1,0 +1,36 @@
+# Private lookups on the NU9 devnet
+
+Receiver, Status, Enhance and Transparent for wallets on the shared NU9 devnet, a fork of public Testnet. They run beside [Recovery Witness](../recovery-devnet/README.md) on the same Droplet and answer at the same address, `https://recovery-pir-devnet.valargroup.dev`. They have their own user, folders and units, and they use Recovery Witness's relay access to read blocks. Nothing here touches the production fleet.
+
+## Layout
+
+| Unit | Work | Listens on 127.0.0.1 |
+| --- | --- | --- |
+| `pir-devnet-node` | Node calls: blocks from the private relay, transactions by ID and waiting transactions from the devnet's public wallet server | 19450 |
+| `pir-devnet-publisher` | Reads the chain for Receiver, Enhance and Status | 19451 management, 19452, 19455, 19456, 19458 |
+| `pir-devnet-tls` | TLS between publishers and query servers | 19453 |
+| `pir-devnet-query` | Receiver, Enhance and Status lookups | 19454 wallets, 19457 management |
+
+`pir-devnet.target` starts them all. Programs and settings are in `/opt/pir-devnet`, data in `/var/lib/pir-devnet`. Everything runs at low CPU priority so Recovery Witness comes first.
+
+## Devnet resets
+
+A normal reset needs no operator step. Each publisher walks back to the last block that both chains share, drops what came after it and reads the new chain.
+
+If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publisher` and `/var/lib/pir-devnet/query` aside, and start it again. Receiver then needs about 20 minutes and Enhance about 90 to read the chain from Ironwood on.
+
+## Install
+
+1. Build from the workspace root on the target CPU.
+
+   ```sh
+   cargo build --locked --profile release-fast -p pir-publisher -p pir-query-server \
+     --features pir-publisher/receiver,pir-publisher/status,pir-publisher/enhance,pir-query-server/receiver,pir-query-server/status,pir-query-server/enhance \
+     --bin pir-publisher --bin pir-query-server
+   ```
+
+2. Create the system user `receiver-devnet`. Copy both programs and this folder to `/opt/pir-devnet`, and the units to `/etc/systemd/system`. Create an empty file `unused-cookie` there, since the node wrapper handles access itself. Install `grpcio` with `pip install --target /opt/pir-devnet/lib grpcio`, and `python3-aiohttp` from the distribution.
+3. Start `pir-devnet-tls` once and copy its public root certificate, `/var/lib/pir-devnet/caddy/caddy/pki/authorities/local/root.crt`, to `/var/lib/pir-devnet/ca.crt`. Then enable and start `pir-devnet.target`.
+4. Copy `routes.caddy` to `/etc/caddy/pir-devnet-routes.caddy` and add `import /etc/caddy/pir-devnet-routes.caddy*` to the site in `/etc/caddy/recovery-public.caddy`, above its last `handle`. Installing Recovery Witness's `wallet.caddy` again removes that line.
+
+Restarting Caddy also restarts Recovery Witness, because its unit requires Caddy. It answers 503 for up to half a minute.

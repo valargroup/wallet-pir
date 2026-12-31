@@ -1,0 +1,44 @@
+{
+  "management_listen": "127.0.0.1:19457",
+  "public_listen": "127.0.0.1:19454",
+  "receiver": {
+    "enabled": true,
+    "settings": {
+      "publisher": "https://127.0.0.1:19453",
+      "publisher_ca": "/var/lib/pir-devnet/ca.crt",
+      "state_dir": "/var/lib/pir-devnet/query/receiver",
+      "poll_seconds": 2,
+      "table_memory_mib": 1024,
+      "genesis": [56, 44, 74, 51, 38, 97, 199, 237, 6, 113, 243, 42, 52, 215, 36, 97, 159, 8, 108, 97, 135, 59, 206, 124, 153, 133, 157, 217, 146, 10, 166, 5],
+      "activation_height": 4134000
+    }
+  },
+  "enhance": {
+    "enabled": true,
+    "settings": {
+      "role": "combined",
+      "data_dir": "/var/lib/pir-devnet/query/enhance",
+      "control_listen": "127.0.0.1:19459",
+      "sealed_shards": 8,
+      "max_objects": 8,
+      "synchronization": {
+        "publisher_origin": "https://127.0.0.1:19453",
+        "trusted_ca": "/var/lib/pir-devnet/ca.crt",
+        "download_budget_bytes": 8589934592,
+        "cache_limit_bytes": 8589934592,
+        "shards": [0, 1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "status": {
+    "enabled": true,
+    "settings": {
+      "role": "combined",
+      "network_hex": "382c4a332661c7ed0671f32a34d724619f086c61873bce7c99859dd9920aa605",
+      "state_dir": "/var/lib/pir-devnet/query/status",
+      "listen": "127.0.0.1:19460",
+      "publisher": "https://127.0.0.1:19453",
+      "publisher_ca": "/var/lib/pir-devnet/ca.crt"
+    }
+  }
+}
