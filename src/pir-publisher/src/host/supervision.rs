@@ -81,6 +81,34 @@ impl ProductSupervisor {
         }
     }
 
+    /// Polls for the next product task completion without blocking when no
+    /// products are running. Returns `Some(Err(...))` on a task panic (fatal).
+    pub(super) async fn next_task_exit(&mut self) -> std::result::Result<(), &'static str> {
+        if self.tasks.is_empty() {
+            return std::future::pending().await;
+        }
+        match self.tasks.join_next_with_id().await {
+            Some(Ok((task_id, result))) => {
+                let owner = self
+                    .owners
+                    .remove(&task_id)
+                    .expect("registered publisher task");
+                owner.shutdown.request();
+                self.status.set_phase(owner.product, ProductPhase::Failed);
+                if let Err(error) = result {
+                    tracing::error!(
+                        product = owner.product,
+                        %error,
+                        "publisher stopped; other products continue"
+                    );
+                }
+                Ok(())
+            }
+            Some(Err(_)) => Err("publisher task panicked; stopping all owners safely"),
+            None => Ok(()),
+        }
+    }
+
     /// Request every stop before waiting for any owner. Product futures finish
     /// their operations cooperatively; they are never aborted here.
     pub(super) async fn stop_and_join(&mut self) {

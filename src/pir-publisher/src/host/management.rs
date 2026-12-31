@@ -1,26 +1,49 @@
 //! Operational observations only: readiness and discovery grant no publication authority.
-use super::status::PublisherStatus;
+use super::{listeners::INTERNAL_PROBE_HEADER, status::PublisherStatus};
 use crate::{
     publisher::{ReadinessProbe, ReadinessRule},
     Result,
 };
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
+use pir_sync_manager::devnet_generation::GenerationGate;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 
 const MAX_PROBE_BYTES: usize = 65536;
 
 #[derive(Clone)]
-struct Management {
+pub(super) struct Management {
     status: PublisherStatus,
     client: reqwest::Client,
+    gate: GenerationGate,
+    internal_probe_token: Option<String>,
 }
 impl Management {
-    async fn snapshot(&self) -> (bool, Value) {
-        let statuses = self.status.snapshot();
+    pub(super) fn new(
+        status: PublisherStatus,
+        gate: GenerationGate,
+        internal_probe_token: Option<String>,
+    ) -> Result<Self> {
+        Ok(Self {
+            status,
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+            gate,
+            internal_probe_token,
+        })
+    }
+
+    /// Returns `true` iff every registered product is running and passes its probes.
+    pub(super) async fn products_ready(&self) -> bool {
+        self.evaluate_products().await.0
+    }
+
+    async fn evaluate_products(&self) -> (bool, BTreeMap<&'static str, Value>) {
         let mut products = BTreeMap::new();
         let mut all_ready = true;
-        for (product, status) in statuses {
+        for (product, status) in self.status.snapshot() {
             let mut ready = status.phase.running();
             if ready {
                 for probe in &status.probes {
@@ -28,16 +51,31 @@ impl Management {
                 }
             }
             all_ready &= ready;
-            products.insert(product, json!({"phase":status.phase.name(),"ready":ready}));
+            products.insert(
+                product,
+                json!({"phase": status.phase.name(), "ready": ready}),
+            );
         }
-        (all_ready, json!({"ready":all_ready,"products":products}))
+        (all_ready, products)
+    }
+
+    async fn snapshot(&self) -> (bool, Value) {
+        let (products_ok, products) = self.evaluate_products().await;
+        let all_ready = self.gate.is_open() && products_ok;
+        let mut report = json!({"ready": all_ready, "products": products});
+        if self.gate.is_enabled() {
+            report["devnet_generation"] = self.gate.report_json();
+        }
+        (all_ready, report)
     }
     async fn probe(&self, probe: &ReadinessProbe) -> bool {
-        let response = self
+        let mut request = self
             .client
-            .get(format!("http://{}{}", probe.address, probe.path))
-            .send()
-            .await;
+            .get(format!("http://{}{}", probe.address, probe.path));
+        if let Some(token) = &self.internal_probe_token {
+            request = request.header(INTERNAL_PROBE_HEADER, token);
+        }
+        let response = request.send().await;
         let Ok(mut response) = response else {
             return false;
         };
@@ -65,13 +103,11 @@ impl Management {
 }
 
 pub(super) fn router(status: PublisherStatus) -> Result<Router> {
-    let state = Management {
-        status,
-        client: reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?,
-    };
+    router_with_management(Management::new(status, GenerationGate::disabled(), None)?)
+}
+
+pub(super) fn router_with_management(state: Management) -> Result<Router> {
+    let gate = state.gate.clone();
     Ok(Router::new()
         .route(
             "/health",
@@ -92,22 +128,33 @@ pub(super) fn router(status: PublisherStatus) -> Result<Router> {
             }),
         )
         .with_state(state)
-        .merge(discovery()))
+        .merge(discovery_with_gate(gate)))
+}
+
+#[cfg(test)]
+fn discovery() -> Router {
+    discovery_with_gate(GenerationGate::disabled())
 }
 
 /// Publisher service discovery: the contract version query servers compare
 /// before they synchronize. Informational only; never health or authority.
-fn discovery() -> Router {
+fn discovery_with_gate(gate: GenerationGate) -> Router {
     Router::new().route(
         pir_service_discovery::PATH,
-        get(|| async {
-            (
-                [
-                    (axum::http::header::CONTENT_TYPE, "application/json"),
-                    (axum::http::header::CACHE_CONTROL, "no-store"),
-                ],
-                pir_service_discovery::Document::publisher().to_json(),
-            )
+        get(move || {
+            let gate = gate.clone();
+            async move {
+                (
+                    [
+                        (axum::http::header::CONTENT_TYPE, "application/json"),
+                        (axum::http::header::CACHE_CONTROL, "no-store"),
+                    ],
+                    pir_service_discovery::Document::publisher_with_generation(
+                        gate.active_generation(),
+                    )
+                    .to_json(),
+                )
+            }
         }),
     )
 }

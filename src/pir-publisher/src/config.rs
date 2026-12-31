@@ -6,6 +6,7 @@ mod tests;
 mod validation;
 
 use crate::Result;
+use pir_sync_manager::devnet_generation::{DevnetGenerationConfig, ResetTarget};
 use serde::Deserialize;
 use std::net::SocketAddr;
 
@@ -23,6 +24,10 @@ pub struct Product<T> {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub management_listen: SocketAddr,
+    /// Optional devnet generation-ID monitoring and automatic reset configuration.
+    /// Omitted on mainnet.
+    #[serde(default)]
+    pub devnet_generation: Option<DevnetGenerationConfig>,
     /// The one node source followed for every configured product.
     pub chain: Option<Chain>,
     #[cfg(feature = "enhance")]
@@ -118,7 +123,97 @@ impl Config {
         &self,
         publishers: &[pir_pipeline::publisher::PublisherDefinition<axum::Router>],
     ) -> Result<layout::PublisherLayout> {
-        validation::validate(self.management_listen, publishers)
+        validation::validate_with_devnet(
+            self.management_listen,
+            publishers,
+            self.devnet_generation.as_ref(),
+        )
+    }
+
+    /// Returns deterministic reset targets for every enabled product.
+    pub(crate) fn reset_targets(&self) -> Result<Vec<ResetTarget>> {
+        #[allow(unused_mut)]
+        let mut targets = Vec::new();
+        #[allow(unused_macros)]
+        macro_rules! push_target {
+            ($name:expr, $state:expr, $snap:expr, $extra:expr) => {
+                targets.push(ResetTarget {
+                    product: $name.into(),
+                    state_dir: $state,
+                    snapshot_product: $snap.map(str::to_owned),
+                    extra_wipe_dirs: $extra,
+                });
+            };
+        }
+        #[cfg(feature = "enhance")]
+        if let Some(s) = validation::active(&self.enhance, "enhance")? {
+            push_target!(
+                "enhance",
+                s.data_dir.clone(),
+                Some("enhance"),
+                vec![s.data_dir.join("publication")]
+            );
+        }
+        #[cfg(feature = "status")]
+        if let Some(s) = validation::active(&self.status, "status")? {
+            push_target!(
+                "status",
+                s.publisher.state_dir.clone(),
+                None::<&str>,
+                vec![]
+            );
+        }
+        #[cfg(feature = "transparent-history")]
+        if let Some(s) = validation::active(&self.transparent_history, "transparent_history")? {
+            let mut extra: Vec<_> = s.snapshot_dir.iter().cloned().collect();
+            if s.follow_journal {
+                push_target!(
+                    "transparent_history",
+                    s.publication_root.clone(),
+                    None::<&str>,
+                    extra
+                );
+            } else {
+                extra.push(s.publication_root.clone());
+                push_target!(
+                    "transparent_history",
+                    s.data_dir.clone(),
+                    Some("transparent_history"),
+                    extra
+                );
+            }
+        }
+        #[cfg(feature = "transparent-detail")]
+        if let Some(s) = validation::active(&self.transaction_details, "transaction_details")? {
+            push_target!(
+                "transaction_details",
+                s.journal.clone(),
+                Some("transaction_details"),
+                vec![s.root.clone()]
+            );
+        }
+        #[cfg(feature = "recovery-witness")]
+        if let Some(s) = validation::active(&self.recovery_witness, "recovery_witness")? {
+            push_target!(
+                "recovery_witness",
+                s.data_dir.clone(),
+                Some("recovery_witness"),
+                vec![]
+            );
+        }
+        #[cfg(feature = "receiver")]
+        if let Some(s) = validation::active(&self.receiver, "receiver")? {
+            push_target!("receiver", s.data_dir.clone(), Some("receiver"), vec![]);
+        }
+        #[cfg(feature = "ironwood")]
+        if let Some(s) = validation::active(&self.registry, "registry")? {
+            push_target!("registry", s.data_dir.clone(), Some("registry"), vec![]);
+        }
+        #[cfg(feature = "ironwood")]
+        if let Some(s) = validation::active(&self.discovery, "discovery")? {
+            push_target!("discovery", s.data_dir.clone(), Some("discovery"), vec![]);
+        }
+        Ok(targets)
     }
     pub(crate) fn publishers(
         &self,

@@ -1,9 +1,12 @@
 //! Application composition. Products retain ownership of publication work.
+mod generation;
 mod listeners;
 mod management;
 mod products;
 mod status;
 mod supervision;
+
+pub(crate) use generation::run_with_devnet_generation;
 
 use crate::Result;
 use listeners::ReservedListeners;
