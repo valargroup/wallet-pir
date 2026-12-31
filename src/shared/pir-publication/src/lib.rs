@@ -71,3 +71,7 @@ pub struct ViewIdentity(pub [u8; 32]);
 
 /// Durable JSON publication records.
 pub mod records;
+
+/// Crash-safe devnet generation state, pre-reset snapshot verification, and
+/// idempotent product reset coordination.
+pub mod devnet_generation;

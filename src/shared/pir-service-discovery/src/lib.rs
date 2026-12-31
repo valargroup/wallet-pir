@@ -36,14 +36,25 @@ pub const MAX_DOCUMENT_BYTES: usize = 16 << 10;
 pub struct Document {
     pub service: String,
     pub version: String,
+    /// Optional active devnet generation ID advertised by the publisher when
+    /// devnet generation monitoring is enabled. Omitted on mainnet and while
+    /// resetting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devnet_generation: Option<String>,
 }
 
 impl Document {
     /// The document a publisher built with this crate serves.
     pub fn publisher() -> Self {
+        Self::publisher_with_generation(None)
+    }
+
+    /// The document a publisher serves while pinned to `devnet_generation`.
+    pub fn publisher_with_generation(devnet_generation: Option<String>) -> Self {
         Self {
             service: PUBLISHER_SERVICE.into(),
             version: VERSION.into(),
+            devnet_generation,
         }
     }
 
@@ -399,5 +410,23 @@ mod tests {
         let raw =
             br#"{"service":"pir-publisher","version":"1.4.0","features":["x"],"extra":{"a":1}}"#;
         assert_eq!(check_publisher(raw).unwrap(), v("1.4.0"));
+    }
+
+    #[test]
+    fn devnet_generation_is_omitted_by_default_and_preserved_when_set() {
+        let plain = Document::publisher().to_json();
+        assert!(!String::from_utf8(plain.clone())
+            .unwrap()
+            .contains("devnet_generation"));
+        assert_eq!(Document::parse(&plain).unwrap().devnet_generation, None);
+        let with_gen = Document::publisher_with_generation(Some("gen-42".into())).to_json();
+        assert_eq!(check_publisher(&with_gen).unwrap(), version());
+        assert_eq!(
+            Document::parse(&with_gen)
+                .unwrap()
+                .devnet_generation
+                .as_deref(),
+            Some("gen-42")
+        );
     }
 }
