@@ -474,12 +474,12 @@ async fn registry_and_discovery_full_http_round_trips() {
 
     let disc_verifier = DiscoveryScanVerifier::new(TEST_GENESIS, disc_engine);
     let pending_reqs = disc_verifier
-        .prepare_bucket_lookups(&disc_map, 0, target_tag)
+        .prepare_bucket_lookups(&disc_map, 0, target_tag.lookup())
         .unwrap();
     assert_eq!(pending_reqs.len(), 1);
     // Miss and dummy lookups emit the exact same number of segment queries and wire sizes.
     let miss_reqs = disc_verifier
-        .prepare_bucket_lookups(&disc_map, 0, DiscoveryTag::from_bytes([0xFE; 32]))
+        .prepare_bucket_lookups(&disc_map, 0, [0xfe; 16])
         .unwrap();
     let dummy_reqs = disc_verifier
         .prepare_dummy_bucket_lookups(&disc_map, 0)
@@ -524,7 +524,9 @@ async fn registry_and_discovery_full_http_round_trips() {
         .map(|(s, r)| (s.as_ref(), r.as_ref()))
         .collect();
     let mut matches = disc_verifier
-        .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag)
+        .complete_bucket_lookups(&pending_reqs, &reply_refs, target_tag.lookup(), |_| {
+            *target_tag.as_bytes()
+        })
         .unwrap();
     assert_eq!(matches.len(), 4);
 
@@ -543,7 +545,12 @@ async fn registry_and_discovery_full_http_round_trips() {
     let spill_bytes = spill_resp.bytes().await.unwrap();
     assert_eq!(spill_bytes.len(), 4 * (DISCOVERY_ENTRY_BYTES as usize));
     let spill_matches = disc_verifier
-        .verify_and_scan_spill_file(&disc_map.epochs[0], &spill_bytes, target_tag)
+        .verify_and_scan_spill_file(
+            &disc_map.epochs[0],
+            &spill_bytes,
+            target_tag.lookup(),
+            |_| *target_tag.as_bytes(),
+        )
         .unwrap();
     assert_eq!(spill_matches.len(), 4);
     assert_eq!(
