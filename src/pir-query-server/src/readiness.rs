@@ -7,29 +7,39 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex},
 };
 
 type Check = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// One product's serving eligibility, as the product itself decides it.
 #[derive(Clone, Default)]
-pub struct Readiness(Arc<OnceLock<Check>>);
+pub struct Readiness(Arc<Mutex<Option<Check>>>);
 
 impl Readiness {
-    /// Report readiness through `check`. Only the first registration counts.
+    /// Report readiness through `check`. Only the first registration counts
+    /// until [`Self::clear`] is called for a new devnet generation cycle.
     pub fn register<F, R>(&self, check: F)
     where
         F: Fn() -> R + Send + Sync + 'static,
         R: Future<Output = bool> + Send + 'static,
     {
-        let _ = self.0.set(Arc::new(move || Box::pin(check())));
+        let mut slot = self.0.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(Arc::new(move || Box::pin(check())));
+        }
+    }
+
+    /// Clears the registered check so a restarted product can register a fresh
+    /// serving-eligibility check after a devnet generation reset.
+    pub fn clear(&self) {
+        *self.0.lock().unwrap() = None;
     }
 
     /// Whether the product can currently answer wallets with an authorized,
     /// usable view.
     pub async fn ready(&self) -> bool {
-        let check = self.0.get().cloned();
+        let check = self.0.lock().unwrap().clone();
         match check {
             Some(check) => check().await,
             None => false,

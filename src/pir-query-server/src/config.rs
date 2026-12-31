@@ -1,5 +1,6 @@
 //! Static configuration checks never open stores, bind sockets, or read credentials.
 use crate::Result;
+use pir_sync_manager::devnet_generation::{DevnetGenerationConfig, ResetTarget};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -34,6 +35,10 @@ pub struct Config {
     /// external HTTPS edge. Required when an enabled role answers wallets.
     #[serde(default)]
     pub public_listen: Option<SocketAddr>,
+    /// Optional devnet generation-ID monitoring and automatic reset configuration.
+    /// Omitted on mainnet.
+    #[serde(default)]
+    pub devnet_generation: Option<DevnetGenerationConfig>,
     #[cfg(feature = "recovery-witness")]
     pub recovery_witness: Option<Product<crate::recovery_witness::Config>>,
     #[cfg(feature = "receiver")]
@@ -361,7 +366,51 @@ impl Config {
         if self.public_listen.is_some() && layout.public.is_empty() {
             return Err("public_listen is set but no enabled role answers wallets".into());
         }
+        if let Some(devnet) = &self.devnet_generation {
+            devnet.validate()?;
+            layout.root("devnet_generation", &devnet.state_dir)?;
+            if let Some(snap_dir) = &devnet.snapshot_dir {
+                layout.root("devnet_generation", snap_dir)?;
+            }
+        }
         Ok(layout)
+    }
+
+    /// Returns reset targets for every query-server-owned derived state directory.
+    pub(crate) fn reset_targets(&self, layout: &Layout) -> Vec<ResetTarget> {
+        let mut grouped: BTreeMap<&'static str, Vec<PathBuf>> = BTreeMap::new();
+        for (owner, path) in &layout.roots {
+            if *owner == "devnet_generation" {
+                continue;
+            }
+            #[cfg(feature = "ironwood")]
+            if (*owner == "registry"
+                && active(&self.registry)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.synchronization.is_none()))
+                || (*owner == "discovery"
+                    && active(&self.discovery)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| r.synchronization.is_none()))
+            {
+                continue;
+            }
+            grouped.entry(*owner).or_default().push(path.clone());
+        }
+        grouped
+            .into_iter()
+            .filter_map(|(product, mut dirs)| {
+                let first = dirs.drain(..1).next()?;
+                Some(ResetTarget {
+                    product: product.to_owned(),
+                    state_dir: first,
+                    snapshot_product: None,
+                    extra_wipe_dirs: dirs,
+                })
+            })
+            .collect()
     }
 }
 

@@ -4,6 +4,7 @@
 pub mod config;
 #[cfg(feature = "enhance")]
 pub mod enhance;
+mod generation;
 #[cfg(any(feature = "enhance", feature = "status", feature = "receiver"))]
 mod hold;
 mod host;

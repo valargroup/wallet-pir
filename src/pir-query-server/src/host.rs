@@ -11,6 +11,7 @@ use crate::config::active;
 use crate::{config::Config, readiness::Readiness, Result};
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
 use pir_pipeline::service::{Http, Shutdown, Tasks};
+use pir_sync_manager::devnet_generation::GenerationGate;
 use serde_json::{json, Value};
 #[cfg(any(
     feature = "enhance",
@@ -34,24 +35,45 @@ use tokio::{
 };
 
 #[derive(Clone)]
-struct Management {
-    phases: Arc<Mutex<BTreeMap<&'static str, &'static str>>>,
-    readiness: Arc<BTreeMap<&'static str, Readiness>>,
+pub(crate) struct Management {
+    pub(crate) phases: Arc<Mutex<BTreeMap<&'static str, &'static str>>>,
+    pub(crate) readiness: Arc<BTreeMap<&'static str, Readiness>>,
+    pub(crate) gate: GenerationGate,
 }
 
 impl Management {
+    /// Returns `true` iff every configured product is running and passes its
+    /// own typed readiness check (independent of the external generation gate).
+    pub(crate) async fn products_ready(&self) -> bool {
+        let phases = self.phases.lock().unwrap().clone();
+        if phases.is_empty() {
+            return true;
+        }
+        for (name, phase) in phases {
+            if phase != "running" || !self.readiness[name].ready().await {
+                return false;
+            }
+        }
+        true
+    }
+
     /// A product is ready only while it runs and its own typed check reports
-    /// an authorized, usable serving view; the host is ready when all are.
-    async fn snapshot(&self) -> (bool, Value) {
+    /// an authorized, usable serving view; the host is ready when all are and
+    /// the generation gate is open.
+    pub(crate) async fn snapshot(&self) -> (bool, Value) {
         let phases = self.phases.lock().unwrap().clone();
         let mut products = BTreeMap::new();
-        let mut all_ready = true;
+        let mut all_ready = self.gate.is_open();
         for (name, phase) in phases {
             let ready = phase == "running" && self.readiness[name].ready().await;
             all_ready &= ready;
             products.insert(name, json!({"phase": phase, "ready": ready}));
         }
-        (all_ready, json!({"ready": all_ready, "products": products}))
+        let mut report = json!({"ready": all_ready, "products": products});
+        if self.gate.is_enabled() {
+            report["devnet_generation"] = self.gate.report_json();
+        }
+        (all_ready, report)
     }
 }
 
@@ -156,7 +178,7 @@ async fn drain(
 }
 
 /// The wallet namespaces of every product validated onto `public_listen`.
-fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
+pub(crate) fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
     products
         .iter()
         .filter_map(|product| match *product {
@@ -205,7 +227,7 @@ pub async fn verify(config: Config) -> Result<()> {
 /// Check publisher service discovery for every enabled HTTPS consumer. Runs
 /// before any listener is bound, product state is opened or task is started;
 /// any failure stops the whole query server. Legacy roles are not checked.
-async fn discover(config: &Config) -> Result<()> {
+pub(crate) async fn discover(config: &Config) -> Result<()> {
     #[cfg(feature = "receiver")]
     if let Some(role) = active(&config.receiver)? {
         role.source(true)?.discover().await?;
@@ -242,30 +264,35 @@ async fn discover(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Prebind every listener, then run one role of each enabled product until shutdown.
-/// A publisher contract version mismatch in any product, or a discovery failure
-/// that ends a product's startup, stops every product.
-pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
-    let layout = config.validate()?;
-    discover(&config).await?;
-    let mut listeners = BTreeMap::new();
-    for addr in layout.listeners.keys() {
-        listeners.insert(*addr, TcpListener::bind(addr).await?);
-    }
-    let listeners = Arc::new(Mutex::new(listeners));
-    let readiness: BTreeMap<&'static str, Readiness> = layout
-        .products
-        .iter()
-        .map(|product| (*product, Readiness::default()))
-        .collect();
-    let state = Management {
-        phases: Arc::default(),
-        readiness: Arc::new(readiness),
-    };
+#[derive(Clone, Default)]
+pub(crate) struct OperatorSlots {
     #[cfg(feature = "receiver")]
-    let receiver_operator = crate::public::Slot::default();
+    pub(crate) receiver: crate::public::Slot,
     #[cfg(feature = "recovery-witness")]
-    let recovery_witness_operator = crate::public::Slot::default();
+    pub(crate) recovery_witness: crate::public::Slot,
+}
+
+impl OperatorSlots {
+    pub(crate) fn withdraw(&self) {
+        #[cfg(feature = "receiver")]
+        self.receiver.withdraw();
+        #[cfg(feature = "recovery-witness")]
+        self.recovery_witness.withdraw();
+    }
+
+    pub(crate) fn reset_starting(&self) {
+        #[cfg(feature = "receiver")]
+        self.receiver.reset_starting();
+        #[cfg(feature = "recovery-witness")]
+        self.recovery_witness.reset_starting();
+    }
+}
+
+pub(crate) fn management_router(
+    config: &Config,
+    state: Management,
+    operators: &OperatorSlots,
+) -> Result<Router> {
     let routes = Router::new()
         .route(
             "/health",
@@ -285,11 +312,11 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
                 )
             }),
         )
-        .with_state(state.clone());
+        .with_state(state);
     #[cfg(feature = "receiver")]
     let routes = if active(&config.receiver)?.is_some() {
-        let health = receiver_operator.clone();
-        let metrics = receiver_operator.clone();
+        let health = operators.receiver.clone();
+        let metrics = operators.receiver.clone();
         routes
             .route(
                 "/v1/receiver/health",
@@ -309,8 +336,8 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
     };
     #[cfg(feature = "recovery-witness")]
     let routes = if active(&config.recovery_witness)?.is_some() {
-        let health = recovery_witness_operator.clone();
-        let metrics = recovery_witness_operator.clone();
+        let health = operators.recovery_witness.clone();
+        let metrics = operators.recovery_witness.clone();
         routes
             .route(
                 "/recovery-witness/v1/health",
@@ -323,6 +350,218 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
     } else {
         routes
     };
+    let _ = (config, operators);
+    Ok(routes)
+}
+
+pub(crate) fn spawn_configured_products(
+    config: &Config,
+    listeners: &Mutex<BTreeMap<SocketAddr, TcpListener>>,
+    slots: &BTreeMap<&'static str, crate::public::Slot>,
+    operators: &OperatorSlots,
+    state: &Management,
+    group: &mut JoinSet<(&'static str, Result<()>)>,
+    owners: &mut HashMap<Id, (&'static str, Shutdown)>,
+) -> Result<()> {
+    let _ = (config, listeners, slots, operators, state, &group, &owners);
+    #[cfg(feature = "enhance")]
+    if let Some(role) = active(&config.enhance)? {
+        let role = role.clone();
+        let bound = role
+            .listens()
+            .into_iter()
+            .map(|addr| take(listeners, addr))
+            .collect::<Result<Vec<_>>>()?;
+        let stop = Shutdown::default();
+        state.phases.lock().unwrap().insert("enhance", "running");
+        spawn(
+            "enhance",
+            crate::enhance::service::run_serving(
+                role,
+                bound,
+                slots.get("enhance").cloned(),
+                state.readiness["enhance"].clone(),
+                stopped(stop.clone()),
+            ),
+            stop,
+            group,
+            owners,
+        );
+    }
+    #[cfg(feature = "status")]
+    if let Some(role) = active(&config.status)? {
+        let role = role.clone();
+        let listen = take(listeners, role.listen)?;
+        let query = slots.get("status").cloned();
+        let readiness = state.readiness["status"].clone();
+        let stop = Shutdown::default();
+        let local = stop.clone();
+        state.phases.lock().unwrap().insert("status", "running");
+        spawn(
+            "status",
+            crate::status::serve_role_on(role, listen, query, readiness, local),
+            stop,
+            group,
+            owners,
+        );
+    }
+    #[cfg(feature = "transparent-history")]
+    if let Some(worker) = active(&config.transparent_history)? {
+        let worker = worker.clone();
+        let listen = take(listeners, worker.listen)?;
+        let wallet = slots.get("transparent_history").cloned();
+        let readiness = state.readiness["transparent_history"].clone();
+        let stop = Shutdown::default();
+        let local = stop.clone();
+        state
+            .phases
+            .lock()
+            .unwrap()
+            .insert("transparent_history", "running");
+        spawn(
+            "transparent_history",
+            crate::transparent::history::process::run_with(
+                worker,
+                Some(listen),
+                wallet,
+                readiness,
+                local,
+            ),
+            stop,
+            group,
+            owners,
+        );
+    }
+    #[cfg(feature = "transparent-detail")]
+    if let Some(worker) = active(&config.transaction_details)? {
+        let worker = worker.clone();
+        let listen = take(listeners, worker.listen)?;
+        let wallet = slots.get("transaction_details").cloned();
+        let readiness = state.readiness["transaction_details"].clone();
+        let stop = Shutdown::default();
+        let local = stop.clone();
+        state
+            .phases
+            .lock()
+            .unwrap()
+            .insert("transaction_details", "running");
+        spawn(
+            "transaction_details",
+            crate::transparent::tx_detail::process::run_with(
+                worker,
+                Some(listen),
+                wallet,
+                readiness,
+                local,
+            ),
+            stop,
+            group,
+            owners,
+        );
+    }
+    #[cfg(feature = "receiver")]
+    if let Some(role) = active(&config.receiver)? {
+        let stop = Shutdown::default();
+        state.phases.lock().unwrap().insert("receiver", "running");
+        spawn(
+            "receiver",
+            crate::receiver::run(
+                role.clone(),
+                slots["receiver"].clone(),
+                operators.receiver.clone(),
+                state.readiness["receiver"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            group,
+            owners,
+        );
+    }
+    #[cfg(feature = "recovery-witness")]
+    if let Some(role) = active(&config.recovery_witness)? {
+        let stop = Shutdown::default();
+        state
+            .phases
+            .lock()
+            .unwrap()
+            .insert("recovery_witness", "running");
+        spawn(
+            "recovery_witness",
+            crate::recovery_witness::run(
+                role.clone(),
+                slots["recovery_witness"].clone(),
+                operators.recovery_witness.clone(),
+                state.readiness["recovery_witness"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            group,
+            owners,
+        );
+    }
+    #[cfg(feature = "ironwood")]
+    if let Some(role) = active(&config.registry)? {
+        let stop = Shutdown::default();
+        state.phases.lock().unwrap().insert("registry", "running");
+        spawn(
+            "registry",
+            crate::ironwood::run_registry(
+                role.clone(),
+                slots["registry"].clone(),
+                state.readiness["registry"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            group,
+            owners,
+        );
+    }
+    #[cfg(feature = "ironwood")]
+    if let Some(role) = active(&config.discovery)? {
+        let stop = Shutdown::default();
+        state.phases.lock().unwrap().insert("discovery", "running");
+        spawn(
+            "discovery",
+            crate::ironwood::run_discovery(
+                role.clone(),
+                slots["discovery"].clone(),
+                state.readiness["discovery"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            group,
+            owners,
+        );
+    }
+    Ok(())
+}
+
+/// Prebind every listener, then run one role of each enabled product until shutdown.
+/// A publisher contract version mismatch in any product, or a discovery failure
+/// that ends a product's startup, stops every product.
+pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
+    if let Some(devnet) = config.devnet_generation.clone() {
+        return crate::generation::run_with_devnet_generation(config, devnet, shutdown).await;
+    }
+    let layout = config.validate()?;
+    discover(&config).await?;
+    let mut listeners = BTreeMap::new();
+    for addr in layout.listeners.keys() {
+        listeners.insert(*addr, TcpListener::bind(addr).await?);
+    }
+    let listeners = Arc::new(Mutex::new(listeners));
+    let readiness: BTreeMap<&'static str, Readiness> = layout
+        .products
+        .iter()
+        .map(|product| (*product, Readiness::default()))
+        .collect();
+    let state = Management {
+        phases: Arc::default(),
+        readiness: Arc::new(readiness),
+        gate: GenerationGate::disabled(),
+    };
+    let operators = OperatorSlots::default();
+    let routes = management_router(&config, state.clone(), &operators)?;
     // The host stops each listener and product itself, in drain order, once
     // `shutdown` is requested or a fatal failure ends the loop below.
     let management_stop = Shutdown::default();
@@ -361,175 +600,15 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
     };
     let mut group: JoinSet<(&'static str, Result<()>)> = JoinSet::new();
     let mut owners: HashMap<Id, (&'static str, Shutdown)> = HashMap::new();
-    #[cfg(feature = "enhance")]
-    if let Some(role) = active(&config.enhance)? {
-        let role = role.clone();
-        let bound = role
-            .listens()
-            .into_iter()
-            .map(|addr| take(&listeners, addr))
-            .collect::<Result<Vec<_>>>()?;
-        let stop = Shutdown::default();
-        state.phases.lock().unwrap().insert("enhance", "running");
-        spawn(
-            "enhance",
-            crate::enhance::service::run_serving(
-                role,
-                bound,
-                slots.get("enhance").cloned(),
-                state.readiness["enhance"].clone(),
-                stopped(stop.clone()),
-            ),
-            stop,
-            &mut group,
-            &mut owners,
-        );
-    }
-    #[cfg(feature = "status")]
-    if let Some(role) = active(&config.status)? {
-        let role = role.clone();
-        let listen = take(&listeners, role.listen)?;
-        let query = slots.get("status").cloned();
-        let readiness = state.readiness["status"].clone();
-        let stop = Shutdown::default();
-        let local = stop.clone();
-        state.phases.lock().unwrap().insert("status", "running");
-        spawn(
-            "status",
-            crate::status::serve_role_on(role, listen, query, readiness, local),
-            stop,
-            &mut group,
-            &mut owners,
-        );
-    }
-    #[cfg(feature = "transparent-history")]
-    if let Some(worker) = active(&config.transparent_history)? {
-        let worker = worker.clone();
-        let listen = take(&listeners, worker.listen)?;
-        let wallet = slots.get("transparent_history").cloned();
-        let readiness = state.readiness["transparent_history"].clone();
-        let stop = Shutdown::default();
-        let local = stop.clone();
-        state
-            .phases
-            .lock()
-            .unwrap()
-            .insert("transparent_history", "running");
-        spawn(
-            "transparent_history",
-            crate::transparent::history::process::run_with(
-                worker,
-                Some(listen),
-                wallet,
-                readiness,
-                local,
-            ),
-            stop,
-            &mut group,
-            &mut owners,
-        );
-    }
-    #[cfg(feature = "transparent-detail")]
-    if let Some(worker) = active(&config.transaction_details)? {
-        let worker = worker.clone();
-        let listen = take(&listeners, worker.listen)?;
-        let wallet = slots.get("transaction_details").cloned();
-        let readiness = state.readiness["transaction_details"].clone();
-        let stop = Shutdown::default();
-        let local = stop.clone();
-        state
-            .phases
-            .lock()
-            .unwrap()
-            .insert("transaction_details", "running");
-        spawn(
-            "transaction_details",
-            crate::transparent::tx_detail::process::run_with(
-                worker,
-                Some(listen),
-                wallet,
-                readiness,
-                local,
-            ),
-            stop,
-            &mut group,
-            &mut owners,
-        );
-    }
-    #[cfg(feature = "receiver")]
-    if let Some(role) = active(&config.receiver)? {
-        let stop = Shutdown::default();
-        state.phases.lock().unwrap().insert("receiver", "running");
-        spawn(
-            "receiver",
-            crate::receiver::run(
-                role.clone(),
-                slots["receiver"].clone(),
-                receiver_operator,
-                state.readiness["receiver"].clone(),
-                stop.clone(),
-            ),
-            stop,
-            &mut group,
-            &mut owners,
-        );
-    }
-    #[cfg(feature = "recovery-witness")]
-    if let Some(role) = active(&config.recovery_witness)? {
-        let stop = Shutdown::default();
-        state
-            .phases
-            .lock()
-            .unwrap()
-            .insert("recovery_witness", "running");
-        spawn(
-            "recovery_witness",
-            crate::recovery_witness::run(
-                role.clone(),
-                slots["recovery_witness"].clone(),
-                recovery_witness_operator,
-                state.readiness["recovery_witness"].clone(),
-                stop.clone(),
-            ),
-            stop,
-            &mut group,
-            &mut owners,
-        );
-    }
-    #[cfg(feature = "ironwood")]
-    if let Some(role) = active(&config.registry)? {
-        let stop = Shutdown::default();
-        state.phases.lock().unwrap().insert("registry", "running");
-        spawn(
-            "registry",
-            crate::ironwood::run_registry(
-                role.clone(),
-                slots["registry"].clone(),
-                state.readiness["registry"].clone(),
-                stop.clone(),
-            ),
-            stop,
-            &mut group,
-            &mut owners,
-        );
-    }
-    #[cfg(feature = "ironwood")]
-    if let Some(role) = active(&config.discovery)? {
-        let stop = Shutdown::default();
-        state.phases.lock().unwrap().insert("discovery", "running");
-        spawn(
-            "discovery",
-            crate::ironwood::run_discovery(
-                role.clone(),
-                slots["discovery"].clone(),
-                state.readiness["discovery"].clone(),
-                stop.clone(),
-            ),
-            stop,
-            &mut group,
-            &mut owners,
-        );
-    }
+    spawn_configured_products(
+        &config,
+        &listeners,
+        &slots,
+        &operators,
+        &state,
+        &mut group,
+        &mut owners,
+    )?;
     let mut fatal: Option<Box<dyn std::error::Error + Send + Sync>> = None;
     loop {
         tokio::select! {
@@ -618,6 +697,7 @@ mod shutdown_tests {
                 ("enhance", enhance),
                 ("status", Readiness::default()),
             ])),
+            gate: GenerationGate::disabled(),
         };
         let (aggregate, report) = management.snapshot().await;
         assert!(!aggregate, "{report}");
