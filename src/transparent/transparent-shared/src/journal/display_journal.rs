@@ -11,6 +11,7 @@ use zakura_pir_protocol::transparent::filter as transparent_filter;
 use zakura_pir_protocol::transparent::shard as transparent_shard;
 
 use super::events::EventStoreError;
+pub use super::format::{implied_events, synthetic_events, IndexedEvents};
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
@@ -20,7 +21,6 @@ use transparent_events::{TransparentEvent, Txid};
 use transparent_filter::{BlockHash, LookupKey};
 use transparent_shard::txid::DisplayRecord;
 use transparent_shard::txid_v2x::TransparentDisplayRecordV2x;
-pub(super) type IndexedEvents = Vec<(LookupKey, TransparentEvent)>;
 
 /// The bytes that `DisplayInput.script` stores for `key`: legacy keys carry
 /// their raw locking script; PQ keys carry the 35-byte `OP_RETURN`-prefixed
@@ -248,80 +248,6 @@ pub fn validate_events(
         }
     }
     Ok(())
-}
-/// The history events a block's source records imply: a receive for every
-/// output and a spend for every input whose script the filter indexes, in
-/// transaction order, as extraction writes them. Synthetic and scripted
-/// journals derive their events from their sources with this.
-pub fn synthetic_events(
-    height: u64,
-    sources: &[TransparentDisplayRecordV2x],
-) -> Result<IndexedEvents, EventStoreError> {
-    if sources.len() > usize::from(u16::MAX) + 1 {
-        return Err(EventStoreError::Invariant(
-            "too many synthetic transactions".into(),
-        ));
-    }
-    implied_events(
-        height,
-        sources.iter().enumerate().map(|(i, r)| (i as u16, r)),
-    )
-}
-
-/// Use the position in the full block, including shielded-only transactions.
-pub fn implied_events<'a>(
-    height: u64,
-    sources: impl IntoIterator<Item = (u16, &'a TransparentDisplayRecordV2x)>,
-) -> Result<IndexedEvents, EventStoreError> {
-    use transparent_events::{ReceiveEvent, SpendEvent};
-    let bound =
-        |what: &str| EventStoreError::Invariant(format!("{what} exceeds the event encoding"));
-    let height = u32::try_from(height).map_err(|_| bound("height"))?;
-    let mut events = Vec::new();
-    for (transaction_index, source) in sources {
-        let record = &source.record;
-        let metadata = Some(record.metadata);
-        for (output_index, output) in record.outputs.iter().enumerate() {
-            let key = source
-                .output_key(output_index)
-                .map_err(|e| EventStoreError::Invariant(e.to_string()))?;
-            if key.is_filter_element() {
-                let pq = key.is_pq();
-                events.push((
-                    key,
-                    TransparentEvent::Receive(ReceiveEvent {
-                        metadata,
-                        height,
-                        txid: record.txid,
-                        transaction_index,
-                        output_index: output_index as u32,
-                        value: output.value,
-                        coinbase: record.coinbase,
-                        pq,
-                    }),
-                ));
-            }
-        }
-        for (input_index, input) in source.inputs.iter().enumerate() {
-            if let Some(key) = LookupKey::from_table_key(&input.script) {
-                let pq = key.is_pq();
-                events.push((
-                    key,
-                    TransparentEvent::Spend(SpendEvent {
-                        metadata,
-                        height,
-                        spending_txid: record.txid,
-                        transaction_index,
-                        input_index: input_index as u32,
-                        spent_txid: input.prevout_txid,
-                        spent_output_index: input.prevout_index,
-                        pq,
-                    }),
-                ));
-            }
-        }
-    }
-    Ok(events)
 }
 fn bounded_read(path: &Path, max_bytes: usize) -> Result<Vec<u8>, EventStoreError> {
     let mut bytes = Vec::new();
