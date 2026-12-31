@@ -1034,7 +1034,7 @@ mod chain_tests {
             remote_store.active_registry().unwrap().map_sha256,
             reg_coord.store().active_registry().unwrap().map_sha256
         );
-        // Reject empty ring erasing an active publication and lower-height snapshot dropping Final tables.
+        // Reject empty ring erasing an active publication and rollback deeper than FINALITY_DEPTH_BLOCKS (1,000).
         assert!(remote_store
             .apply_remote_state(
                 PublicationRingState::default(),
@@ -1043,7 +1043,6 @@ mod chain_tests {
                 TEST_GENESIS,
             )
             .is_err());
-        // Advance past finality depth so table 0 is Final, then confirm lower-height rollback dropping it fails.
         for h in 107..=1120u32 {
             let blk = mk_block(1, h, prev, None, None);
             prev = blk.block_hash;
@@ -1079,14 +1078,278 @@ mod chain_tests {
                 TEST_GENESIS,
             )
             .unwrap());
-        assert!(remote_store
+        let rollback_err = remote_store
             .apply_remote_state(
                 remote_state,
                 PirDomain::Registry,
                 reg_engine.profile_id(),
                 TEST_GENESIS,
             )
+            .unwrap_err()
+            .to_string();
+        assert!(rollback_err.contains("finality depth"), "{rollback_err}");
+
+        // Reject mutating a Final Discovery span on a lower-height rollback within FINALITY_DEPTH_BLOCKS.
+        let mk_span = |eid: u32, start: u32, end: u32, tag_byte: u8| {
+            let entry = ironwood_shared::DiscoveryEntry {
+                tag: ironwood_shared::DiscoveryTag::from_bytes([tag_byte; 32]),
+                height: start,
+                tx_index: 1,
+                action_index: 0,
+                action_pos: u64::from(eid),
+                nullifier: [tag_byte; 32],
+                cmx: [tag_byte; 32],
+                ephemeral_key: [tag_byte; 32],
+                enc_ciphertext_prefix: [tag_byte; 52],
+                kem_ciphertext: [tag_byte; KEM_CIPHERTEXT_BYTES as usize],
+            };
+            let b = ironwood_shared::build_discovery_scope_tables(&TEST_GENESIS, eid, &[entry])
+                .unwrap();
+            ironwood_shared::store::DiscoverySpanPublish::Built(
+                ironwood_shared::store::DiscoverySpanInput {
+                    epoch_id: eid,
+                    start_height: start,
+                    end_height: end,
+                    entries_count: 1,
+                    pir_entries_count: b.pir_entries_count,
+                    spill_entries_count: 0,
+                    spill_bytes: Vec::new(),
+                    spill_sha256: b.spill_sha256,
+                    n_buckets: b.n_buckets,
+                    scope_seed: b.scope_seed,
+                    segments: b.segments,
+                },
+            )
+        };
+        let span0_end = 100 + ironwood_shared::DISCOVERY_SPAN_BLOCKS_MAX - 1;
+        let mk_two_span_disc = |dir: &std::path::Path, anchor: u32, span0_tag: u8| {
+            let mut s = IronwoodPublicationStore::open(dir).unwrap();
+            s.commit_discovery_publication(
+                &disc_engine,
+                ironwood_shared::store::DiscoveryPublishInput {
+                    genesis_hash: TEST_GENESIS,
+                    activation_height: 100,
+                    anchor_height: anchor,
+                    anchor_hash: block_hash(1, anchor),
+                    total_entries_count: 2,
+                    running_hash: ironwood_shared::running_hash_initial(),
+                    spans: vec![
+                        mk_span(0, 100, span0_end, span0_tag),
+                        mk_span(1, span0_end + 1, anchor, 0x77),
+                    ],
+                },
+            )
+            .unwrap();
+        };
+        let (fin_disc_a, fin_disc_b, fin_disc_dst) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let fin_anchor = span0_end + ironwood_shared::FINALITY_DEPTH_BLOCKS + 12;
+        mk_two_span_disc(fin_disc_a.path(), fin_anchor, 0x33);
+        mk_two_span_disc(fin_disc_b.path(), fin_anchor - 4, 0x44);
+        let copy_state_objs = |src: &std::path::Path,
+                               dst: &std::path::Path|
+         -> PublicationRingState {
+            let bytes = IronwoodPublicationStore::read_state_json_from_root(src)
+                .unwrap()
+                .unwrap();
+            let st: PublicationRingState = serde_json::from_slice(&bytes).unwrap();
+            let objs = dst.join("objects");
+            std::fs::create_dir_all(&objs).unwrap();
+            for obj in st.all_object_references() {
+                let b = IronwoodPublicationStore::read_retained_object_from_root(src, &obj.sha256)
+                    .unwrap();
+                std::fs::write(objs.join(&obj.sha256), &b).unwrap();
+            }
+            st
+        };
+        let st_a = copy_state_objs(fin_disc_a.path(), fin_disc_dst.path());
+        assert_eq!(
+            st_a.discovery.active.as_ref().unwrap().map.epochs[0].state,
+            ironwood_shared::TableState::Final
+        );
+        let mut fin_disc_store = IronwoodPublicationStore::open(fin_disc_dst.path()).unwrap();
+        assert!(fin_disc_store
+            .apply_remote_state(
+                st_a,
+                PirDomain::Discovery,
+                disc_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .unwrap());
+        let st_b = copy_state_objs(fin_disc_b.path(), fin_disc_dst.path());
+        let fin_err = fin_disc_store
+            .apply_remote_state(
+                st_b,
+                PirDomain::Discovery,
+                disc_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(fin_err.contains("finalized discovery span 0"), "{fin_err}");
+
+        // Reject multi-chunk Discovery publications with cross-boundary gaps or truncated final chunks.
+        let (mc_src, mc_dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let base_pub = copy_state_objs(fin_disc_a.path(), mc_src.path());
+        let template_epoch = base_pub.discovery.active.as_ref().unwrap().epochs[0].clone();
+        let seg_tpl = template_epoch.segments[0].clone();
+        let mk_epoch = |eid: u32, start: u32, end: u32, state: ironwood_shared::TableState| {
+            let mut seg = seg_tpl.clone();
+            seg.descriptor = ironwood_shared::DiscoverySegmentDescriptor::new(
+                &TEST_GENESIS,
+                eid,
+                seg.descriptor.bucket,
+                seg.descriptor.segment,
+                seg.descriptor.seed,
+                1,
+                seg.descriptor.rows_sha256,
+                seg.descriptor.public_sha256,
+            )
+            .unwrap();
+            let mut ep = template_epoch.clone();
+            ep.descriptor.epoch_id = eid;
+            ep.descriptor.start_height = start;
+            ep.descriptor.end_height = end;
+            ep.descriptor.entries_count = 1;
+            ep.descriptor.pir_entries_count = 1;
+            ep.descriptor.state = state;
+            ep.descriptor.tables = vec![seg.descriptor.clone()];
+            ep.segments = vec![seg];
+            ep
+        };
+        let span_len = ironwood_shared::DISCOVERY_SPAN_BLOCKS_MAX;
+        let anchor_mc = 100 + 256 * span_len;
+        let full_epochs: Vec<_> = (0..=256u32)
+            .map(|i| {
+                let start = 100 + i * span_len;
+                let end = if i < 256 {
+                    start + span_len - 1
+                } else {
+                    anchor_mc
+                };
+                let state = if i == 256 {
+                    ironwood_shared::TableState::Open
+                } else if anchor_mc >= end + ironwood_shared::FINALITY_DEPTH_BLOCKS {
+                    ironwood_shared::TableState::Final
+                } else {
+                    ironwood_shared::TableState::Closed
+                };
+                mk_epoch(i, start, end, state)
+            })
+            .collect();
+        let write_mc_state = |dst: &std::path::Path,
+                              c0_eps: &[ironwood_shared::store::StoredDiscoveryEpoch],
+                              c1_eps: &[ironwood_shared::store::StoredDiscoveryEpoch],
+                              declared_total: u64|
+         -> PublicationRingState {
+            let objs = dst.join("objects");
+            std::fs::create_dir_all(&objs).unwrap();
+            let store_obj = |b: &[u8]| {
+                let mut r = seg_tpl.rows_object.clone();
+                r.sha256 = hex::encode(ironwood_shared::sha256_bytes(b));
+                r.bytes = b.len() as u64;
+                std::fs::write(objs.join(&r.sha256), b).unwrap();
+                r
+            };
+            let c0 = ironwood_shared::DiscoveryMapChunkDocument {
+                protocol: ironwood_shared::DISCOVERY_PROTOCOL_ID.to_owned(),
+                genesis_hash: TEST_GENESIS,
+                chunk_id: 0,
+                chunk_size: ironwood_shared::MAP_CHUNK_DESCRIPTORS_MAX,
+                epochs: c0_eps.iter().map(|e| e.descriptor.clone()).collect(),
+            };
+            let c1 = ironwood_shared::DiscoveryMapChunkDocument {
+                protocol: ironwood_shared::DISCOVERY_PROTOCOL_ID.to_owned(),
+                genesis_hash: TEST_GENESIS,
+                chunk_id: 1,
+                chunk_size: ironwood_shared::MAP_CHUNK_DESCRIPTORS_MAX,
+                epochs: c1_eps.iter().map(|e| e.descriptor.clone()).collect(),
+            };
+            let (c0_bytes, c0_sha) = c0.to_canonical_json_with_sha256().unwrap();
+            let (c1_bytes, c1_sha) = c1.to_canonical_json_with_sha256().unwrap();
+            let map = ironwood_shared::DiscoveryMapDocument {
+                protocol: ironwood_shared::DISCOVERY_PROTOCOL_ID.to_owned(),
+                profile: disc_engine.profile_id().to_owned(),
+                genesis_hash: TEST_GENESIS,
+                activation_height: 100,
+                span_blocks_max: ironwood_shared::DISCOVERY_SPAN_BLOCKS_MAX,
+                span_entries_target: ironwood_shared::DISCOVERY_SPAN_ENTRIES_TARGET,
+                anchor_height: anchor_mc,
+                anchor_hash: block_hash(1, anchor_mc),
+                total_entries_count: declared_total,
+                running_hash: ironwood_shared::running_hash_initial(),
+                chunk_size: ironwood_shared::MAP_CHUNK_DESCRIPTORS_MAX,
+                chunks_count: 2,
+                chunk_sha256s: vec![c0_sha, c1_sha],
+                tail_chunk_id: Some(1),
+                epochs: c1.epochs.clone(),
+            };
+            let (map_bytes, map_sha256) = map.to_canonical_json_with_sha256().unwrap();
+            for r in [&seg_tpl.rows_object, &seg_tpl.setup_object] {
+                let b = IronwoodPublicationStore::read_retained_object_from_root(
+                    fin_disc_a.path(),
+                    &r.sha256,
+                )
+                .unwrap();
+                std::fs::write(objs.join(&r.sha256), &b).unwrap();
+            }
+            let mut stored_epochs = c0_eps.to_vec();
+            stored_epochs.extend_from_slice(c1_eps);
+            let mut st = PublicationRingState::default();
+            st.discovery.active = Some(ironwood_shared::store::StoredDiscoveryPublication {
+                map,
+                map_sha256,
+                map_object: store_obj(&map_bytes),
+                chunk_objects: vec![store_obj(&c0_bytes), store_obj(&c1_bytes)],
+                epochs: stored_epochs,
+            });
+            st
+        };
+        let mut mc_store = IronwoodPublicationStore::open(mc_dst.path()).unwrap();
+        // Cross-boundary gap: chunk 0 has only epoch 0 while chunk 1 starts at epoch 256.
+        let gap_state =
+            write_mc_state(mc_dst.path(), &full_epochs[0..1], &full_epochs[256..257], 2);
+        assert!(mc_store
+            .apply_remote_state(
+                gap_state,
+                PirDomain::Discovery,
+                disc_engine.profile_id(),
+                TEST_GENESIS,
+            )
             .is_err());
+        // Truncated final chunk: full chunk 0 (256 epochs) + chunk 1 missing declared total entries.
+        let trunc_state = write_mc_state(
+            mc_dst.path(),
+            &full_epochs[0..256],
+            &full_epochs[256..257],
+            258,
+        );
+        assert!(mc_store
+            .apply_remote_state(
+                trunc_state,
+                PirDomain::Discovery,
+                disc_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .is_err());
+        // Valid contiguous 2-chunk publication succeeds.
+        let valid_mc = write_mc_state(
+            mc_dst.path(),
+            &full_epochs[0..256],
+            &full_epochs[256..257],
+            257,
+        );
+        assert!(mc_store
+            .apply_remote_state(
+                valid_mc,
+                PirDomain::Discovery,
+                disc_engine.profile_id(),
+                TEST_GENESIS,
+            )
+            .unwrap());
 
         // Reject Discovery publications with invalid row_counts geometry before activation.
         let disc_bytes = IronwoodPublicationStore::read_state_json_from_root(disc_dir.path())

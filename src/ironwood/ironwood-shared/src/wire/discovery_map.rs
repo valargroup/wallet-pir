@@ -245,37 +245,55 @@ pub fn build_discovery_map_and_chunks(
     };
     doc.validate_invariants_for_profile(profile)?;
 
-    // Verify full-history contiguity & total sum when caller supplies multiple chunks.
     if chunks_count > 1 {
-        let mut expected_start = params.activation_height;
-        let mut total_sum = 0u64;
-        for (idx, desc) in params.epochs.iter().enumerate() {
-            let is_last = idx + 1 == params.epochs.len();
-            desc.validate(
-                &params.genesis_hash,
-                idx as u32,
-                expected_start,
-                params.anchor_height,
-                is_last,
-            )?;
-            total_sum += u64::from(desc.entries_count);
-            if !is_last {
-                expected_start =
-                    desc.end_height
-                        .checked_add(1)
-                        .ok_or(ProtocolError::InvalidMapInvariant {
-                            reason: "discovery span height overflow",
-                        })?;
-            }
-        }
-        if total_sum != params.total_entries_count {
-            return Err(ProtocolError::InvalidMapInvariant {
-                reason: "discovery total_entries_count sum mismatch across chunks",
-            });
-        }
+        validate_discovery_epoch_sequence(
+            &params.genesis_hash,
+            params.activation_height,
+            params.anchor_height,
+            params.total_entries_count,
+            &params.epochs,
+        )?;
     }
 
     Ok((doc, chunks))
+}
+
+/// Validates full-history Discovery span contiguity, state invariants, and aggregate
+/// entry count across all map chunks.
+pub(crate) fn validate_discovery_epoch_sequence(
+    genesis_hash: &[u8; 32],
+    activation_height: u32,
+    anchor_height: u32,
+    total_entries_count: u64,
+    epochs: &[DiscoveryEpochDescriptor],
+) -> Result<(), ProtocolError> {
+    let mut expected_start = activation_height;
+    let mut total_sum = 0u64;
+    for (idx, desc) in epochs.iter().enumerate() {
+        let is_last = idx + 1 == epochs.len();
+        desc.validate(
+            genesis_hash,
+            idx as u32,
+            expected_start,
+            anchor_height,
+            is_last,
+        )?;
+        total_sum += u64::from(desc.entries_count);
+        if !is_last {
+            expected_start =
+                desc.end_height
+                    .checked_add(1)
+                    .ok_or(ProtocolError::InvalidMapInvariant {
+                        reason: "discovery span height overflow",
+                    })?;
+        }
+    }
+    if total_sum != total_entries_count {
+        return Err(ProtocolError::InvalidMapInvariant {
+            reason: "discovery total_entries_count sum mismatch across chunks",
+        });
+    }
+    Ok(())
 }
 
 impl DiscoveryMapDocument {

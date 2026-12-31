@@ -22,7 +22,8 @@ use crate::protocol::{
     TABLE_BYTES, TABLE_ROWS_COUNT,
 };
 use crate::wire::{
-    lookup_rank_in_index, DiscoveryMapChunkDocument, RankLookupResponse, RegistryMapChunkDocument,
+    lookup_rank_in_index, validate_discovery_epoch_sequence, validate_registry_table_sequence,
+    DiscoveryMapChunkDocument, RankLookupResponse, RegistryMapChunkDocument,
 };
 
 /// Lightweight descriptor allowing `pir-query-server` to read and prepare a Registry
@@ -704,13 +705,25 @@ impl IronwoodPublicationStore {
                     cid as u32,
                     reg.map.total_entries_count,
                 )?;
-                if cid + 1 == reg.chunk_objects.len() && chunk.tables != reg.map.tables {
+                let is_tail = cid + 1 == reg.chunk_objects.len();
+                if is_tail {
+                    if chunk.tables != reg.map.tables {
+                        return Err(StoreError::Integrity {
+                            reason: format!("persisted registry chunk {cid} disagrees with map"),
+                        });
+                    }
+                } else if chunk.tables.len() != reg.map.chunk_size as usize {
                     return Err(StoreError::Integrity {
-                        reason: format!("persisted registry chunk {cid} disagrees with map"),
+                        reason: format!("persisted registry non-tail chunk {cid} is short"),
                     });
                 }
                 advertised_tables.extend(chunk.tables);
             }
+            validate_registry_table_sequence(
+                &reg.map.genesis_hash,
+                reg.map.total_entries_count,
+                &advertised_tables,
+            )?;
             let expected_rank_len = reg
                 .map
                 .total_entries_count
@@ -782,13 +795,27 @@ impl IronwoodPublicationStore {
                     cid as u32,
                     disc.map.anchor_height,
                 )?;
-                if cid + 1 == disc.chunk_objects.len() && chunk.epochs != disc.map.epochs {
+                let is_tail = cid + 1 == disc.chunk_objects.len();
+                if is_tail {
+                    if chunk.epochs != disc.map.epochs {
+                        return Err(StoreError::Integrity {
+                            reason: format!("persisted discovery chunk {cid} disagrees with map"),
+                        });
+                    }
+                } else if chunk.epochs.len() != disc.map.chunk_size as usize {
                     return Err(StoreError::Integrity {
-                        reason: format!("persisted discovery chunk {cid} disagrees with map"),
+                        reason: format!("persisted discovery non-tail chunk {cid} is short"),
                     });
                 }
                 advertised_epochs.extend(chunk.epochs);
             }
+            validate_discovery_epoch_sequence(
+                &disc.map.genesis_hash,
+                disc.map.activation_height,
+                disc.map.anchor_height,
+                disc.map.total_entries_count,
+                &advertised_epochs,
+            )?;
             if disc.epochs.len() != advertised_epochs.len()
                 || disc
                     .epochs
