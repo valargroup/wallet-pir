@@ -364,30 +364,39 @@ pub fn build_registry_map_and_chunks(
     doc.validate_invariants_for_profile(profile)?;
 
     if chunks_count > 1 {
-        let mut saw_non_final = false;
-        let mut sum = 0u64;
-        for (idx, table) in params.tables.iter().enumerate() {
-            let is_last = idx + 1 == params.tables.len();
-            validate_single_table(
-                &params.genesis_hash,
-                table,
-                idx as u32,
-                is_last,
-                saw_non_final,
-            )?;
-            if !table.state.is_final() {
-                saw_non_final = true;
-            }
-            sum += u64::from(table.entries_count);
-        }
-        if sum != params.total_entries_count {
-            return Err(ProtocolError::InvalidMapInvariant {
-                reason: "sum of registry tables entries_count != total_entries_count",
-            });
-        }
+        validate_registry_table_sequence(
+            &params.genesis_hash,
+            params.total_entries_count,
+            &params.tables,
+        )?;
     }
 
     Ok((doc, chunks))
+}
+
+/// Validates full-history Registry table contiguity, fullness, finality monotonicity,
+/// and aggregate entry count across all map chunks.
+pub(crate) fn validate_registry_table_sequence(
+    genesis_hash: &[u8; 32],
+    total_entries_count: u64,
+    tables: &[TableDescriptor],
+) -> Result<(), ProtocolError> {
+    let mut saw_non_final = false;
+    let mut sum = 0u64;
+    for (idx, table) in tables.iter().enumerate() {
+        let is_last = idx + 1 == tables.len();
+        validate_single_table(genesis_hash, table, idx as u32, is_last, saw_non_final)?;
+        if !table.state.is_final() {
+            saw_non_final = true;
+        }
+        sum += u64::from(table.entries_count);
+    }
+    if sum != total_entries_count {
+        return Err(ProtocolError::InvalidMapInvariant {
+            reason: "sum of registry tables entries_count != total_entries_count",
+        });
+    }
+    Ok(())
 }
 
 fn validate_single_table(

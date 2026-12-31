@@ -9,17 +9,22 @@ use pir_publication::ObjectReference;
 
 use super::error::StoreError;
 use super::manifest::{
+    verify_discovery_finality_immutability, verify_registry_finality_immutability,
     CanonicalMapPayload, PublicationRingState, StoredDiscoveryPublication, StoredDiscoverySegment,
     StoredRegistryPublication, StoredRegistryTable,
 };
 use super::objects::ObjectStoreHandle;
-use crate::pir::{IronwoodPirEngine, IronwoodTableData, PirBackend, PreparedPirTable};
+use crate::pir::{IronwoodPirEngine, IronwoodTableData, PirBackend, PirDomain, PreparedPirTable};
 use crate::protocol::{
-    sha256_bytes, SessionId, DATA_TABLE_ENTRIES_COUNT_MAX, DEFAULT_PREPARED_TABLE_CACHE_MAX,
-    DISCOVERY_ENTRY_BYTES, MAP_CHUNK_DESCRIPTORS_MAX, P8_PUBLIC_SETUP_BYTES,
-    REGISTRY_RANK_INDEX_RECORD_BYTES, TABLE_BYTES, TABLE_ROWS_COUNT,
+    SessionId, DATA_TABLE_ENTRIES_COUNT_MAX, DEFAULT_PREPARED_TABLE_CACHE_MAX,
+    DISCOVERY_ENTRY_BYTES, DISCOVERY_ROW_ENTRIES_COUNT_MAX, FINALITY_DEPTH_BLOCKS,
+    MAP_CHUNK_DESCRIPTORS_MAX, P8_PUBLIC_SETUP_BYTES, REGISTRY_RANK_INDEX_RECORD_BYTES,
+    TABLE_BYTES, TABLE_ROWS_COUNT,
 };
-use crate::wire::{lookup_rank_in_index, RankLookupResponse};
+use crate::wire::{
+    lookup_rank_in_index, validate_discovery_epoch_sequence, validate_registry_table_sequence,
+    DiscoveryMapChunkDocument, RankLookupResponse, RegistryMapChunkDocument,
+};
 
 /// Lightweight descriptor allowing `pir-query-server` to read and prepare a Registry
 /// PIR table completely outside the store mutex (`PIR-H4`).
@@ -334,6 +339,94 @@ impl IronwoodPublicationStore {
         self.storage.read_retained(reference)
     }
 
+    /// Reads raw `state.json` bytes from `root` without holding a store mutex.
+    pub fn read_state_json_from_root(root: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+        ObjectStoreHandle::read_state_from_root(root)
+    }
+
+    /// Reads a retained object by lowercase 64-hex `sha256` from `root` without holding a mutex.
+    pub fn read_retained_object_from_root(
+        root: &Path,
+        sha256: &str,
+    ) -> Result<Vec<u8>, StoreError> {
+        ObjectStoreHandle::read_retained_by_sha256_from_root(root, sha256)
+    }
+
+    /// Returns `true` iff `reference` is already retained in this store with exact byte length.
+    pub fn has_retained_object(&self, reference: &ObjectReference) -> bool {
+        self.storage.has_retained(reference)
+    }
+
+    /// Verifies and atomically installs a remotely synced [`PublicationRingState`] for `domain`.
+    /// Every referenced object must already be installed in `objects/`.
+    pub fn apply_remote_state(
+        &mut self,
+        mut remote: PublicationRingState,
+        domain: PirDomain,
+        expected_profile: &str,
+        expected_genesis: [u8; 32],
+    ) -> Result<bool, StoreError> {
+        match domain {
+            PirDomain::Registry => {
+                remote.discovery_catching_up = false;
+                remote.discovery = Default::default();
+                for r in remote.registry.iter() {
+                    if r.map.profile != expected_profile || r.map.genesis_hash != expected_genesis {
+                        return Err(StoreError::Integrity {
+                            reason: "remote registry profile or genesis_hash mismatch".to_owned(),
+                        });
+                    }
+                }
+            }
+            PirDomain::Discovery => {
+                remote.registry_catching_up = false;
+                remote.registry = Default::default();
+                for d in remote.discovery.iter() {
+                    if d.map.profile != expected_profile || d.map.genesis_hash != expected_genesis {
+                        return Err(StoreError::Integrity {
+                            reason: "remote discovery profile or genesis_hash mismatch".to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+        if self.has_state_record && remote == self.state {
+            return Ok(false);
+        }
+        Self::verify_state_with(&self.storage, &remote, false)?;
+        if let Some(prev) = &self.state.registry.active {
+            let Some(next) = &remote.registry.active else {
+                return Err(StoreError::Integrity {
+                    reason: "remote registry state cannot erase active publication".to_owned(),
+                });
+            };
+            if next.map.anchor_height < prev.map.anchor_height.saturating_sub(FINALITY_DEPTH_BLOCKS)
+            {
+                return Err(StoreError::Integrity {
+                    reason: "remote registry anchor rolled back past finality depth".to_owned(),
+                });
+            }
+            verify_registry_finality_immutability(prev, &next.tables)?;
+        }
+        if let Some(prev) = &self.state.discovery.active {
+            let Some(next) = &remote.discovery.active else {
+                return Err(StoreError::Integrity {
+                    reason: "remote discovery state cannot erase active publication".to_owned(),
+                });
+            };
+            if next.map.anchor_height < prev.map.anchor_height.saturating_sub(FINALITY_DEPTH_BLOCKS)
+            {
+                return Err(StoreError::Integrity {
+                    reason: "remote discovery anchor rolled back past finality depth".to_owned(),
+                });
+            }
+            verify_discovery_finality_immutability(prev, &next.epochs)?;
+        }
+        self.commit_ring_state(remote)?;
+        self.prune_prepared_caches();
+        Ok(true)
+    }
+
     /// Reads the canonical `/registry/v1/map` JSON bytes and `X-Map-Sha256` digest of
     /// the active publication, or `Ok(None)` if no registry publication exists yet.
     pub fn read_active_registry_map_json(&self) -> Result<Option<CanonicalMapPayload>, StoreError> {
@@ -559,12 +652,42 @@ impl IronwoodPublicationStore {
         storage: &ObjectStoreHandle,
         state: &PublicationRingState,
     ) -> Result<(), StoreError> {
+        Self::verify_state_with(storage, state, true)
+    }
+
+    fn verify_state_with(
+        storage: &ObjectStoreHandle,
+        state: &PublicationRingState,
+        require_retained: bool,
+    ) -> Result<(), StoreError> {
+        let read_obj = |r: &ObjectReference| {
+            if require_retained {
+                storage.read_retained(r)
+            } else {
+                storage.read_installed(r)
+            }
+        };
+        let check_present = |r: &ObjectReference| -> Result<(), StoreError> {
+            let ok = if require_retained {
+                storage.has_retained(r)
+            } else {
+                storage.has_installed(r)
+            };
+            if ok {
+                Ok(())
+            } else {
+                Err(StoreError::ObjectNotFound {
+                    sha256: r.sha256.clone(),
+                })
+            }
+        };
         for reg in state.registry.iter() {
             reg.map.validate_invariants_for_profile(&reg.map.profile)?;
-            let map_bytes = storage.read_retained(&reg.map_object)?;
-            if sha256_bytes(&map_bytes) != reg.map_sha256 {
+            let map_bytes = read_obj(&reg.map_object)?;
+            let (expected_map_bytes, expected_map_sha) = reg.map.to_canonical_json_with_sha256()?;
+            if map_bytes != expected_map_bytes || expected_map_sha != reg.map_sha256 {
                 return Err(StoreError::Integrity {
-                    reason: "persisted registry map object sha256 mismatch".to_owned(),
+                    reason: "persisted registry map object mismatch".to_owned(),
                 });
             }
             if reg.chunk_objects.len() != reg.map.chunks_count as usize {
@@ -572,41 +695,89 @@ impl IronwoodPublicationStore {
                     reason: "persisted registry chunk_objects length != chunks_count".to_owned(),
                 });
             }
+            let mut advertised_tables = Vec::new();
             for (cid, chunk_ref) in reg.chunk_objects.iter().enumerate() {
-                let chunk_bytes = storage.read_retained(chunk_ref)?;
-                if sha256_bytes(&chunk_bytes) != reg.map.chunk_sha256s[cid] {
+                let chunk_bytes = read_obj(chunk_ref)?;
+                let chunk = RegistryMapChunkDocument::from_canonical_json(
+                    &chunk_bytes,
+                    &reg.map.chunk_sha256s[cid],
+                    &reg.map.genesis_hash,
+                    cid as u32,
+                    reg.map.total_entries_count,
+                )?;
+                let is_tail = cid + 1 == reg.chunk_objects.len();
+                if is_tail {
+                    if chunk.tables != reg.map.tables {
+                        return Err(StoreError::Integrity {
+                            reason: format!("persisted registry chunk {cid} disagrees with map"),
+                        });
+                    }
+                } else if chunk.tables.len() != reg.map.chunk_size as usize {
                     return Err(StoreError::Integrity {
-                        reason: format!("persisted registry chunk {cid} sha256 mismatch"),
+                        reason: format!("persisted registry non-tail chunk {cid} is short"),
                     });
                 }
+                advertised_tables.extend(chunk.tables);
             }
-            let rank_len = reg.rank_index_object.bytes;
-            if !rank_len.is_multiple_of(u64::from(REGISTRY_RANK_INDEX_RECORD_BYTES)) {
+            validate_registry_table_sequence(
+                &reg.map.genesis_hash,
+                reg.map.total_entries_count,
+                &advertised_tables,
+            )?;
+            let expected_rank_len = reg
+                .map
+                .total_entries_count
+                .checked_mul(u64::from(REGISTRY_RANK_INDEX_RECORD_BYTES))
+                .ok_or_else(|| StoreError::Integrity {
+                    reason: "persisted registry rank index length overflow".to_owned(),
+                })?;
+            if reg.rank_index_object.bytes != expected_rank_len {
                 return Err(StoreError::Integrity {
-                    reason: "persisted registry rank index length not aligned to 36 B".to_owned(),
+                    reason: "persisted registry rank index length != total_entries_count * 36"
+                        .to_owned(),
+                });
+            }
+            check_present(&reg.rank_index_object)?;
+            if reg.tables.len() != advertised_tables.len()
+                || reg
+                    .tables
+                    .iter()
+                    .zip(&advertised_tables)
+                    .any(|(stored, desc)| stored.descriptor != *desc)
+            {
+                return Err(StoreError::Integrity {
+                    reason: "persisted registry tables do not match advertised map descriptors"
+                        .to_owned(),
                 });
             }
             for table in &reg.tables {
-                if table.rows_object.bytes != u64::from(TABLE_BYTES) {
+                if table.rows_object.bytes != u64::from(TABLE_BYTES)
+                    || table.rows_object.sha256 != hex::encode(table.descriptor.rows_sha256)
+                {
                     return Err(StoreError::Integrity {
-                        reason: "persisted registry table rows length != TABLE_BYTES".to_owned(),
+                        reason: "persisted registry table rows metadata mismatch".to_owned(),
                     });
                 }
-                if table.setup_object.bytes != u64::from(P8_PUBLIC_SETUP_BYTES) {
+                if table.setup_object.bytes != u64::from(P8_PUBLIC_SETUP_BYTES)
+                    || table.setup_object.sha256 != hex::encode(table.descriptor.public_sha256)
+                {
                     return Err(StoreError::Integrity {
-                        reason: "persisted registry setup length != P8_PUBLIC_SETUP_BYTES"
-                            .to_owned(),
+                        reason: "persisted registry setup metadata mismatch".to_owned(),
                     });
                 }
+                check_present(&table.rows_object)?;
+                check_present(&table.setup_object)?;
             }
         }
         for disc in state.discovery.iter() {
             disc.map
                 .validate_invariants_for_profile(&disc.map.profile)?;
-            let map_bytes = storage.read_retained(&disc.map_object)?;
-            if sha256_bytes(&map_bytes) != disc.map_sha256 {
+            let map_bytes = read_obj(&disc.map_object)?;
+            let (expected_map_bytes, expected_map_sha) =
+                disc.map.to_canonical_json_with_sha256()?;
+            if map_bytes != expected_map_bytes || expected_map_sha != disc.map_sha256 {
                 return Err(StoreError::Integrity {
-                    reason: "persisted discovery map object sha256 mismatch".to_owned(),
+                    reason: "persisted discovery map object mismatch".to_owned(),
                 });
             }
             if disc.chunk_objects.len() != disc.map.chunks_count as usize {
@@ -614,13 +785,48 @@ impl IronwoodPublicationStore {
                     reason: "persisted discovery chunk_objects length != chunks_count".to_owned(),
                 });
             }
+            let mut advertised_epochs = Vec::new();
             for (cid, chunk_ref) in disc.chunk_objects.iter().enumerate() {
-                let chunk_bytes = storage.read_retained(chunk_ref)?;
-                if sha256_bytes(&chunk_bytes) != disc.map.chunk_sha256s[cid] {
+                let chunk_bytes = read_obj(chunk_ref)?;
+                let chunk = DiscoveryMapChunkDocument::from_canonical_json(
+                    &chunk_bytes,
+                    &disc.map.chunk_sha256s[cid],
+                    &disc.map.genesis_hash,
+                    cid as u32,
+                    disc.map.anchor_height,
+                )?;
+                let is_tail = cid + 1 == disc.chunk_objects.len();
+                if is_tail {
+                    if chunk.epochs != disc.map.epochs {
+                        return Err(StoreError::Integrity {
+                            reason: format!("persisted discovery chunk {cid} disagrees with map"),
+                        });
+                    }
+                } else if chunk.epochs.len() != disc.map.chunk_size as usize {
                     return Err(StoreError::Integrity {
-                        reason: format!("persisted discovery chunk {cid} sha256 mismatch"),
+                        reason: format!("persisted discovery non-tail chunk {cid} is short"),
                     });
                 }
+                advertised_epochs.extend(chunk.epochs);
+            }
+            validate_discovery_epoch_sequence(
+                &disc.map.genesis_hash,
+                disc.map.activation_height,
+                disc.map.anchor_height,
+                disc.map.total_entries_count,
+                &advertised_epochs,
+            )?;
+            if disc.epochs.len() != advertised_epochs.len()
+                || disc
+                    .epochs
+                    .iter()
+                    .zip(&advertised_epochs)
+                    .any(|(stored, desc)| stored.descriptor != *desc)
+            {
+                return Err(StoreError::Integrity {
+                    reason: "persisted discovery epochs do not match advertised map descriptors"
+                        .to_owned(),
+                });
             }
             for epoch in &disc.epochs {
                 if epoch.descriptor.spill_entries_count > 0 {
@@ -632,25 +838,60 @@ impl IronwoodPublicationStore {
                                 .to_owned(),
                         });
                     };
-                    if spill_ref.bytes != expected_len {
+                    if spill_ref.bytes != expected_len
+                        || spill_ref.sha256 != hex::encode(epoch.descriptor.spill_sha256)
+                    {
                         return Err(StoreError::Integrity {
-                            reason: "discovery spill_object byte length mismatch".to_owned(),
+                            reason: "discovery spill_object metadata mismatch".to_owned(),
                         });
                     }
+                    check_present(spill_ref)?;
+                } else if epoch.spill_object.is_some() {
+                    return Err(StoreError::Integrity {
+                        reason: "discovery epoch has spill_object with zero spill entries"
+                            .to_owned(),
+                    });
+                }
+                if epoch.segments.len() != epoch.descriptor.tables.len()
+                    || epoch
+                        .segments
+                        .iter()
+                        .zip(&epoch.descriptor.tables)
+                        .any(|(stored, desc)| stored.descriptor != *desc)
+                {
+                    return Err(StoreError::Integrity {
+                        reason: "persisted discovery segments do not match epoch descriptors"
+                            .to_owned(),
+                    });
                 }
                 for seg in &epoch.segments {
-                    if seg.rows_object.bytes != u64::from(TABLE_BYTES) {
+                    if seg.row_counts.len() != TABLE_ROWS_COUNT as usize
+                        || seg
+                            .row_counts
+                            .iter()
+                            .any(|&c| u32::from(c) > DISCOVERY_ROW_ENTRIES_COUNT_MAX)
+                    {
                         return Err(StoreError::Integrity {
-                            reason: "persisted discovery segment rows length != TABLE_BYTES"
+                            reason: "persisted discovery segment row_counts geometry invalid"
                                 .to_owned(),
                         });
                     }
-                    if seg.setup_object.bytes != u64::from(P8_PUBLIC_SETUP_BYTES) {
+                    if seg.rows_object.bytes != u64::from(TABLE_BYTES)
+                        || seg.rows_object.sha256 != hex::encode(seg.descriptor.rows_sha256)
+                    {
                         return Err(StoreError::Integrity {
-                            reason: "persisted discovery setup length != P8_PUBLIC_SETUP_BYTES"
-                                .to_owned(),
+                            reason: "persisted discovery segment rows metadata mismatch".to_owned(),
                         });
                     }
+                    if seg.setup_object.bytes != u64::from(P8_PUBLIC_SETUP_BYTES)
+                        || seg.setup_object.sha256 != hex::encode(seg.descriptor.public_sha256)
+                    {
+                        return Err(StoreError::Integrity {
+                            reason: "persisted discovery setup metadata mismatch".to_owned(),
+                        });
+                    }
+                    check_present(&seg.rows_object)?;
+                    check_present(&seg.setup_object)?;
                 }
             }
         }
