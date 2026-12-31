@@ -185,7 +185,7 @@ pub struct DiscoveryEntry {
     pub tag: DiscoveryTag,
     /// Canonical block height at which this output was mined.
     pub height: u32,
-    /// Zero-based non-coinbase transaction index within the block.
+    /// Transaction index within the block, where the coinbase is 0.
     pub tx_index: u32,
     /// Zero-based JoinSplit output ordinal within the transaction's `(4, 1)` bundle
     /// (JoinSplit order, then output order).
