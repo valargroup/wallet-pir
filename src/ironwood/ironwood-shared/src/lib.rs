@@ -1,7 +1,7 @@
 //! Shared protocol, table geometry, canonical `common-hybrid-mlkem` KDF, direct ML-KEM trial
 //! decryption, wire map/framing, native P8 PIR adapter, and fail-closed client verifiers for
 //! Ironwood ML-KEM PKI Registry (`/registry/v1`) and Payment Discovery PIR
-//! (`/discovery/v1`, `ironwood-discovery-pir/v1`).
+//! (`/discovery/v1`, `ironwood-discovery-pir/v2`).
 //!
 //! This crate is a pure library with zero node, RPC, or HTTP server dependencies.
 

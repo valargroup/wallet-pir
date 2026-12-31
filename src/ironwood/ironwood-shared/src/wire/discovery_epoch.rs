@@ -1,5 +1,5 @@
 //! Per-span descriptor (`DiscoveryEpochDescriptor`) and per-segment descriptor
-//! (`DiscoverySegmentDescriptor`) for `/discovery/v1/map` (`ironwood-discovery-pir/v1`).
+//! (`DiscoverySegmentDescriptor`) for `/discovery/v1/map` (`ironwood-discovery-pir/v2`).
 
 use serde::{Deserialize, Serialize};
 
