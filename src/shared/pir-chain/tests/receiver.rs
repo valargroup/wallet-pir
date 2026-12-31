@@ -123,8 +123,22 @@ async fn batches_extend_the_saved_chain_and_match_the_tree_size() {
         position: 0,
     };
     let (rpc, blocks, _) = chain([2, 3]).await;
-    assert_eq!(rpc.receiver_boundary(height).await.unwrap().position, 2);
-    let read = rpc.receiver_batch(&previous, 2, 2).await.unwrap();
+    assert_eq!(
+        rpc.receiver_boundary(Network::Mainnet, height)
+            .await
+            .unwrap()
+            .position,
+        2
+    );
+    let testnet = rpc
+        .receiver_boundary(Network::Testnet, height)
+        .await
+        .unwrap();
+    assert_eq!(testnet.position, 0, "Testnet has no Ironwood tree yet");
+    let read = rpc
+        .receiver_batch(Network::Mainnet, &previous, 2, 2)
+        .await
+        .unwrap();
     assert_eq!(read.len(), 2);
     assert_eq!((read[0].start_position, read[0].end_position), (0, 2));
     assert_eq!((read[1].start_position, read[1].end_position), (2, 3));
@@ -135,7 +149,7 @@ async fn batches_extend_the_saved_chain_and_match_the_tree_size() {
     // out-of-range limits are refused before anything is returned.
     let (rpc, _, _) = chain([2, 4]).await;
     assert!(matches!(
-        rpc.receiver_batch(&previous, 2, 2).await,
+        rpc.receiver_batch(Network::Mainnet, &previous, 2, 2).await,
         Err(NodeError::Block(_))
     ));
     let (rpc, _, _) = chain([2, 3]).await;
@@ -143,10 +157,14 @@ async fn batches_extend_the_saved_chain_and_match_the_tree_size() {
         hash: [9; 32],
         ..previous.clone()
     };
-    assert!(rpc.receiver_batch(&other, 2, 2).await.is_err());
+    assert!(
+        rpc.receiver_batch(Network::Mainnet, &other, 2, 2)
+            .await
+            .is_err()
+    );
     for (count, concurrency) in [(0, 1), (65, 1), (1, 0), (1, 17)] {
         assert!(
-            rpc.receiver_batch(&previous, count, concurrency)
+            rpc.receiver_batch(Network::Mainnet, &previous, count, concurrency)
                 .await
                 .is_err()
         );
@@ -170,7 +188,7 @@ async fn transactions_must_match_the_header() {
         position: 0,
     };
     assert!(matches!(
-        rpc.receiver_batch(&previous, 2, 1).await,
+        rpc.receiver_batch(Network::Mainnet, &previous, 2, 1).await,
         Err(NodeError::Block(message)) if message.contains("do not match its header")
     ));
 }
@@ -279,13 +297,15 @@ async fn concurrent_batches_reject_gaps_forks_and_wrong_positions() {
         for (count, concurrency) in [(0, 2), (65, 2), (4, 0), (4, 17)] {
             assert!(
                 client
-                    .receiver_batch(&previous, count, concurrency)
+                    .receiver_batch(Network::Mainnet, &previous, count, concurrency)
                     .await
                     .is_err()
             );
         }
         assert_eq!(state.calls.load(Ordering::SeqCst), 0);
-        let result = client.receiver_batch(&previous, 4, 2).await;
+        let result = client
+            .receiver_batch(Network::Mainnet, &previous, 4, 2)
+            .await;
         assert_eq!(result.is_err(), fault != 0, "fault={fault}");
         assert_eq!(state.peak.load(Ordering::SeqCst), 2);
         if let Ok(indexed) = result {

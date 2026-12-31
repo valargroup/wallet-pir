@@ -45,6 +45,7 @@ fn directory_objects_are_bound_to_the_prepared_session() {
             .unwrap(),
     );
     let distribution = Distribution::open(
+        Network::Mainnet,
         root.path().into(),
         NodeClient::new("http://127.0.0.1:1".into(), None).unwrap(),
         600,
@@ -93,6 +94,7 @@ async fn an_export_without_tables_keeps_restored_tables() {
     );
     // No node answers: keeping the restored tables needs no chain check.
     let distribution = Distribution::open(
+        Network::Mainnet,
         root.path().into(),
         NodeClient::new("http://127.0.0.1:1".into(), None).unwrap(),
         600,
@@ -153,7 +155,8 @@ async fn https_hints_reuse_objects_and_durable_withdrawals_fence_restarts() {
     }))).await.unwrap();
     });
     let root = tempfile::tempdir().unwrap();
-    let distribution = Distribution::open(root.path().into(), rpc.clone(), 600).unwrap();
+    let distribution =
+        Distribution::open(Network::Mainnet, root.path().into(), rpc.clone(), 600).unwrap();
     let publications = Publications::default();
     distribution.attach(&publications);
     assert!(publications.publish_filters(
@@ -320,7 +323,7 @@ async fn https_hints_reuse_objects_and_durable_withdrawals_fence_restarts() {
     let withdrawn: Current = client.get(&url).send().await.unwrap().json().await.unwrap();
     assert!(!withdrawn.eligible);
     assert!(withdrawn.fence.latest_withdrawal > current.sequence);
-    let restarted = Distribution::open(root.path().into(), rpc, 600).unwrap();
+    let restarted = Distribution::open(Network::Mainnet, root.path().into(), rpc, 600).unwrap();
     let reopened = restarted.authority.lock().unwrap().current().clone();
     assert!(!reopened.eligible);
     assert!(reopened.sequence > withdrawn.sequence);
@@ -365,10 +368,13 @@ async fn a_restarted_publisher_republishes_the_same_tables_under_a_new_publicati
         assert!(current.eligible);
         current.publication.unwrap()
     };
-    let first = export(Distribution::open(root.path().into(), rpc.clone(), 600).unwrap()).await;
+    let first =
+        export(Distribution::open(Network::Mainnet, root.path().into(), rpc.clone(), 600).unwrap())
+            .await;
     // A restart serves its last tables again under its own recovery epoch,
     // but only for the history revision they were built from, and once.
-    let restarted = Distribution::open(root.path().into(), rpc.clone(), 600).unwrap();
+    let restarted =
+        Distribution::open(Network::Mainnet, root.path().into(), rpc.clone(), 600).unwrap();
     let publications = Publications::default();
     restarted.attach(&publications);
     let revision = first.descriptor.history_revision;
@@ -385,7 +391,8 @@ async fn a_restarted_publisher_republishes_the_same_tables_under_a_new_publicati
     assert!(!restarted.restore(&publications, revision).await.unwrap());
     // The restart offers no authority until it exports again; a query server
     // that saw that withdrawal never serves the earlier publication again.
-    let second = export(Distribution::open(root.path().into(), rpc, 600).unwrap()).await;
+    let second =
+        export(Distribution::open(Network::Mainnet, root.path().into(), rpc, 600).unwrap()).await;
     assert_ne!(second.publication, first.publication);
     assert!(second.descriptor.recovery_epoch > first.descriptor.recovery_epoch);
     assert_eq!(second.descriptor.filters, first.descriptor.filters);

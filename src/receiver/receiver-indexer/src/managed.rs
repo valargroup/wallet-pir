@@ -20,6 +20,9 @@ type Result<T> = pir_pipeline::publisher::Result<T>;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// The chain the root's node must follow. The devnets are forks of Testnet.
+    #[serde(default)]
+    pub network: Network,
     pub data_dir: PathBuf,
     pub bind: SocketAddr,
     #[serde(default = "depth")]
@@ -61,11 +64,12 @@ fn near_poll_seconds() -> u64 {
 impl Config {
     fn source(&self, chain: &ChainSettings) -> service::Config {
         service::Config {
+            network: self.network,
             data_dir: self.data_dir.clone(),
             rpc_url: vec![chain.rpc_url.clone()],
             cookie: chain.rpc_cookie.clone(),
             no_auth: chain.rpc_cookie.is_none(),
-            start_height: blocks::ironwood_activation(),
+            start_height: self.network.ironwood_activation(),
             end_height: None,
             depth: self.depth,
             serve: true,
@@ -148,13 +152,14 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
     let _lock = pir_pipeline::service::lock(&args.data_dir)?;
     let rpc = NodeClient::new(args.rpc_url[0].clone(), args.cookie.as_deref())?;
     let distribution = crate::distribution::Distribution::open(
+        args.network,
         args.data_dir.clone(),
         rpc.clone(),
         args.retention_seconds,
     )?;
-    let genesis = Network::Mainnet.genesis_hash();
+    let genesis = args.network.genesis_hash();
     rpc.check_network(genesis).await?;
-    let boundary = blocks::boundary(&rpc, args.start_height - 1).await?;
+    let boundary = blocks::boundary(&rpc, args.network, args.start_height - 1).await?;
     let (store, _) = receiver_store::open_in(
         &args.data_dir,
         receiver_store::Config {
@@ -235,7 +240,7 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
         executor: executor.clone(),
         restore: true,
     };
-    let guard = spawn_guard(publications, feed.clone(), stop.clone());
+    let guard = spawn_guard(genesis, publications, feed.clone(), stop.clone());
     tasks.own(&guard);
     let bind = args.bind;
     let serve_stop = stop.clone();
@@ -298,18 +303,24 @@ pub(crate) fn audit_fields(
 }
 
 fn spawn_guard(
+    genesis: [u8; 32],
     publications: Publications,
     feed: ChainFeed,
     stop: Shutdown,
 ) -> tokio::task::JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        let result = guard(publications, feed, stop.clone()).await;
+        let result = guard(genesis, publications, feed, stop.clone()).await;
         stop.request();
         result
     })
 }
 
-async fn guard(publications: Publications, mut feed: ChainFeed, stop: Shutdown) -> Result<()> {
+async fn guard(
+    genesis: [u8; 32],
+    publications: Publications,
+    mut feed: ChainFeed,
+    stop: Shutdown,
+) -> Result<()> {
     loop {
         tokio::select! { _ = stop.cancelled() => return Ok(()), changed = feed.observations.changed() => {
             if changed.is_err() { return Err("root chain feed stopped".into()); }
@@ -317,7 +328,7 @@ async fn guard(publications: Publications, mut feed: ChainFeed, stop: Shutdown) 
         let Some(observation) = feed.observations.borrow_and_update().clone() else {
             continue;
         };
-        if observation.genesis != hash::display(&Network::Mainnet.genesis_hash()) {
+        if observation.genesis != hash::display(&genesis) {
             publications.revoke();
             return Err("Receiver root chain changed network".into());
         }
@@ -380,9 +391,9 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         std::future::ready(checkpoint)
     }
     async fn observed(&mut self, observation: &ChainObservation) -> Result<()> {
-        if observation.genesis != hash::display(&Network::Mainnet.genesis_hash()) {
+        if observation.genesis != hash::display(&self.config.network.genesis_hash()) {
             self.publications.revoke();
-            return Err("Receiver needs the mainnet chain".into());
+            return Err("the root chain is not Receiver's network".into());
         }
         let revision = self
             .config
@@ -427,8 +438,14 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
         let mut remaining = through - from + 1;
         while remaining > 0 {
             let count = remaining.min(u64::from(self.config.batch_size)) as u32;
-            let blocks =
-                blocks::batch(&self.rpc, &self.tip, count, self.config.concurrency).await?;
+            let blocks = blocks::batch(
+                &self.rpc,
+                self.config.network,
+                &self.tip,
+                count,
+                self.config.concurrency,
+            )
+            .await?;
             for (block, joinsplits) in blocks {
                 crate::verify::append(&mut self.store, &block, joinsplits)?;
                 self.tip = self.store.tip()?;
@@ -493,12 +510,14 @@ mod tests {
             executor: pir_pipeline::engine::PublisherEngine,
             restore: false,
             distribution: crate::distribution::Distribution::open(
+                Network::Mainnet,
                 directory.into(),
                 NodeClient::new("http://127.0.0.1:1".into(), None).unwrap(),
                 600,
             )
             .unwrap(),
             config: application::Config {
+                network: Network::Mainnet,
                 data_dir: directory.into(),
                 start_height: start,
                 end_height: None,
@@ -605,6 +624,50 @@ mod tests {
         assert_eq!(writer.store.tip().unwrap().height, start);
     }
 
+    /// The configured network decides where history starts and whose chain is accepted, and
+    /// a configuration that names none stays on mainnet.
+    #[tokio::test]
+    async fn the_configured_network_decides_the_start_and_the_chain() {
+        let chain = ChainSettings {
+            rpc_url: "http://127.0.0.1:1".into(),
+            rpc_cookie: None,
+            poll: std::time::Duration::from_secs(1),
+        };
+        let source = |network: serde_json::Value| {
+            let mut settings =
+                serde_json::json!({ "data_dir": "/receiver", "bind": "127.0.0.1:18380" });
+            if !network.is_null() {
+                settings["network"] = network;
+            }
+            let config: Config = serde_json::from_value(settings).unwrap();
+            config.source(&chain)
+        };
+        assert_eq!(source(serde_json::Value::Null).start_height, 3_428_143);
+        let testnet = source("testnet".into());
+        assert_eq!(testnet.start_height, 4_134_000);
+        testnet.validate().unwrap();
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut writer = writer(
+            directory.path(),
+            receiver_store::Config {
+                genesis: testnet.network.genesis_hash(),
+                start_height: testnet.start_height,
+                start_parent: [2; 32],
+                start_position: 0,
+            },
+        );
+        writer.config.network = testnet.network;
+        for (network, accepted) in [(Network::Testnet, true), (Network::Mainnet, false)] {
+            let observation = ChainObservation {
+                genesis: hash::display(&network.genesis_hash()),
+                tip: block(&writer.tip),
+                pass: 1,
+            };
+            assert_eq!(writer.observed(&observation).await.is_ok(), accepted);
+        }
+    }
+
     /// Synchronous writer work must not hold up the independently scheduled
     /// canonical guard, including when no new RPC block can be fetched yet.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -625,6 +688,7 @@ mod tests {
         let (sender, observations) = tokio::sync::watch::channel(None);
         let stop = Shutdown::default();
         let guard = spawn_guard(
+            genesis,
             publications.clone(),
             ChainFeed {
                 chain: Arc::new(Chain),

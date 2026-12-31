@@ -401,6 +401,11 @@ The root public listener mounts only wallet operations under `/receiver/v1/` and
 listener. Production cutover is a separate approved transactional deployment; the
 old continuous and operator-staged serving commands have been removed.
 
+The publisher follows mainnet unless its `receiver` settings say `"network": "testnet"`,
+which also covers a fork of Testnet such as the NU9 devnet. The query server names the same
+chain with its `genesis` and `activation_height`. The probe and the payout audit know only
+mainnet.
+
 ## Wallet use
 
 For each gap since its last check, a wallet reads the hints from where it last read them through its scanned tip, and a hit queues a PIR lookup for that address. A gap the window no longer covers falls back to a complete PIR check of every address it watches. A complete check reads, in every segment of every shard from the address's coverage onward, one directory query on the row the segment's choice object names. A miss, or a hit whose last height is below where the lookup starts or the account's birthday, reads nothing more. Otherwise it reads one companion query per record, for slots `first..first+count`, and checks each record against the entry: receiver, tag, page, total, ordinal and last height. A tag hit with another receiver fails the step closed. Capture one inventory per pass and accept its end hash and history correction revision before reading. Sealed shards' filters may stand in for PIR when they exclude a receiver. PIR hides the row, not which shards, segments or companions a wallet queries; that metadata privacy assumes an honest publisher. The server sees one directory query per segment and the number of records on a hit. There is no public row-file route.

@@ -205,6 +205,7 @@ impl Paused {
             })
             .unwrap();
         let args = Config {
+            network: Network::Mainnet,
             data_dir: dir.path().to_owned(),
             start_height: height as u32,
             end_height: None,

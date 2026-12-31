@@ -5,7 +5,7 @@
 use receiver_pir_server::Publications;
 use tracing::warn;
 use zakura_pir_publisher::receiver::Hash;
-use zakura_server_chain::NodeClient as ZakuraClient;
+use zakura_server_chain::{Network, NodeClient as ZakuraClient};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -87,9 +87,10 @@ pub enum TreeMismatch {
 /// two blocks; a node that cannot give the size proves nothing and is an error.
 pub async fn tree_mismatch(
     rpc: &ZakuraClient,
+    network: Network,
     anchor: TreeAnchor,
 ) -> std::result::Result<Option<TreeMismatch>, zakura_server_chain::NodeError> {
-    let boundary = crate::blocks::boundary(rpc, anchor.height).await?;
+    let boundary = crate::blocks::boundary(rpc, network, anchor.height).await?;
     Ok(if boundary.hash != anchor.hash {
         Some(TreeMismatch::OffChain)
     } else if boundary.position != anchor.size {

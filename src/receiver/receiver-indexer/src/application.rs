@@ -19,9 +19,7 @@ use std::{
 use tracing::{info, warn};
 use zakura_pir_publisher::receiver::{shards::ShardFilter, RawRecord};
 use zakura_pir_publisher::receiver::{CompanionTable, Entry, Table as _};
-#[cfg(test)]
-use zakura_server_chain::Network;
-use zakura_server_chain::NodeClient;
+use zakura_server_chain::{Network, NodeClient};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -30,6 +28,7 @@ pub const PROVIDERS: &str = "providers.sqlite";
 
 /// Collection and publication settings, independent of CLI parsing and credentials.
 pub struct Config {
+    pub network: Network,
     pub data_dir: PathBuf,
     pub start_height: u32,
     pub end_height: Option<u32>,
@@ -107,7 +106,7 @@ pub async fn refresh(
     if let Some(serving) = serving {
         check_serving(serving, rpc, genesis, node_tip).await?;
     }
-    let boundary = crate::blocks::boundary(rpc, args.start_height - 1).await?;
+    let boundary = crate::blocks::boundary(rpc, args.network, args.start_height - 1).await?;
     std::fs::create_dir_all(&args.data_dir)?;
     let config = StoreConfig {
         genesis,
@@ -306,6 +305,7 @@ async fn collect_inner<'a>(
     while tip.height < end {
         let batch = crate::blocks::batch(
             rpc,
+            args.network,
             &tip,
             (end - tip.height).min(args.batch_size),
             args.concurrency,
@@ -368,7 +368,7 @@ async fn publish_filters(
 ) -> Result<()> {
     // The revision this pass collects under, which `revision::advance` recorded.
     let revision = store.history_revision()?;
-    let blocks = crate::blocks::filter_window_blocks(tip.height, args.filter_blocks);
+    let blocks = crate::blocks::filter_window_blocks(args.network, tip.height, args.filter_blocks);
     if blocks == 0 {
         return Err("the rolling filter window holds no blocks".into());
     }

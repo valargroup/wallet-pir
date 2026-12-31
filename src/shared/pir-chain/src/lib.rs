@@ -55,10 +55,12 @@ pub use fee::{DEFAULT_CACHE_OUTPUTS, FeeError};
 pub use rpc::NodeClient;
 
 /// A Zakura network for genesis identity and explicit activation-height queries.
-/// The receiver backfill and combined Enhance block reader currently apply mainnet
-/// activation rules only; selecting this enum does not configure a node client.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The combined Enhance block reader currently applies mainnet activation rules only;
+/// selecting this enum does not configure a node client.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Network {
+    #[default]
     Mainnet,
     Testnet,
 }
