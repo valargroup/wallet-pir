@@ -42,6 +42,8 @@ pub struct ReceiverBlock {
     pub coinbase_actions: u64,
     pub payments: Vec<([u8; 43], Payment)>,
     pub commitments: Vec<[u8; 32]>,
+    /// Whether any of its transactions has Ironwood JoinSplit outputs.
+    pub joinsplits: bool,
 }
 
 /// The node reads, for hosts with the `rpc` client.
@@ -304,6 +306,7 @@ fn extract(block: &Block, height: u32, end_position: u64) -> Result<ReceiverBloc
         coinbase_actions: 0,
         payments: Vec::new(),
         commitments: Vec::new(),
+        joinsplits: false,
     };
     let mut position = start_position;
     for (tx_index, tx) in block.transactions.iter().enumerate() {
@@ -364,6 +367,7 @@ fn extract(block: &Block, height: u32, end_position: u64) -> Result<ReceiverBloc
         // Outputs are numbered across all of the transaction's JoinSplits, and each takes
         // a position whether or not it is recovered. A coinbase has none.
         for (action_index, pair) in tx.ironwood_joinsplit().enumerate() {
+            indexed.joinsplits = true;
             indexed.commitments.push(pair.cm_x);
             if let Some(receiver) = recover_joinsplit(pair)? {
                 let payment = payment(
@@ -426,6 +430,7 @@ mod tests {
         assert_eq!(extracted.end_position, 102);
         assert_eq!(extracted.commitments.len(), 2);
         assert!(extracted.payments.is_empty());
+        assert!(extracted.joinsplits);
         let tx = include_bytes!("../tests/ironwood-key-switch.bin");
         assert_eq!(extracted.commitments[0], tx[374..406]);
         assert_eq!(extracted.commitments[1], tx[1098..1130]);

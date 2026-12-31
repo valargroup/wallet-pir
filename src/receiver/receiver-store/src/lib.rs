@@ -121,6 +121,10 @@ pub struct CompletedShard {
     pub hash: Hash,
 }
 
+/// The version of a store that has blocks with JoinSplit outputs. Its tables are those of
+/// version 4; see [`Store::refuse_older_releases`].
+const JOINSPLIT_VERSION: u32 = 5;
+
 /// The indexer's SQLite database of contiguous public coverage.
 pub struct Store {
     db: Connection,
@@ -141,7 +145,7 @@ impl Store {
         )?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 4 {
+        if version > JOINSPLIT_VERSION {
             return Err(Error::Malformed);
         }
         // Earlier versions hold shorter records; see [`upgrade`].
@@ -184,8 +188,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS receiver_shards (shard INTEGER PRIMARY KEY, start_height INTEGER NOT NULL,
                 end_height INTEGER NOT NULL, segments INTEGER NOT NULL CHECK(segments BETWEEN 1 AND 8),
                 cause INTEGER NOT NULL REFERENCES blocks(height) ON DELETE CASCADE
-                CHECK(cause BETWEEN end_height AND end_height + 1));
-            PRAGMA user_version=4;")?;
+                CHECK(cause BETWEEN end_height AND end_height + 1));")?;
+        if version < 4 {
+            tx.pragma_update(None, "user_version", 4)?;
+        }
         let encoded = serde_json::to_string(&config)?;
         tx.execute("INSERT OR IGNORE INTO config VALUES (1,?1)", [&encoded])?;
         let saved: String =
@@ -205,6 +211,18 @@ impl Store {
     /// The last stored block, or the configured boundary when none is stored.
     pub fn tip(&self) -> Result<Checkpoint, Error> {
         tip(&self.db, &self.config)
+    }
+
+    /// Makes releases that don't list JoinSplit payments refuse this store. They would index
+    /// blocks without those payments, and a later release doesn't read the blocks again. Call
+    /// it before the first block with JoinSplit outputs, so that a rollback works until then.
+    pub fn refuse_older_releases(&self) -> Result<(), Error> {
+        let version: u32 = self.db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < JOINSPLIT_VERSION {
+            self.db
+                .pragma_update(None, "user_version", JOINSPLIT_VERSION)?;
+        }
+        Ok(())
     }
 
     /// Reject gaps, changed parents, coinbase payments, malformed records and payments

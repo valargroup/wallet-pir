@@ -359,7 +359,7 @@ impl Paused {
             payments,
             commitments,
         };
-        verify::append(&mut store, &block).unwrap();
+        verify::append(&mut store, &block, false).unwrap();
         *self.node.tip.lock().unwrap() = u64::from(height);
         self.node
             .hashes
@@ -1828,6 +1828,7 @@ async fn shared_pipeline_handover_keeps_an_admitted_old_publication_response() {
             commitments: vec![record.payment.cmx],
             payments: vec![(record.receiver, record.payment)],
         },
+        false,
     )
     .unwrap();
     *paused.node.tip.lock().unwrap() = u64::from(height);

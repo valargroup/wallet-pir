@@ -32,10 +32,15 @@ pub fn check_payment(receiver: &ReceiverBytes, payment: &Payment) -> Result<(), 
     Record::decode(&slot).map_err(directory_error).map(|_| ())
 }
 
-/// Checks every payment of `block`, then appends it to `store`.
-pub fn append(store: &mut Store, block: &IndexedBlock) -> Result<(), Error> {
+/// Checks every payment of `block`, then appends it to `store`. If the block has
+/// `joinsplits`, the store first refuses older releases, which would skip their payments
+/// (see [`Store::refuse_older_releases`]).
+pub fn append(store: &mut Store, block: &IndexedBlock, joinsplits: bool) -> Result<(), Error> {
     for (receiver, payment) in &block.payments {
         check_payment(receiver, payment)?;
+    }
+    if joinsplits {
+        store.refuse_older_releases()?;
     }
     store.append(block)
 }

@@ -429,8 +429,8 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
             let count = remaining.min(u64::from(self.config.batch_size)) as u32;
             let blocks =
                 blocks::batch(&self.rpc, &self.tip, count, self.config.concurrency).await?;
-            for block in blocks {
-                crate::verify::append(&mut self.store, &block)?;
+            for (block, joinsplits) in blocks {
+                crate::verify::append(&mut self.store, &block, joinsplits)?;
                 self.tip = self.store.tip()?;
             }
             remaining -= u64::from(count);

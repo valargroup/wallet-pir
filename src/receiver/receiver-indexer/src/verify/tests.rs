@@ -74,6 +74,45 @@ fn cryptographically_invalid_records_are_never_stored() {
         payments: vec![(common::receiver(), payment.clone())],
         commitments: vec![[1; 32], payment.cmx],
     };
-    assert!(matches!(append(&mut store, &block), Err(Error::Malformed)));
+    assert!(matches!(
+        append(&mut store, &block, false),
+        Err(Error::Malformed)
+    ));
     assert_eq!(store.tip().unwrap().height, 99);
+}
+
+/// The first block with JoinSplit outputs moves the store to version 5, which releases
+/// that skip their payments refuse. Until then it stays at version 4, so they still open
+/// it. This release opens both.
+#[test]
+fn a_joinsplit_block_makes_older_releases_refuse_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("directory.sqlite");
+    let config = Config {
+        genesis: [1; 32],
+        start_height: 100,
+        start_parent: [2; 32],
+        start_position: 0,
+    };
+    for (height, joinsplits, version) in [(100, false, 4), (101, true, 5), (102, false, 5)] {
+        let mut store = Store::open(&path, config.clone()).unwrap();
+        let tip = store.tip().unwrap();
+        let block = IndexedBlock {
+            height,
+            hash: [height as u8; 32],
+            parent: tip.hash,
+            start_position: tip.position,
+            end_position: tip.position + 1,
+            coinbase_actions: 0,
+            payments: vec![],
+            commitments: vec![[1; 32]],
+        };
+        append(&mut store, &block, joinsplits).unwrap();
+        drop(store);
+        let stored: u32 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, version);
+    }
 }
