@@ -9,6 +9,9 @@
 
 - The publisher can follow Testnet with `"network": "test"`. Mainnet is the default.
 
+- A host with enough memory can hold more than seven Enhance shards. `sealed_shards` and
+  `max_objects` accept up to 24. The defaults stay at 6.
+
 - A first read of the chain fetches 64 blocks at a time and commits them in batches.
   Failed reads back off from 2 to 60 seconds and retry one block first.
 

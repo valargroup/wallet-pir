@@ -139,7 +139,7 @@ and `cuda_device` only for CUDA). Query ingress needs `data_dir`,
 `control_listen`, and optional `requests` (default 16) and `uploads` (default
 256). A packing router needs `data_dir`, `listen` (where its ingress reaches it),
 `control_listen`, and
-optional `max_objects` (default 6) and `requests` (default 4). A `combined`
+optional `max_objects` (default 6, at most 24) and `requests` (default 4). A `combined`
 Enhance role runs a query ingress, packing router and worker for the worker's
 `shards` in one process, calling each other directly instead of over private
 HTTP, so it names no routers or workers and needs no bearer token between
