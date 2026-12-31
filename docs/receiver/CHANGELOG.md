@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The NEAR audit gives each explorer read a start time. Without one, NEAR's explorer
+  fails a read's second page with HTTP 500 after about 40 s, so a feed stopped for
+  good once its window outgrew one page. The excess refund feed did on 2026-12-30,
+  with more than 1,000 swaps in 24 h, which raised `receiver_payout_crosscheck_paused`
+  and `receiver_excess_refund_crosscheck_behind`. Lookups were unaffected.
+
 - pir-apm checks the excess refund audit against NEAR, as it already does refunds.
   `receiver_excess_refund_crosscheck_idle` warned after 6 h without a newly
   checked excess refund, and on 2026-12-17 it fired twice on real quiet spells
