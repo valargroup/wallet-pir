@@ -14,6 +14,8 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 #[cfg(test)]
 mod tests;
 
+/// Devnet generation-ID HTTP monitor and fail-closed serving gate.
+pub mod devnet_generation;
 /// Checked object transfer reused by product source adapters.
 pub mod objects;
 /// Existing publication-envelope protocol over the shared consumer engine.
