@@ -20,6 +20,7 @@ pub enum EnhanceNetwork {
 }
 
 impl EnhanceNetwork {
+    /// The network name that manifests and inventories carry.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Main => NETWORK,
@@ -27,6 +28,7 @@ impl EnhanceNetwork {
         }
     }
 
+    /// The first height with Ironwood notes, where the journal starts.
     pub const fn activation_height(self) -> u64 {
         match self {
             Self::Main => ACTIVATION_HEIGHT,
@@ -35,6 +37,7 @@ impl EnhanceNetwork {
     }
 }
 
+/// Whether `network` names a chain Enhance can publish.
 pub fn is_supported_network(network: &str) -> bool {
     matches!(network, NETWORK | TESTNET_NETWORK)
 }

@@ -34,12 +34,14 @@ impl IngestRetryBackoff {
     const BASE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
     const MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
 
+    /// The wait after this many failures in a row: 2 seconds, doubling up to 60.
     fn delay_for_failure(consecutive_failures: u32) -> std::time::Duration {
         let shift = consecutive_failures.saturating_sub(1).min(5);
         let secs = Self::BASE_DELAY.as_secs().saturating_mul(1u64 << shift);
         std::time::Duration::from_secs(secs).min(Self::MAX_DELAY)
     }
 
+    /// Counts a failure at `now` and returns how long the next attempt waits.
     fn record_failure(&mut self, now: tokio::time::Instant) -> std::time::Duration {
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         let delay = Self::delay_for_failure(self.consecutive_failures);
@@ -47,15 +49,18 @@ impl IngestRetryBackoff {
         delay
     }
 
+    /// Clears the failures, so the next attempt runs at once and at full width.
     fn record_success(&mut self) {
         self.consecutive_failures = 0;
         self.next_attempt_at = None;
     }
 
+    /// Whether the last attempt failed, so the next one reads a single block first.
     fn is_probing(&self) -> bool {
         self.consecutive_failures > 0
     }
 
+    /// How long the next attempt still has to wait at `now`, or `None` once it may run.
     fn remaining(&self, now: tokio::time::Instant) -> Option<std::time::Duration> {
         self.next_attempt_at
             .and_then(|deadline| deadline.checked_duration_since(now))

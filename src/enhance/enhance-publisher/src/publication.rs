@@ -68,6 +68,7 @@ pub(crate) fn construct_publication(
     construct_publication_for_network(root, enhance_shared::NETWORK, coverage, epochs, read, stop)
 }
 
+/// Builds the inventory of `coverage` for `network`; see [`construct_publication`].
 pub(crate) fn construct_publication_for_network(
     root: &Path,
     network: &str,

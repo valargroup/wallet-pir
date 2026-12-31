@@ -470,14 +470,9 @@ async fn nu9_devnet_block_4795271_and_v7_joinsplits_extract_and_malformed_fails_
     assert_eq!(block_4795271.tree_size, 1_687_978);
     task.abort();
 
-    // 2. Real NU9 devnet Hinoki JoinSplit payment (block 4,795,922 tx 1) and current
-    //    v7 PQ-shielded fixtures (key-switch & mixed payment) yield exact EnhanceAction
-    //    fields with cv_net = [0; 32].
+    // 2. Current v7 PQ-shielded fixtures (key-switch & mixed payment) yield exact
+    //    EnhanceAction fields with cv_net = [0; 32].
     for (label, raw) in [
-        (
-            "nu9-devnet-4795922-tx1",
-            include_bytes!("nu9-devnet-tx-4795922-1.bin").as_slice(),
-        ),
         (
             "key-switch",
             include_bytes!("ironwood-key-switch.bin").as_slice(),

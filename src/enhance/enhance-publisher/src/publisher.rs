@@ -82,6 +82,7 @@ impl EnhancePublisher {
         &self.distribution
     }
 
+    /// The network this publisher was opened for.
     pub fn network(&self) -> enhance_shared::EnhanceNetwork {
         self.network
     }

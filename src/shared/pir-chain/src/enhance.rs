@@ -125,7 +125,7 @@ mod rpc {
 
         /// Read by block identity when another read already selected that block.
         async fn tree_size_at(&self, block: String, height: u64) -> Result<u64, NodeError> {
-            let block: VerboseBlock = self.call("getblock", json!([block, 2])).await?;
+            let block: VerboseBlock = self.call("getblock", json!([block, 1])).await?;
             block
                 .trees
                 .ironwood

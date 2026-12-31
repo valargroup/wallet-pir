@@ -144,7 +144,7 @@ to an account or to individual actions.
 A coinbase transaction has no fee of its own; its records have the fee-absent flag.
 For any other transaction, every spent transparent output must be known. The
 producer resolves spent outputs only for non-coinbase transactions with Ironwood
-actions and transparent inputs: first from earlier transactions in the same block,
+notes and transparent inputs that carry no explicit v7 fee: first from earlier transactions in the same block,
 then from a bounded cache of recent outputs (`prevout_cache_outputs`, default
 250,000 outputs, whole transactions evicted oldest first), then with one JSON-RPC 2.0
 batch of `getrawtransaction` calls per 256 missing transactions. Returned
@@ -153,6 +153,14 @@ index past the transaction's outputs, a duplicate input, a negative value pool, 
 any RPC or batch-shape error fails the whole block; the publisher retries it at
 the next poll. The producer never publishes zero, a guess or a partial input total.
 Blocks without such a transaction issue no extra RPC.
+
+An Ironwood JoinSplit output has no value commitment, so its record holds zeros in
+`cv_net`. Its memo still decrypts for the recipient, who never reads that field. A sender
+recovering the payment must derive its outgoing key from the paired nullifier instead.
+
+The publisher follows mainnet unless its `enhance` settings say `"network": "test"`,
+which also covers a fork of Testnet such as the NU9 devnet. Wallets accept only mainnet
+publications today.
 
 Cache entries are keyed by outpoint, and a txid commits to its outputs, so an entry
 remains correct after a reorganization. Publishers before this rule published a

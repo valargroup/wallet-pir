@@ -574,7 +574,7 @@ mod node {
                 };
                 match verbosity {
                     0 => json!(block.0),
-                    2 => json!({"trees": {"ironwood": {"size": block.2}}}),
+                    1 => json!({"trees": {"ironwood": {"size": block.2}}}),
                     _ => panic!("unexpected verbosity"),
                 }
             }
