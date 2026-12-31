@@ -37,6 +37,10 @@ pub struct Config {
     pub recovery_witness: Option<Product<recovery_witness_publisher::Config>>,
     #[cfg(feature = "receiver")]
     pub receiver: Option<Product<receiver_indexer::managed::Config>>,
+    #[cfg(feature = "ironwood")]
+    pub registry: Option<Product<ironwood_publisher::service::RegistryPublisherConfig>>,
+    #[cfg(feature = "ironwood")]
+    pub discovery: Option<Product<ironwood_publisher::service::DiscoveryPublisherConfig>>,
 }
 
 /// Root chain source settings; required when any in-scope product is enabled.
@@ -172,6 +176,20 @@ impl Config {
         register!(
             recovery_witness,
             recovery_witness_publisher::configure,
+            chain,
+            crate::publisher::PublisherEngine
+        );
+        #[cfg(feature = "ironwood")]
+        register!(
+            registry,
+            ironwood_publisher::service::configure_registry,
+            chain,
+            crate::publisher::PublisherEngine
+        );
+        #[cfg(feature = "ironwood")]
+        register!(
+            discovery,
+            ironwood_publisher::service::configure_discovery,
             chain,
             crate::publisher::PublisherEngine
         );

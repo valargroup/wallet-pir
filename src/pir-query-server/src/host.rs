@@ -4,7 +4,8 @@
     feature = "transparent-history",
     feature = "transparent-detail",
     feature = "receiver",
-    feature = "recovery-witness"
+    feature = "recovery-witness",
+    feature = "ironwood"
 ))]
 use crate::config::active;
 use crate::{config::Config, readiness::Readiness, Result};
@@ -17,7 +18,8 @@ use serde_json::{json, Value};
     feature = "transparent-history",
     feature = "transparent-detail",
     feature = "receiver",
-    feature = "recovery-witness"
+    feature = "recovery-witness",
+    feature = "ironwood"
 ))]
 use std::future::Future;
 use std::{
@@ -91,7 +93,8 @@ fn take(
     feature = "transparent-history",
     feature = "transparent-detail",
     feature = "receiver",
-    feature = "recovery-witness"
+    feature = "recovery-witness",
+    feature = "ironwood"
 ))]
 fn spawn<F>(
     name: &'static str,
@@ -161,6 +164,10 @@ fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
             "receiver" => Some(crate::public::receiver()),
             #[cfg(feature = "recovery-witness")]
             "recovery_witness" => Some(crate::public::recovery_witness()),
+            #[cfg(feature = "ironwood")]
+            "registry" => Some(crate::public::registry()),
+            #[cfg(feature = "ironwood")]
+            "discovery" => Some(crate::public::discovery()),
             #[cfg(feature = "enhance")]
             "enhance" => Some(crate::public::enhance()),
             #[cfg(feature = "status")]
@@ -206,6 +213,14 @@ async fn discover(config: &Config) -> Result<()> {
     #[cfg(feature = "recovery-witness")]
     if let Some(role) = active(&config.recovery_witness)? {
         role.source(true)?.discover().await?;
+    }
+    #[cfg(feature = "ironwood")]
+    if let Some(role) = active(&config.registry)? {
+        role.discover(ironwood_shared::PirDomain::Registry).await?;
+    }
+    #[cfg(feature = "ironwood")]
+    if let Some(role) = active(&config.discovery)? {
+        role.discover(ironwood_shared::PirDomain::Discovery).await?;
     }
     #[cfg(feature = "status")]
     if let Some(role) = active(&config.status)? {
@@ -474,6 +489,40 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
                 slots["recovery_witness"].clone(),
                 recovery_witness_operator,
                 state.readiness["recovery_witness"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            &mut group,
+            &mut owners,
+        );
+    }
+    #[cfg(feature = "ironwood")]
+    if let Some(role) = active(&config.registry)? {
+        let stop = Shutdown::default();
+        state.phases.lock().unwrap().insert("registry", "running");
+        spawn(
+            "registry",
+            crate::ironwood::run_registry(
+                role.clone(),
+                slots["registry"].clone(),
+                state.readiness["registry"].clone(),
+                stop.clone(),
+            ),
+            stop,
+            &mut group,
+            &mut owners,
+        );
+    }
+    #[cfg(feature = "ironwood")]
+    if let Some(role) = active(&config.discovery)? {
+        let stop = Shutdown::default();
+        state.phases.lock().unwrap().insert("discovery", "running");
+        spawn(
+            "discovery",
+            crate::ironwood::run_discovery(
+                role.clone(),
+                slots["discovery"].clone(),
+                state.readiness["discovery"].clone(),
                 stop.clone(),
             ),
             stop,

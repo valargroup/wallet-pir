@@ -158,6 +158,8 @@ fn uncompiled_sections_are_rejected_even_when_disabled() {
         ("enhance", cfg!(feature = "enhance")),
         ("status", cfg!(feature = "status")),
         ("receiver", cfg!(feature = "receiver")),
+        ("registry", cfg!(feature = "ironwood")),
+        ("discovery", cfg!(feature = "ironwood")),
         ("transparent_history", cfg!(feature = "transparent-history")),
         ("transaction_details", cfg!(feature = "transparent-detail")),
     ] {
@@ -283,6 +285,8 @@ fn enabled_products_require_settings_and_identify_the_product() {
         ("transparent_history", cfg!(feature = "transparent-history")),
         ("transaction_details", cfg!(feature = "transparent-detail")),
         ("receiver", cfg!(feature = "receiver")),
+        ("registry", cfg!(feature = "ironwood")),
+        ("discovery", cfg!(feature = "ironwood")),
     ] {
         if compiled {
             let config: Config = serde_json::from_value(serde_json::json!({
@@ -332,4 +336,63 @@ fn receiver_uses_only_the_root_node_configuration() {
         .unwrap()
         .validate()
         .unwrap();
+}
+
+#[cfg(feature = "ironwood")]
+#[test]
+fn registry_and_discovery_publisher_configs_validate_independently() {
+    let reg = serde_json::json!({
+        "listen": "127.0.0.1:18098", "data_dir": "/tmp/pir-pub-reg",
+        "network": "regtest", "genesis_hash_hex": "11".repeat(32), "activation_height": 100,
+    });
+    let disc = serde_json::json!({
+        "listen": "127.0.0.1:18099", "data_dir": "/tmp/pir-pub-disc",
+        "genesis_hash_hex": "11".repeat(32), "activation_height": 100,
+    });
+    let chain = serde_json::json!({"rpc_url": "http://127.0.0.1:8232", "no_auth": true});
+
+    // Unknown top-level section is rejected.
+    assert!(serde_json::from_value::<Config>(serde_json::json!({
+        "management_listen": "127.0.0.1:18080", "ironwood": {"enabled": false},
+    }))
+    .is_err());
+    // Registry-only, discovery-only, and both enabled validate with matching probes.
+    for (cfg, expected) in [
+        (
+            serde_json::json!({"management_listen": "127.0.0.1:18080", "chain": chain, "registry": {"enabled": true, "settings": reg}}),
+            &["registry"][..],
+        ),
+        (
+            serde_json::json!({"management_listen": "127.0.0.1:18080", "chain": chain, "discovery": {"enabled": true, "settings": disc}}),
+            &["discovery"][..],
+        ),
+        (
+            serde_json::json!({"management_listen": "127.0.0.1:18080", "chain": chain, "registry": {"enabled": true, "settings": reg}, "discovery": {"enabled": true, "settings": disc}}),
+            &["registry", "discovery"][..],
+        ),
+    ] {
+        let layout = serde_json::from_value::<Config>(cfg)
+            .unwrap()
+            .validated_layout()
+            .unwrap();
+        assert_eq!(layout.probes.len(), expected.len());
+        assert!(expected.iter().all(|k| layout.probes.contains_key(k)));
+    }
+    // Missing chain and listener collision are rejected.
+    assert!(serde_json::from_value::<Config>(serde_json::json!({
+        "management_listen": "127.0.0.1:18080", "registry": {"enabled": true, "settings": reg},
+    }))
+    .unwrap()
+    .validate()
+    .is_err());
+    let mut clash = disc;
+    clash["listen"] = serde_json::json!("127.0.0.1:18098");
+    assert!(serde_json::from_value::<Config>(serde_json::json!({
+        "management_listen": "127.0.0.1:18080", "chain": chain,
+        "registry": {"enabled": true, "settings": reg},
+        "discovery": {"enabled": true, "settings": clash},
+    }))
+    .unwrap()
+    .validate()
+    .is_err());
 }

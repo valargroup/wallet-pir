@@ -203,6 +203,9 @@ fn contract_info_reports_compiled_products_without_configuration() {
         "transparent_history",
         "transaction_details",
         "receiver",
+        "recovery_witness",
+        "registry",
+        "discovery",
     ]
     .contains(product)));
     let backends = info["backends"].as_array().unwrap();
@@ -566,4 +569,40 @@ fn rendered_combined_roles_pass_the_binary_check() {
         );
         assert!(!state.exists(), "{service}: state opened by a check");
     }
+}
+
+#[cfg(feature = "ironwood")]
+#[test]
+fn registry_and_discovery_config_check_validates_without_opening_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let (reg_dir, disc_dir) = (temp.path().join("reg"), temp.path().join("disc"));
+    let config = write(
+        temp.path(),
+        serde_json::json!({
+            "management_listen": "127.0.0.1:18080",
+            "public_listen": "127.0.0.1:18081",
+            "registry": {"enabled": true, "settings": {
+                "state_dir": reg_dir, "genesis_hash_hex": "11".repeat(32),
+                "native_p8": cfg!(feature = "native-reinspiring"),
+                "synchronization": {"publisher_origin": "https://publisher.example", "trusted_ca": temp.path().join("ca.pem")},
+            }},
+            "discovery": {"enabled": true, "settings": {
+                "state_dir": disc_dir, "genesis_hash_hex": "11".repeat(32),
+                "native_p8": cfg!(feature = "native-reinspiring"),
+                "synchronization": {"publisher_origin": "https://publisher.example"},
+            }},
+        }),
+    );
+    let output = binary()
+        .arg("--config")
+        .arg(&config)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!reg_dir.exists() && !disc_dir.exists());
 }
