@@ -101,8 +101,8 @@ History and detail distribution tests compile on a separate publisher library
 command with `fixtures`. Fast keeps one history restart, one display restart,
 damage rejection and the interrupted-activation check; repeated store rebuilds
 stay behind `qualification-tests`.
-The publisher host
-and end-to-end test package use the query host's fast compile profile. Test harnesses report a fixed process digest instead of
+The publisher host, end-to-end test package and Transparent publisher
+fixture harness use the query host's fast compile profile. Test harnesses report a fixed process digest instead of
 hashing the linked executable; deployed binaries still hash `/proc/self/exe`.
 The block-filter HTTP refusal campaign stays in qualification. Mutable service state is fresh; only immutable public
 runtime material is shared within
@@ -239,9 +239,10 @@ that same recovery command; only the selected recovery tests run. Those
 side compiles overlap the stable commands. Recovery keeps two
 build jobs; fixtures and the hint command keep four. Fixtures compile
 before recovery on that side target, so the fixtures feature set stays
-warm. After a lockfile change the stable commands rebuild first, then the
-side target is replaced with those artifacts so the side commands do not
-compile the same third-party crates again.
+warm. After a lockfile change the stable commands rebuild first, then
+recovery, fixtures and the hint command compile in that warm directory.
+Their executables move to the side target and the stable artifacts are
+restored, so those commands reuse the rebuilt third-party crates.
 Publisher chain-node fixtures stay
 in qualification. The reader's receiver, status, and RocksDB targets stay in
 full qualification; the reader's Enhance and Transparent targets stay on the

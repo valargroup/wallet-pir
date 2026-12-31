@@ -732,10 +732,19 @@ class FastBuildTests(unittest.TestCase):
         self.assertFalse(fast_build.side_lock_stale(env))
         (side / fast_build.LOCK_STAMP).write_text('0' * 64 + '\n')
         self.assertTrue(fast_build.side_lock_stale(env))
-        refreshed = fast_build.refresh_recovery_target(env)
-        self.assertEqual(refreshed, side)
-        self.assertEqual((side / 'release-fast' / '.fingerprint' / 'unit').read_text(), 'stable')
-        self.assertFalse((side / fast_build.LOCK_STAMP).exists())
+        snapshot = root / 'target-stable-snapshot'
+        fast_build.snapshot_target(stable, snapshot)
+        (fingerprints / 'unit').write_text('side-rebuild')
+        fast_build.snapshot_target(stable, side)
+        relocated = fast_build.relocate_executables(
+            [{'executable': str(stable / 'release-fast' / 'deps' / 'case')}],
+            stable, side)
+        self.assertEqual(relocated[0]['executable'],
+                         str(side / 'release-fast' / 'deps' / 'case'))
+        self.assertEqual((side / 'release-fast' / '.fingerprint' / 'unit').read_text(),
+                         'side-rebuild')
+        fast_build.restore_target(snapshot, stable)
+        self.assertEqual((fingerprints / 'unit').read_text(), 'stable')
 
     def test_stable_operator_tests_keep_the_query_server_from_before_the_hint_relink(self):
         root = Path(self.directory.name)

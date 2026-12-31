@@ -140,3 +140,10 @@ incremental = false
 opt-level = 1
 codegen-units = 256
 incremental = false
+
+# The publisher fixture harness is another large fast link. Its restart
+# cases stay inside the case deadline with this compile shape.
+[profile.release-fast.package.transparent-publisher]
+opt-level = 1
+codegen-units = 256
+incremental = false
