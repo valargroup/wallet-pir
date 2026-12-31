@@ -489,6 +489,30 @@ fn store_positions_end_within_the_tree() {
     assert_eq!(store.tip().unwrap().position, TREE_SIZE);
 }
 
+/// Removing a block finds its commitments by height instead of reading them all, which
+/// a rewind of thousands of blocks depends on.
+#[test]
+fn removing_a_block_finds_its_commitments_by_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("directory.sqlite");
+    let config = receiver_store::Config {
+        genesis: [1; 32],
+        start_height: 100,
+        start_parent: [2; 32],
+        start_position: 0,
+    };
+    drop(receiver_store::Store::open(&path, config).unwrap());
+    let plan: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "EXPLAIN QUERY PLAN DELETE FROM commitments WHERE height=100",
+            [],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("commitments_height"), "{plan}");
+}
+
 /// Commitment ranges and payment positions follow appends, rewinds, reopening and
 /// replacement blocks, and a range past the stored tip or larger than one Ironwood shard
 /// is refused.
