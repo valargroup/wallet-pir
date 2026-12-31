@@ -197,9 +197,19 @@ impl Ingestion for EnhanceIngestion {
                 next_height += 1;
             }
             if let Some(handle) = inflight.pop_front() {
-                let block = handle
-                    .await
-                    .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })??;
+                let read: Result<_> = match handle.await {
+                    Ok(read) => read.map_err(Into::into),
+                    Err(error) => Err(error.into()),
+                };
+                let block = match read {
+                    Ok(block) => block,
+                    Err(error) => {
+                        // Keep the blocks already read, so a source that fails now and
+                        // then still makes progress.
+                        self.journal.append_blocks(&pending_commit)?;
+                        return Err(error);
+                    }
+                };
                 pending_commit.push(block);
                 if pending_commit.len() >= COMMIT_BATCH {
                     self.journal.append_blocks(&pending_commit)?;
@@ -541,6 +551,42 @@ mod tests {
         let held = files(&dir);
         assert!(EnhanceJournal::open(root.path()).is_err());
         assert_eq!(files(&dir), held, "an unsupported journal stays as it was");
+    }
+
+    /// A read that fails partway keeps the blocks before it, and the next pass carries on
+    /// from there.
+    #[tokio::test]
+    async fn a_failed_read_keeps_the_blocks_already_read() {
+        use zakura_server_chain::testing::{cookie, funding, serve_chain, SharedChain};
+        let root = tempfile::tempdir().unwrap();
+        let first = enhance_shared::ACTIVATION_HEIGHT;
+        let chain = SharedChain::default();
+        for height in [first, first + 1] {
+            chain
+                .lock()
+                .unwrap()
+                .push_block(height, &[funding(height as u8, &[1])], height as u8);
+        }
+        let (url, node) = serve_chain(chain.clone()).await;
+        let rpc = ZakuraClient::from_cookie_file(&url, cookie(root.path())).unwrap();
+        let (mut ingestion, _pending) = EnhanceIngestion::new(
+            EnhanceJournal::open(root.path()).unwrap(),
+            EnhancePublisher::open(&root.path().join("publication"), rpc.clone()).unwrap(),
+            CanonicalSource {
+                rpc,
+                prevouts: std::sync::Arc::new(Prevouts::new(16)),
+            },
+        );
+        let error = ingestion.ingest(first, first + 2).await.unwrap_err();
+        assert!(error.to_string().contains("out of range"), "{error}");
+        assert_eq!(ingestion.committed().unwrap().height, first + 1);
+        chain
+            .lock()
+            .unwrap()
+            .push_block(first + 2, &[funding(3, &[1])], 3);
+        ingestion.ingest(first + 2, first + 2).await.unwrap();
+        assert_eq!(ingestion.committed().unwrap().height, first + 2);
+        node.abort();
     }
 
     #[test]
