@@ -1,5 +1,5 @@
 //! Real HTTP boundary integration tests for Ironwood PKI Registry (`/registry/v1`) and
-//! Payment Discovery PIR (`/discovery/v1`, `ironwood-discovery-pir/v1`, bucket-row
+//! Payment Discovery PIR (`/discovery/v1`, `ironwood-discovery-pir/v2`, bucket-row
 //! segments) mounted inside `pir-query-server`.
 
 #[path = "../support/status_tls.rs"]
