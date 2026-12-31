@@ -452,7 +452,7 @@ pub fn publish_until(
 
     let map = transparent_filter::ShardMap {
         genesis_hash: store.genesis_hash().to_string(),
-        network: transparent_filter::NETWORK.to_string(),
+        network: crate::network_name(store.genesis_hash()).to_string(),
         profile: cli.range_profile.clone(),
         range_envelope_version: transparent_filter::RANGE_ENVELOPE_VERSION,
         start_height: first,
@@ -514,7 +514,7 @@ pub fn publish_until(
             "tool_sha": cli.source_sha,
             "data_dir": cli.data_dir,
             "output": cli.output,
-            "network": transparent_filter::NETWORK,
+            "network": map.network,
             "genesis_hash": store.genesis_hash(),
             "shard_schema": SCHEMA,
             "journal": {
@@ -660,7 +660,7 @@ fn publish_directory(
         schema: SCHEMA.to_string(),
         profile: cli.range_profile.clone(),
         geometry: geometry.name.to_string(),
-        network: transparent_filter::NETWORK.to_string(),
+        network: crate::network_name(store.genesis_hash()).to_string(),
         genesis_hash: store.genesis_hash().to_string(),
         shard_id: built.shard_id,
         start_height: built.start_height,
@@ -1001,7 +1001,7 @@ impl ValidatePrevious for transparent_filter::ShardMap {
         self.validate_supported()?;
         if self.genesis_hash != store.genesis_hash()
             || self.start_height != store.start_height()
-            || self.network != transparent_filter::NETWORK
+            || self.network != crate::network_name(store.genesis_hash())
             || self.profile != range_profile
         {
             return Err("previous publication identity mismatch".into());
@@ -1076,6 +1076,31 @@ mod tests {
             .unwrap();
         store.commit().unwrap();
     }
+    #[test]
+    fn a_publication_carries_the_network_of_its_journal() {
+        let root = tempfile::tempdir().unwrap();
+        let zero = BlockHash::from_internal_bytes([0; 32]);
+        let testnet = zakura_server_chain::Network::Testnet.genesis_hash();
+        for (genesis, network) in [
+            (zakura_server_chain::hash::display(&testnet), "test"),
+            (transparent_filter::MAINNET_GENESIS_DISPLAY.into(), "main"),
+        ] {
+            let mut journal = EventStore::open(root.path().join(network), &genesis, 0).unwrap();
+            for h in 0..4 {
+                block(&mut journal, h, h as u8 + 1);
+            }
+            let first = root.path().join(format!("{network}-first"));
+            let publish = |output: &Path, previous: Option<&Path>, journal: &EventStore| {
+                let policy = DecoupledPolicy::for_geometry;
+                publish_with(&options(output, previous), journal, zero, &policy).unwrap()
+            };
+            assert_eq!(publish(&first, None, &journal).network, network);
+            block(&mut journal, 4, 9);
+            let next = root.path().join(format!("{network}-next"));
+            assert_eq!(publish(&next, Some(&first), &journal).network, network);
+        }
+    }
+
     #[test]
     #[cfg(feature = "qualification-tests")]
     fn incremental_extension_reuses_sealed_prefix_and_matches_full_tables() {
