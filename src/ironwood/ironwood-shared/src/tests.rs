@@ -1823,3 +1823,88 @@ fn common_frozen_tag_vectors_and_16b_lookup_pir_roundtrip() {
         .unwrap();
     assert_eq!(spill_verified, vec![genuine_chan]);
 }
+
+/// Wallets test against this exact map. If it changes, they can't read the tables, so raise the
+/// protocol version and give them the new one.
+#[cfg(feature = "native-reinspiring")]
+#[test]
+fn discovery_tables_are_the_ones_that_wallets_test_against() {
+    let genesis = [5; 32];
+    let backend = crate::pir::NativeP8Backend::discovery(genesis);
+    let outputs: Vec<DiscoveryEntry> = (0..2_103u32)
+        .map(|n| {
+            let bytes = |n: u32| -> Vec<u8> {
+                (0..59u32)
+                    .flat_map(|part| sha256_bytes(&[n.to_le_bytes(), part.to_le_bytes()].concat()))
+                    .take(DISCOVERY_ENTRY_BYTES as usize)
+                    .collect()
+            };
+            let mut entry = DiscoveryEntry::decode(&bytes(n).try_into().unwrap());
+            if n < 6 {
+                // Two more than a table takes for one lookup.
+                let mut tag = *entry.tag.as_bytes();
+                tag[..16].copy_from_slice(&bytes(0)[KEM_CIPHERTEXT_BYTES as usize..][..16]);
+                entry.tag = DiscoveryTag::from_bytes(tag);
+            }
+            (entry.height, entry.tx_index) = (100 + n / 21, 1 + n % 21);
+            (entry.action_index, entry.action_pos) = (0, n.into());
+            entry
+        })
+        .collect();
+    // The first span is full and needs two buckets.
+    let epochs = [
+        (0, 100, 199, &outputs[..2_100]),
+        (1, 200, 201, &outputs[2_100..]),
+    ]
+    .map(|(id, start, end, entries)| {
+        let built = build_discovery_scope_tables(&genesis, id, entries).unwrap();
+        let tables = built.segments.iter().map(|table| {
+            let prepared = backend
+                .prepare_discovery_table(&table.rows, &table.row_counts)
+                .unwrap();
+            DiscoverySegmentDescriptor::new(
+                &genesis,
+                id,
+                table.bucket,
+                table.segment,
+                table.seed,
+                table.entries_count,
+                table.rows_sha256,
+                prepared.public_sha256,
+            )
+            .unwrap()
+        });
+        DiscoveryEpochDescriptor::new(
+            &genesis,
+            id,
+            start,
+            end,
+            201,
+            entries.len() as u32,
+            built.pir_entries_count,
+            built.spill_entries.len() as u32,
+            built.spill_sha256,
+            built.n_buckets,
+            built.scope_seed,
+            tables.collect(),
+        )
+        .unwrap()
+    });
+    let map = DiscoveryMapDocument::new(DiscoveryMapDocumentParams {
+        genesis_hash: genesis,
+        activation_height: 100,
+        anchor_height: 201,
+        anchor_hash: [6; 32],
+        total_entries_count: outputs.len() as u64,
+        running_hash: [7; 32],
+        epochs: epochs.into(),
+    })
+    .unwrap();
+    let (json, digest) = map.to_canonical_json_with_sha256().unwrap();
+    assert_eq!(
+        hex::encode(digest),
+        "ff80ce817bacbbaf2623b469fff464af2381b0ddbefb42e2ae4824ba9d6899cc",
+        "{}",
+        String::from_utf8(json).unwrap()
+    );
+}
