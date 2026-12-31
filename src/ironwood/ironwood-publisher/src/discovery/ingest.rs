@@ -41,7 +41,7 @@ impl DiscoveryPublisher {
             let planned = actions
                 .iter()
                 .filter(|action| match parse_discovery_action(action.opaque_bytes) {
-                    DiscoveryActionOutcome::Valid(payload) => !payload.tag().is_zero(),
+                    DiscoveryActionOutcome::Valid(_) => height > 0,
                     DiscoveryActionOutcome::Ignored => false,
                 })
                 .count() as u64;

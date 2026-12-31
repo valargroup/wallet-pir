@@ -1,5 +1,5 @@
 //! Single-owner NU9 Payment Discovery PIR publisher engine (`/discovery/v1`,
-//! `ironwood-discovery-pir/v1`): construction, read-only queries, catch-up gating, and
+//! `ironwood-discovery-pir/v2`): construction, read-only queries, catch-up gating, and
 //! `4k8` bucket-row segment assembly.
 
 use ironwood_shared::{DiscoveryEntry, DiscoveryEpochDescriptor, TableState};

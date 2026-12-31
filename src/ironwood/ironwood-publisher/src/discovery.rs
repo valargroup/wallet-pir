@@ -1,5 +1,5 @@
 //! Ironwood Payment Discovery PIR publisher engine (`/discovery/v1`,
-//! `ironwood-discovery-pir/v1`, `4k8` bucket-row segment tables).
+//! `ironwood-discovery-pir/v2`, `4k8` bucket-row segment tables).
 
 mod engine;
 mod finality_ring;
