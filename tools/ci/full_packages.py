@@ -75,7 +75,7 @@ def commands(group, groups, lint=False, compile_only=False):
             'pir-query-server/enhance', 'pir-query-server/status', 'pir-query-server/receiver', 'pir-query-server/ironwood',
             'pir-query-server/transparent-history', 'pir-query-server/transparent-detail',
             'pir-query-server/native-reinspiring'],
-        'shared': ['pir-control/admission'],
+        'shared': ['pir-control/admission', 'ironwood-publisher/chain'],
         'transparent': TRANSPARENT,
     }.get(group, []) + qualification_features([*names, *(TRANSPARENT_HOSTS if group == 'transparent' else [])])
     if group == 'transparent':

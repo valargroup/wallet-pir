@@ -1266,13 +1266,15 @@ async fn remote_sync_handles_empty_registry_and_converges_across_download_budget
     }
     assert!(converged, "budgeted remote sync failed to converge");
     assert!(reg_host.is_ready());
-    let counts = obj_fetches.lock().unwrap();
-    for digest in &cached_after_pass1 {
-        assert_eq!(
-            counts.get(digest).copied(),
-            Some(1),
-            "cached digest {digest} was re-downloaded across passes"
-        );
+    {
+        let counts = obj_fetches.lock().unwrap();
+        for digest in &cached_after_pass1 {
+            assert_eq!(
+                counts.get(digest).copied(),
+                Some(1),
+                "cached digest {digest} was re-downloaded across passes"
+            );
+        }
     }
     let cache_leftovers: Vec<_> = std::fs::read_dir(qs_reg.path().join("sync-cache"))
         .unwrap()
@@ -1283,4 +1285,26 @@ async fn remote_sync_handles_empty_registry_and_converges_across_download_budget
         cache_leftovers.is_empty(),
         "staging cache should be drained after activation"
     );
+
+    // Uncertain commit reconciliation clears the cached ETag so an A -> B -> A catch-up gate
+    // revert is not skipped by a stale 304 Not Modified.
+    let state_a_bytes = std::fs::read(pub_reg.path().join("state.json")).unwrap();
+    let mut state_b: ironwood_shared::store::PublicationRingState =
+        serde_json::from_slice(&state_a_bytes).unwrap();
+    state_b.registry_catching_up = true;
+    std::fs::write(
+        qs_reg.path().join("state.json"),
+        serde_json::to_vec(&state_b).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        pub_reg.path().join("state.json"),
+        serde_json::to_vec(&ironwood_shared::store::PublicationRingState::default()).unwrap(),
+    )
+    .unwrap();
+    assert!(budgeted_sync.sync_once(&reg_host).await.is_err());
+    assert!(!reg_host.is_ready());
+    std::fs::write(pub_reg.path().join("state.json"), &state_a_bytes).unwrap();
+    assert!(budgeted_sync.sync_once(&reg_host).await.unwrap());
+    assert!(reg_host.is_ready());
 }

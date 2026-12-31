@@ -345,8 +345,10 @@ impl IronwoodRemoteSync {
         let changed = match apply_result {
             Ok(changed) => changed,
             Err(err) => {
-                // Reconcile against durable `state.json` before deleting anything so an uncertain
-                // post-persist error never removes objects referenced by a committed manifest.
+                // Reconcile against durable `state.json` and drop the cached ETag before deleting
+                // anything so an uncertain post-persist error never removes committed objects or
+                // leaves conditional requests returning a stale 304.
+                self.last_etag = None;
                 reconcile_failed_apply(host, &root, &installed_refs);
                 return Err(err.into());
             }
