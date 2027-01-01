@@ -151,12 +151,6 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
         .filter(|key| !key.is_empty());
     let _lock = pir_pipeline::service::lock(&args.data_dir)?;
     let rpc = NodeClient::new(args.rpc_url[0].clone(), args.cookie.as_deref())?;
-    let distribution = crate::distribution::Distribution::open(
-        args.network,
-        args.data_dir.clone(),
-        rpc.clone(),
-        args.retention_seconds,
-    )?;
     let genesis = args.network.genesis_hash();
     rpc.check_network(genesis).await?;
     let boundary = blocks::boundary(&rpc, args.network, args.start_height - 1).await?;
@@ -169,6 +163,13 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
             start_position: boundary.position,
         },
         true,
+    )?;
+    // Opening this writes the network into its state, so a wrong setting must fail above.
+    let distribution = crate::distribution::Distribution::open(
+        args.network,
+        args.data_dir.clone(),
+        rpc.clone(),
+        args.retention_seconds,
     )?;
     let tip = store.tip()?;
     let publications = Publications::new(
