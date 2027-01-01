@@ -906,6 +906,51 @@ async fn per_client_query_cap_returns_429_with_retry_after() {
     drop(stream);
 }
 
+#[test]
+fn a_served_view_outlives_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, discovery) = build_engines(false);
+    let (mut publisher, ..) = publish_fixture_store(dir.path(), &registry, &discovery);
+    let serving = publisher.reloaded().unwrap();
+    let old_registry = serving.active_registry().unwrap();
+    let old_discovery = serving.active_discovery().unwrap();
+    let segment = &old_discovery.epochs[0].segments[0];
+    let (spill, _) = serving
+        .find_discovery_spill(&old_discovery.epochs[0].descriptor.spill_sha256)
+        .unwrap();
+    let files = [
+        &old_registry.map_object,
+        &old_registry.rank_index_object,
+        &old_registry.tables[0].setup_object,
+        &old_discovery.map_object,
+        &segment.setup_object,
+        spill,
+    ];
+
+    // Two more publications arrive while the server is still preparing tables.
+    for n in 1..=2u8 {
+        let height =
+            TEST_ACTIVATION + ironwood_shared::protocol::PUBLISH_INTERVAL_BLOCKS * u32::from(n);
+        let eks = [make_valid_ek(100 * u32::from(n))];
+        let tag = DiscoveryTag::from_bytes([n; 32]);
+        let entry = make_discovery_entry(tag, 1, TEST_ACTIVATION, 2, 0, 50);
+        commit_registry_fixture(&mut publisher, &registry, &eks, height);
+        commit_discovery_fixture(&mut publisher, &discovery, &[entry], height);
+    }
+
+    for file in files {
+        assert!(publisher.read_object(file).is_err(), "still on disk");
+        assert_eq!(serving.read_object(file).unwrap().len() as u64, file.bytes);
+    }
+    assert!(serving.read_active_registry_map_json().unwrap().is_some());
+    assert!(serving.read_active_discovery_map_json().unwrap().is_some());
+    let next = serving.reloaded().unwrap();
+    assert!(
+        next.read_object(files[0]).is_err(),
+        "kept after it is no longer served"
+    );
+}
+
 #[cfg(feature = "native-reinspiring")]
 #[test]
 fn host_rejects_mismatched_map_profile() {

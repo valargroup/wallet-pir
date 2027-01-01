@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pir_publication::ObjectReference;
 
@@ -105,7 +106,8 @@ impl DiscoveryPrepJob {
     }
 }
 
-/// Bounded FIFO/LRU cache for prepared PIR tables (`PIR-H4`).
+/// Bounded FIFO/LRU cache for prepared PIR tables (`PIR-H4`). Clones share the tables.
+#[derive(Clone)]
 pub(super) struct PreparedTableLru {
     max_entries: usize,
     order: VecDeque<SessionId>,
@@ -119,6 +121,10 @@ impl PreparedTableLru {
             order: VecDeque::new(),
             entries: HashMap::new(),
         }
+    }
+
+    pub(super) fn max_entries(&self) -> usize {
+        self.max_entries
     }
 
     pub(super) fn get(
@@ -168,6 +174,11 @@ pub struct IronwoodPublicationStore {
     pub(super) has_state_record: bool,
     pub(super) registry_cache: PreparedTableLru,
     pub(super) discovery_cache: PreparedTableLru,
+    /// The files of this view except the tables' rows, by digest. Filled by a reload: newer
+    /// publications delete a view's files while it may still be served.
+    small_files: HashMap<String, Arc<[u8]>>,
+    /// Whether the registry and discovery were seen catching up since [`Self::start_reload`].
+    seen_catching_up: (bool, bool),
 }
 
 impl IronwoodPublicationStore {
@@ -192,24 +203,113 @@ impl IronwoodPublicationStore {
             has_state_record,
             registry_cache: PreparedTableLru::new(cache_max_entries),
             discovery_cache: PreparedTableLru::new(cache_max_entries),
+            small_files: HashMap::new(),
+            seen_catching_up: (false, false),
         })
     }
 
     /// Reloads `state.json` and the object store retention index from disk using
     /// verify-before-swap so any corrupted or removed state leaves the prior in-memory view intact (`PIR-M4`).
     pub fn reload(&mut self) -> Result<(), StoreError> {
-        let candidate_storage = ObjectStoreHandle::open(self.storage.root().to_path_buf())?;
-        let (candidate_state, candidate_has_state): (PublicationRingState, bool) =
-            if self.has_state_record {
-                (candidate_storage.load_record_strict()?, true)
-            } else {
-                candidate_storage.load_record()?
+        *self = self.reloaded()?;
+        Ok(())
+    }
+
+    /// Returns the store as it is on disk now, sharing the tables that this one has prepared.
+    /// This one stays as it is, so it can go on serving its prepared tables while new ones are
+    /// prepared, even after its files are deleted.
+    pub fn reloaded(&self) -> Result<Self, StoreError> {
+        let storage = ObjectStoreHandle::open(self.storage.root().to_path_buf())?;
+        let (state, has_state_record): (PublicationRingState, bool) = if self.has_state_record {
+            (storage.load_record_strict()?, true)
+        } else {
+            storage.load_record()?
+        };
+        Self::verify_state(&storage, &state)?;
+        let small_files = self.load_small_files(&storage, &state)?;
+        let mut reloaded = Self {
+            storage,
+            state,
+            has_state_record,
+            registry_cache: self.registry_cache.clone(),
+            discovery_cache: self.discovery_cache.clone(),
+            small_files,
+            seen_catching_up: (false, false),
+        };
+        reloaded.prune_prepared_caches();
+        Ok(reloaded)
+    }
+
+    /// Like [`Self::reloaded`], for a view that [`Self::finish_reload`] puts in place later.
+    pub fn start_reload(&mut self) -> Result<Self, StoreError> {
+        self.seen_catching_up = (false, false);
+        self.reloaded()
+    }
+
+    /// Replaces this view with `next`. A product that was seen catching up since the reload
+    /// started stays closed, even if it is done by now: `next` may hold what a chain
+    /// reorganization has just removed. The next reload opens it again.
+    pub fn finish_reload(&mut self, mut next: Self) -> Result<(), StoreError> {
+        self.notice_catching_up()?;
+        next.state.registry_catching_up |= self.seen_catching_up.0;
+        next.state.discovery_catching_up |= self.seen_catching_up.1;
+        *self = next;
+        Ok(())
+    }
+
+    /// Reads the files of `state` except the tables' rows, sharing those this store already holds.
+    fn load_small_files(
+        &self,
+        storage: &ObjectStoreHandle,
+        state: &PublicationRingState,
+    ) -> Result<HashMap<String, Arc<[u8]>>, StoreError> {
+        let mut files = HashMap::new();
+        for reference in state.all_object_references() {
+            if reference.bytes == u64::from(TABLE_BYTES) || files.contains_key(&reference.sha256) {
+                continue;
+            }
+            let bytes = match self.small_files.get(&reference.sha256) {
+                Some(bytes) => bytes.clone(),
+                None => storage.read_retained(&reference)?.into(),
             };
-        Self::verify_state(&candidate_storage, &candidate_state)?;
-        self.storage = candidate_storage;
-        self.state = candidate_state;
-        self.has_state_record = candidate_has_state;
-        self.prune_prepared_caches();
+            files.insert(reference.sha256, bytes);
+        }
+        Ok(files)
+    }
+
+    /// Lists the tables of the active publications that `served` does not have, or all without it:
+    /// the newest first and no more than the cache holds. Tables that `served` has are left out
+    /// even when they are not prepared, or a history longer than the cache would be prepared again
+    /// and again.
+    pub fn tables_to_prepare(&self, served: Option<&Self>) -> Vec<(PirDomain, SessionId)> {
+        let registry = self
+            .active_registry()
+            .into_iter()
+            .flat_map(|publication| publication.tables.iter().rev())
+            .map(|table| table.descriptor.session_id)
+            .take(self.registry_cache.max_entries())
+            .filter(|id| served.is_none_or(|served| served.find_registry_session(*id).is_none()))
+            .map(|id| (PirDomain::Registry, id));
+        let discovery = self
+            .active_discovery()
+            .into_iter()
+            .flat_map(|publication| publication.epochs.iter().rev())
+            .flat_map(|epoch| epoch.segments.iter())
+            .map(|segment| segment.descriptor.session_id)
+            .take(self.discovery_cache.max_entries())
+            .filter(|id| served.is_none_or(|served| served.find_discovery_session(*id).is_none()))
+            .map(|id| (PirDomain::Discovery, id));
+        registry.chain(discovery).collect()
+    }
+
+    /// Stops serving a product as soon as `state.json` says that it is catching up, without
+    /// waiting for the rest of that state to be loaded. Only a reload makes it serve again.
+    pub fn notice_catching_up(&mut self) -> Result<(), StoreError> {
+        let (state, _): (PublicationRingState, bool) = self.storage.load_record()?;
+        self.seen_catching_up.0 |= state.registry_catching_up;
+        self.seen_catching_up.1 |= state.discovery_catching_up;
+        self.state.registry_catching_up |= state.registry_catching_up;
+        self.state.discovery_catching_up |= state.discovery_catching_up;
         Ok(())
     }
 
@@ -336,7 +436,10 @@ impl IronwoodPublicationStore {
 
     /// Reads and length-verifies the bytes of a retained content-addressed object.
     pub fn read_object(&self, reference: &ObjectReference) -> Result<Vec<u8>, StoreError> {
-        self.storage.read_retained(reference)
+        match self.small_files.get(&reference.sha256) {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => self.storage.read_retained(reference),
+        }
     }
 
     /// Reads raw `state.json` bytes from `root` without holding a store mutex.
