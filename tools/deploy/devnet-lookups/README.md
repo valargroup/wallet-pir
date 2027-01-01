@@ -32,5 +32,6 @@ If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publ
 2. Create the system user `receiver-devnet`. Copy both programs and this folder to `/opt/pir-devnet`, and the units to `/etc/systemd/system`. Create an empty file `unused-cookie` there, since the node wrapper handles access itself. Install `grpcio` with `pip install --target /opt/pir-devnet/lib grpcio`, and `python3-aiohttp` from the distribution.
 3. Start `pir-devnet-tls` once and copy its public root certificate, `/var/lib/pir-devnet/caddy/caddy/pki/authorities/local/root.crt`, to `/var/lib/pir-devnet/ca.crt`. Then enable and start `pir-devnet.target`.
 4. Copy `routes.caddy` to `/etc/caddy/pir-devnet-routes.caddy` and add `import /etc/caddy/pir-devnet-routes.caddy*` to the site in `/etc/caddy/recovery-public.caddy`, above its last `handle`. Installing Recovery Witness's `wallet.caddy` again removes that line.
+5. Copy `pir_status.py` to `/opt/nu9-pir-status/` and `nu9-pir-status.service` to `/etc/systemd/system/`, then restart that unit. They replace the ones that reported Recovery Witness alone. The devnet's admin page reads this report.
 
 Restarting Caddy also restarts Recovery Witness, because its unit requires Caddy. It answers 503 for up to half a minute.

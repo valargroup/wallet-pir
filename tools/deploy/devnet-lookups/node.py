@@ -76,10 +76,16 @@ async def transaction(app, txid):
 
 async def mempool(app):
     """The IDs of every waiting transaction, in display order."""
-    ids = []
-    async for reply in app["mempool"](ALL_POOLS, timeout=12):
-        ids += [value[::-1].hex() for number, value in fields(reply) if number == 2]
-    return {"result": ids}
+    for wait in (0.25, 0.5, 1, None):
+        ids = []
+        try:
+            async for reply in app["mempool"](ALL_POOLS, timeout=12):
+                ids += [value[::-1].hex() for number, value in fields(reply) if number == 2]
+            return {"result": ids}
+        except grpc.aio.AioRpcError as error:
+            if error.code() != grpc.StatusCode.UNAVAILABLE or wait is None:
+                raise
+        await asyncio.sleep(wait)
 
 
 async def relay(app, call):
