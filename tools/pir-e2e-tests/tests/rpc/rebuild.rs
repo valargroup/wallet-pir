@@ -352,7 +352,7 @@ async fn rebuild_resumes_and_coordinator_adopts_only_fee_repairs() {
             c.getblocks
         );
         assert!(c.getblocks.contains(&(H + 2, 0)) && c.getblocks.contains(&(H + 3, 0)));
-        assert_eq!(c.getblocks.iter().filter(|(_, v)| *v == 2).count(), 1);
+        assert_eq!(c.getblocks.iter().filter(|(_, v)| *v == 1).count(), 1);
     }
     assert_eq!(staged_receipt.height, H + 3);
     assert_eq!(staged_receipt.block_hash, hashes[3]);
