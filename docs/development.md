@@ -92,21 +92,25 @@ and the stable fast compile links library tests in a separate command that names
 only those libraries. `--lib` would otherwise still build the empty harnesses.
 The hint command keeps `--lib` beside its own targets so the wallet client stays
 warm. The fixtures command names only the Transparent publisher library. Recovery
-witness packages stay off the stable command. The recovery follow target,
-publisher fixtures and the hint command compile in a separate target directory
-so their feature sets cannot rebuild the warm closure. A shared diff that
+witness packages stay off the stable command. The recovery follow target and
+publisher fixtures compile in a separate target directory, and the hint
+command compiles in its own target directory, so their feature sets cannot
+rebuild the warm closure. A shared diff that
 selects one recovery package still compiles that same recovery command; only
 the selected recovery tests run. Those side compiles
-overlap the stable commands. Recovery keeps two build jobs; fixtures and the
-hint command keep four. Fixtures compile before recovery on that side
-target, so the fixtures feature set stays warm. After a lockfile change the
-stable commands rebuild first, then recovery, fixtures and the hint
-command compile in that warm directory. Their executables move to the
-side target and the stable artifacts are restored, so those commands
-reuse the rebuilt third-party crates. The publisher host, the
+overlap the stable commands and each other. Recovery keeps two build jobs,
+fixtures keep four, and the hint command keeps two. Fixtures compile before
+recovery on that side target, so the fixtures feature set stays warm. After a
+lockfile change the stable commands rebuild first, then recovery, fixtures
+and the hint command compile in that warm directory. Their executables move
+to the matching side target and the stable artifacts are restored, so those
+commands reuse the rebuilt third-party crates. The publisher host, the
 end-to-end test package, the Transparent publisher fixture harness and the
 other large fast libraries that a workspace rebuild still compiles use
-the same fast compile profile as the query host.
+the same fast compile profile as the query host. The Enhance runtime
+library keeps release optimization and uses the same wider codegen-unit
+split, so its rebuild stays inside the warm job and its cases stay inside
+the unchanged deadline.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,
 identity and fault matrices exercise one native column instance with the real
@@ -127,7 +131,8 @@ heavy chain instead of finishing the pool.
 Status cases that prepare a generation stay together in one process and share
 prepared material and exported object bytes across publication identities.
 Authority and polling cases do not build that database, so they run as a
-separate light program. Each publisher still has its own object map, and each
+separate light program. Receiver cases on the query host serve lazily and
+run in that same light pool beside the heavy chain. Each publisher still has its own object map, and each
 consumer downloads into its own writable cache. On the 8-core fast runner the
 prepared process is one of the three pool programs and the light process
 overlaps Enhance. Smaller hosts run both status processes alone, before the

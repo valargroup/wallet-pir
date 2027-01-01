@@ -135,16 +135,18 @@ class FastBuildTests(unittest.TestCase):
         light = {'status::sync::tests::status_polling_reserves_time_for_a_fresh_handover',
                  'status::admission::tests::bounded_queue_cancellation_timeout_and_recovery'}
         other = {f'transparent::case_{index}' for index in range(4)}
+        receiver = {'receiver::tests::https_authority_controls_real_wallet_queries_and_restart'}
         program = dict(package='pir-query-server', integration=False, exclusive=False,
-                       args=[], heavy=True, case_count=len(prepared | light | other))
-        parts = fast_build.bounded_programs(program, prepared | light | other)
-        self.assertEqual(len(parts), 3)
+                       args=[], heavy=True, case_count=len(prepared | light | other | receiver))
+        parts = fast_build.bounded_programs(program, prepared | light | other | receiver)
+        self.assertEqual(len(parts), 4)
         by_heavy = {}
         for part in parts:
             by_heavy.setdefault(part['heavy'], set()).update(part['args'][1:])
         self.assertEqual(by_heavy[True], other | prepared)
-        self.assertEqual(by_heavy[False], light)
-        self.assertEqual(sum(part['case_count'] for part in parts), len(prepared | light | other))
+        self.assertEqual(by_heavy[False], light | receiver)
+        self.assertEqual(sum(part['case_count'] for part in parts),
+                         len(prepared | light | other | receiver))
 
     def test_cgroup_quota_bounds_available_cpus(self):
         root = Path(self.directory.name) / 'cgroup'
@@ -731,11 +733,17 @@ class FastBuildTests(unittest.TestCase):
         side_prints = side / 'release-fast' / '.fingerprint'
         side_prints.mkdir(parents=True)
         (side_prints / 'unit').write_text('stale-side')
+        hint = root / 'target-hint'
+        hint.mkdir()
         env = {'CARGO_TARGET_DIR': str(stable)}
+        self.assertEqual(fast_build.hint_target_dir(env), hint)
         self.assertFalse(fast_build.side_lock_stale(env))
         fast_build.write_side_lock_stamp(env)
         self.assertFalse(fast_build.side_lock_stale(env))
         (side / fast_build.LOCK_STAMP).write_text('0' * 64 + '\n')
+        self.assertTrue(fast_build.side_lock_stale(env))
+        fast_build.write_side_lock_stamp(env)
+        (hint / fast_build.LOCK_STAMP).write_text('0' * 64 + '\n')
         self.assertTrue(fast_build.side_lock_stale(env))
         snapshot = root / 'target-stable-snapshot'
         fast_build.snapshot_target(stable, snapshot)

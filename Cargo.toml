@@ -190,3 +190,10 @@ incremental = false
 opt-level = 1
 codegen-units = 256
 incremental = false
+
+# The Enhance runtime library is rebuilt by both the stable command and the
+# hint command. More codegen units keep that rebuild inside the warm job;
+# the runtime cases stay inside the unchanged per-case deadline.
+[profile.release-fast.package.enhance-shared]
+codegen-units = 256
+incremental = false
