@@ -38,7 +38,7 @@ If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publ
      --bin pir-publisher --bin pir-query-server
    ```
 
-2. Create the system user `receiver-devnet`. Copy both programs and this folder to `/opt/pir-devnet`, and the units to `/etc/systemd/system`. Create an empty file `unused-cookie` there, since the node wrapper handles access itself. Install `grpcio` with `pip install --target /opt/pir-devnet/lib grpcio`, and `python3-aiohttp` from the distribution.
+2. Create the system user `receiver-devnet`. Copy both programs and this folder to `/opt/pir-devnet`, and the units to `/etc/systemd/system`. Create a file `unused-cookie` there that holds `unused:unused`. The publishers need one to start, but the node wrapper handles access itself. Install `grpcio` with `pip install --target /opt/pir-devnet/lib grpcio`, and `python3-aiohttp` from the distribution.
 3. Start `pir-devnet-tls` once and copy its public root certificate, `/var/lib/pir-devnet/caddy/caddy/pki/authorities/local/root.crt`, to `/var/lib/pir-devnet/ca.crt`. Then enable and start `pir-devnet.target`.
 4. Build transparent's starting data as `receiver-devnet` before starting its units. `$T` is `/var/lib/pir-devnet/transparent`. Use the installed program for all three, and check that `shards.json` names the network `test`, since wallets refuse anything else.
 
