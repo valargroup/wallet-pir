@@ -7,6 +7,7 @@
       "listen": "127.0.0.1:19467",
       "shard_dir": "/var/lib/pir-devnet/query/history",
       "cache_bytes": 12884901888,
+      "full_holdings": true,
       "publisher": "https://127.0.0.1:19453",
       "publisher_ca": "/var/lib/pir-devnet/ca.crt",
       "publisher_network": "test",
