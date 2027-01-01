@@ -1836,6 +1836,9 @@ fn integrity_never_passes_a_file_replaced_while_it_is_read() {
         .unwrap();
 }
 
+/// Fast already refuses a runtime whose listed digest names corrupt bytes
+/// and refuses restore of missing, truncated or linked runtimes.
+#[cfg(feature = "qualification-tests")]
 #[test]
 fn correctness_checks_only_the_inodes_integrity_verified() {
     use transparent_shared::publication::CorrectnessError;

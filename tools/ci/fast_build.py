@@ -25,9 +25,10 @@ stable commands: the two Cargo writers use different target directories, and
 recovery keeps two build jobs and the fixture and hint commands keep four,
 so the pair stays inside the fast runner's memory cap. Fixtures compile
 before recovery on that side target, so the fixtures feature set stays warm.
-A lockfile change rebuilds the stable graph first, then replaces the side
-target with those artifacts so recovery, fixtures and the hint command do
-not compile the same third-party crates again.
+A lockfile change rebuilds the stable graph first, then compiles recovery,
+fixtures and the hint command in that warm directory. Their executables
+move to the side target and the stable artifacts are restored, so those
+commands reuse the rebuilt third-party crates.
 Receiver, status, and
 RocksDB chain-node targets stay in qualification.
 The Enhance and Transparent reader targets stay on this command: dropping
@@ -194,18 +195,31 @@ def pool_flags(name, kinds, identity):
     return before and not lead, lead
 
 
+# These light libraries finish the shared pool after the heavy chain.
+# Starting them beside that chain keeps their wall time off the tail.
+LONG_LIGHT_PACKAGES = frozenset({
+    'receiver-indexer',
+    'transparent-shared',
+    'receiver-pir-server',
+    'recovery-witness-shared',
+})
+
+
 def program_order(program):
     """Sort key for the shared pool.
 
     Lead programs take the light slots beside the first heavy program.
     The transparent publisher still precedes other HTTP programs and units.
+    Long light libraries start before shorter unit programs so they overlap
+    the heavy chain instead of finishing the pool.
     """
     if program.get('lead'):
-        return (0, -program.get('case_count', 0))
+        return (0, 0, -program.get('case_count', 0))
     publisher = (program.get('package') == 'transparent-publisher'
                  and not program.get('integration') and program.get('case_count', 0) > 0)
     group = 1 if publisher else 2 if program.get('integration') else 3
-    return (group, -program.get('case_count', 0))
+    late = 0 if program.get('package') in LONG_LIGHT_PACKAGES else 1
+    return (group, late, -program.get('case_count', 0))
 
 
 def runtime_runs_alone(name, kinds):
@@ -598,15 +612,44 @@ def prepare_recovery_target(environment=None):
     return destination
 
 
-def refresh_recovery_target(environment=None):
-    """Replace the side target with the stable artifacts rebuilt for this lockfile."""
+def stable_target_dir(environment=None):
     env = os.environ if environment is None else environment
-    destination = recovery_target_dir(env)
-    if destination.is_symlink():
-        raise ValueError(f'recovery target must be a real directory: {destination}')
+    return Path(env.get('CARGO_TARGET_DIR', ROOT / 'target'))
+
+
+def snapshot_target(source, destination):
+    """Copy one Cargo target directory, replacing any previous snapshot."""
+    source = Path(source)
+    destination = Path(destination)
+    if destination.is_symlink() or source.is_symlink():
+        raise ValueError(f'Cargo target snapshot must be a real directory: {source} -> {destination}')
     if destination.exists():
         shutil.rmtree(destination)
-    return prepare_recovery_target(env)
+    if source.is_dir():
+        shutil.copytree(source, destination, symlinks=True)
+    else:
+        destination.mkdir(parents=True, exist_ok=True)
+    return destination
+
+
+def restore_target(snapshot, destination):
+    """Put a previously snapshotted Cargo target back in place."""
+    return snapshot_target(snapshot, destination)
+
+
+def relocate_executables(artifacts, source, destination):
+    """Point collected test binaries at the directory that will keep them."""
+    source = str(Path(source))
+    destination = str(Path(destination))
+    relocated = []
+    for artifact in artifacts:
+        item = dict(artifact)
+        executable = item.get('executable')
+        prefix = source + os.sep
+        if executable and executable.startswith(prefix):
+            item['executable'] = destination + executable[len(source):]
+        relocated.append(item)
+    return relocated
 
 
 def preserve_query_server():
@@ -909,8 +952,25 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                 artifact['command_index'] = index
             artifacts.extend(batch)
         if refresh_side:
-            side_dir = refresh_recovery_target(env)
-            artifacts.extend(compile_side(dict(env, CARGO_TARGET_DIR=str(side_dir))) or [])
+            # Compile the side commands in the warm stable directory, keep
+            # those executables on the side target, then restore the stable
+            # artifacts for this run and the next one.
+            stable = stable_target_dir(env)
+            snapshot = stable.parent / f'{stable.name}-stable-snapshot'
+            snapshot_target(stable, snapshot)
+            try:
+                side_artifacts = compile_side(env) or []
+                side_dir = recovery_target_dir(env)
+                if side_dir.is_symlink():
+                    raise ValueError(f'recovery target must be a real directory: {side_dir}')
+                snapshot_target(stable, side_dir)
+                incremental = side_dir / 'release-fast' / 'incremental'
+                if incremental.is_dir() and not incremental.is_symlink():
+                    shutil.rmtree(incremental)
+                artifacts.extend(relocate_executables(side_artifacts, stable, side_dir))
+            finally:
+                restore_target(snapshot, stable)
+                shutil.rmtree(snapshot, ignore_errors=True)
         elif side_future is not None:
             artifacts.extend(side_future.result() or [])
             side_future = None
