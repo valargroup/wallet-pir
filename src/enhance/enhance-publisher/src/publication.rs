@@ -62,6 +62,18 @@ pub(crate) fn construct_publication(
     root: &Path,
     coverage: Coverage,
     epochs: &BTreeMap<u64, String>,
+    read: impl FnMut(u64, usize) -> Result<Vec<u8>, String>,
+    stop: Stop,
+) -> Result<Inventory, String> {
+    construct_publication_for_network(root, enhance_shared::NETWORK, coverage, epochs, read, stop)
+}
+
+/// Builds the inventory of `coverage` for `network`; see [`construct_publication`].
+pub(crate) fn construct_publication_for_network(
+    root: &Path,
+    network: &str,
+    coverage: Coverage,
+    epochs: &BTreeMap<u64, String>,
     mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, String>,
     stop: Stop,
 ) -> Result<Inventory, String> {
@@ -71,7 +83,7 @@ pub(crate) fn construct_publication(
     let domains = preparation::prepare_domains(root, &objects, &coverage, epochs, &mut read, stop)?;
     let inventory = Inventory {
         version: VERSION,
-        network: "main".into(),
+        network: network.into(),
         profile: PROTOCOL_REVISION.into(),
         coverage,
         domains,

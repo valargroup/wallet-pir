@@ -37,11 +37,13 @@ pub struct EnhanceAction {
 }
 
 /// One block's Enhance actions in block order and the node's Ironwood tree size
-/// after it (zero before activation). The hash is in protocol byte order.
+/// after it (zero before activation). The hashes are in protocol byte order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnhanceBlock {
     pub height: u64,
     pub hash: [u8; 32],
+    /// The hash of the block before it.
+    pub parent: [u8; 32],
     pub actions: Vec<EnhanceAction>,
     pub tree_size: u64,
 }
@@ -125,7 +127,7 @@ mod rpc {
 
         /// Read by block identity when another read already selected that block.
         async fn tree_size_at(&self, block: String, height: u64) -> Result<u64, NodeError> {
-            let block: VerboseBlock = self.call("getblock", json!([block, 2])).await?;
+            let block: VerboseBlock = self.call("getblock", json!([block, 1])).await?;
             block
                 .trees
                 .ironwood
@@ -135,7 +137,6 @@ mod rpc {
 
         /// A mainnet block's Enhance actions and the Ironwood tree size after that
         /// same block, read by hash so a height reorg cannot mix two blocks.
-        /// This method uses mainnet activation rules; Testnet backfill is unsupported.
         ///
         /// Fails, rather than publishing an absent or partial fee, when a spent
         /// output cannot be resolved; the caller retries the block later.
@@ -144,8 +145,25 @@ mod rpc {
             height: u64,
             prevouts: &Prevouts,
         ) -> Result<EnhanceBlock, NodeError> {
-            let (hash, actions) = self.enhance_actions(height, prevouts).await?;
-            let tree_size = if height >= u64::from(Network::Mainnet.ironwood_activation()) {
+            self.enhance_block_for_network(Network::Mainnet, height, prevouts)
+                .await
+        }
+
+        /// A `network` block's Enhance actions and the Ironwood tree size after that
+        /// same block, read by hash so a height reorg cannot mix two blocks.
+        ///
+        /// Fails, rather than publishing an absent or partial fee, when a spent
+        /// output cannot be resolved; the caller retries the block later.
+        pub async fn enhance_block_for_network(
+            &self,
+            network: Network,
+            height: u64,
+            prevouts: &Prevouts,
+        ) -> Result<EnhanceBlock, NodeError> {
+            let block = self.block_at(height).await?;
+            let hash = block.hash().0;
+            let actions = self.block_actions(&block, prevouts).await?;
+            let tree_size = if height >= u64::from(network.ironwood_activation()) {
                 self.tree_size_at(crate::hash::display(&hash), height)
                     .await?
             } else {
@@ -154,6 +172,7 @@ mod rpc {
             Ok(EnhanceBlock {
                 height,
                 hash,
+                parent: block.header.previous_block_hash.0,
                 actions,
                 tree_size,
             })
@@ -166,19 +185,25 @@ mod rpc {
             height: u64,
             prevouts: &Prevouts,
         ) -> Result<([u8; 32], Vec<EnhanceAction>), NodeError> {
-            let raw = self.raw_block(height.to_string()).await?;
-            let block = Block::from_exact_bytes(&raw)
-                .map_err(|error| NodeError::Block(error.to_string()))?;
+            let block = self.block_at(height).await?;
             let actions = self.block_actions(&block, prevouts).await?;
             Ok((block.hash().0, actions))
         }
 
-        /// Actions of every Ironwood action in block order.
+        /// The node's current block at `height`.
+        async fn block_at(&self, height: u64) -> Result<Block, NodeError> {
+            let raw = self.raw_block(height.to_string()).await?;
+            Block::from_exact_bytes(&raw).map_err(|error| NodeError::Block(error.to_string()))
+        }
+
+        /// Actions of every Ironwood note in block order (ordinary Actions, then
+        /// v7 PQ-shielded JoinSplit outputs).
         ///
         /// Spent outputs are resolved only for non-coinbase transactions with
-        /// Ironwood actions and transparent inputs: from this block, then the
-        /// cross-block cache, then batches of up to 256 missing
-        /// transactions. A block without such a transaction issues no extra RPC.
+        /// Ironwood notes and transparent inputs without an explicit v7 fee:
+        /// from this block, then the cross-block cache, then batches of up to
+        /// 256 missing transactions. A block without such a transaction issues
+        /// no extra RPC.
         async fn block_actions(
             &self,
             block: &Block,
@@ -187,7 +212,7 @@ mod rpc {
             let wanted: Vec<OutPoint> = block
                 .transactions
                 .iter()
-                .filter(|tx| tx.ironwood_actions().next().is_some() && fee::needs_prevouts(tx))
+                .filter(|tx| tx.ironwood_note_count() > 0 && fee::needs_prevouts(tx))
                 .flat_map(|tx| tx.inputs().iter().filter_map(Input::outpoint))
                 .collect();
             let mut values: HashMap<OutPoint, Amount> = HashMap::new();
@@ -305,20 +330,26 @@ pub fn raw_transaction_actions(
     transaction_actions(&transaction, &utxos)
 }
 
-/// One action per Ironwood action, with the transaction's exact fee.
+/// One Enhance action per Ironwood note in commitment-tree order (ordinary
+/// Actions first, then v7 PQ-shielded JoinSplit outputs), with the
+/// transaction's exact fee.
 ///
-/// `utxos` must hold every output a non-coinbase transaction spends.
-/// Transactions without Ironwood actions yield none.
+/// `utxos` must hold every output a non-coinbase transaction spends when the
+/// transaction does not carry an explicit v7 fee. Transactions without
+/// Ironwood notes yield none.
+///
+/// In the v7 `pq_shielded` wire format (Bundle Type 4 variant 3), value
+/// conservation is proven per-JoinSplit against `value_balance` rather than
+/// per-output Pedersen commitments, so `IronwoodOutput` legitimately carries
+/// no `cv_net`. Those outputs emit `cv_net = [0; 32]` alongside their real
+/// `enc_ciphertext[52..]`, `out_ciphertext`, and canonical transaction
+/// metadata, while malformed JoinSplit wire encodings remain rejected during
+/// transaction decoding.
 fn transaction_actions(
     transaction: &Transaction,
     utxos: &HashMap<OutPoint, Utxo>,
 ) -> Result<Vec<EnhanceAction>, NodeError> {
-    if transaction.ironwood_joinsplit().next().is_some() {
-        return Err(NodeError::Block(
-            "Ironwood JoinSplit notes have no Enhance value commitment".into(),
-        ));
-    }
-    if transaction.ironwood_actions().next().is_none() {
+    if transaction.ironwood_note_count() == 0 {
         return Ok(Vec::new());
     }
     let has_transparent_inputs = transaction.has_transparent_inputs();
@@ -326,11 +357,11 @@ fn transaction_actions(
     // Derive metadata from canonical transaction data, never from a fee estimate.
     let fee_zatoshis = fee::transaction_fee(transaction, utxos)
         .map_err(|error| NodeError::Fee(transaction.hash().to_string(), error))?;
-    // For Ironwood's v6 format, None from this accessor means encoded zero.
+    // For Ironwood's v6/v7 format, None from this accessor means encoded zero.
     let expiry_height = transaction.expiry_height().map_or(0, |height| height.0);
-    Ok(transaction
-        .ironwood_actions()
-        .map(|action| EnhanceAction {
+    let mut actions = Vec::with_capacity(transaction.ironwood_note_count());
+    actions.extend(transaction.ironwood_actions().map(|action| {
+        EnhanceAction {
             enc_ciphertext_suffix: action.enc_ciphertext[52..]
                 .try_into()
                 .expect("fixed ciphertext suffix"),
@@ -340,8 +371,22 @@ fn transaction_actions(
             has_transparent_outputs,
             expiry_height,
             fee_zatoshis,
-        })
-        .collect())
+        }
+    }));
+    actions.extend(transaction.ironwood_joinsplit().map(|note| {
+        EnhanceAction {
+            enc_ciphertext_suffix: note.enc_ciphertext[52..]
+                .try_into()
+                .expect("fixed ciphertext suffix"),
+            cv_net: [0u8; 32],
+            out_ciphertext: note.out_ciphertext,
+            has_transparent_inputs,
+            has_transparent_outputs,
+            expiry_height,
+            fee_zatoshis,
+        }
+    }));
+    Ok(actions)
 }
 
 #[cfg(feature = "rpc")]

@@ -59,37 +59,60 @@ impl EnhanceJournal {
     }
 
     pub fn append_block(&mut self, block: &CanonicalBlock) -> Result<(), IngestError> {
+        self.append_blocks(std::slice::from_ref(block))
+    }
+
+    /// Appends a contiguous slice of canonical blocks in one atomic manifest
+    /// commit, preserving all tree-size continuity invariants. Commits nothing when a
+    /// block isn't the child of the one before it, which happens when the chain
+    /// reorganizes between two reads.
+    pub fn append_blocks(&mut self, blocks: &[CanonicalBlock]) -> Result<(), IngestError> {
         self.records.ensure_healthy()?;
-        if self
+        let mut cursor_tree_size = self.records.tree_size();
+        let mut last = self
             .records
             .last_block()
-            .is_some_and(|last| last.height >= block.height)
-        {
-            return Ok(());
+            .map(|last| (last.height, last.hash.as_str()));
+        let mut staged: Vec<(u64, String, &[enhance_shared::EnhanceRecord])> =
+            Vec::with_capacity(blocks.len());
+
+        for block in blocks {
+            if let Some((height, hash)) = last {
+                if height >= block.height {
+                    continue;
+                }
+                if hash != block.parent {
+                    return Err(IngestError::Invariant(format!(
+                        "block {} follows {}, not {hash} at height {height}",
+                        block.height, block.parent
+                    )));
+                }
+            }
+            let first_position = block
+                .tree_size
+                .checked_sub(block.records.len() as u64)
+                .ok_or_else(|| IngestError::Invariant("block exceeds tree size".to_string()))?;
+            if cursor_tree_size < first_position || cursor_tree_size > block.tree_size {
+                return Err(IngestError::Invariant(format!(
+                    "journal continuity mismatch at height {}: journal {}, block {}..{}",
+                    block.height, cursor_tree_size, first_position, block.tree_size
+                )));
+            }
+            let skip = (cursor_tree_size - first_position) as usize;
+            let slice = &block.records[skip..];
+            cursor_tree_size += slice.len() as u64;
+            if cursor_tree_size != block.tree_size {
+                return Err(IngestError::Invariant(format!(
+                    "Ironwood tree size mismatch at height {}: journal {}, Zakura {}",
+                    block.height, cursor_tree_size, block.tree_size
+                )));
+            }
+            last = Some((block.height, block.hash.as_str()));
+            staged.push((block.height, block.hash.clone(), slice));
         }
-        let first_position = block
-            .tree_size
-            .checked_sub(block.records.len() as u64)
-            .ok_or_else(|| IngestError::Invariant("block exceeds tree size".to_string()))?;
-        if self.records.tree_size() < first_position || self.records.tree_size() > block.tree_size {
-            return Err(IngestError::Invariant(format!(
-                "journal continuity mismatch at height {}: journal {}, block {}..{}",
-                block.height,
-                self.records.tree_size(),
-                first_position,
-                block.tree_size
-            )));
-        }
-        let skip = (self.records.tree_size() - first_position) as usize;
-        self.records
-            .append_block(block.height, block.hash.clone(), &block.records[skip..])?;
-        if self.records.tree_size() != block.tree_size {
-            return Err(IngestError::Invariant(format!(
-                "Ironwood tree size mismatch at height {}: journal {}, Zakura {}",
-                block.height,
-                self.records.tree_size(),
-                block.tree_size
-            )));
+
+        if !staged.is_empty() {
+            self.records.append_blocks(&staged)?;
         }
         Ok(())
     }
@@ -132,6 +155,7 @@ mod tests {
         let block = CanonicalBlock {
             height: 10,
             hash: "aa".into(),
+            parent: "99".into(),
             tree_size: 1,
             records: vec![{
                 let mut bytes = [1; enhance_shared::RECORD_BYTES];
@@ -152,6 +176,7 @@ mod tests {
         let block = CanonicalBlock {
             height: 3_428_143,
             hash: "01".repeat(32),
+            parent: "00".repeat(32),
             records: vec![EnhanceRecord::from_bytes([0; enhance_shared::RECORD_BYTES]).unwrap()],
             tree_size: 1,
         };

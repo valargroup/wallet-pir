@@ -15,8 +15,8 @@ pub(crate) struct Action {
     pub out_ciphertext: [u8; 80],
 }
 /// One Ironwood JoinSplit output and the nullifier it is paired with. The pair has no
-/// value commitment, so Enhance records cannot use it as an ordinary Action, and zero-OVK
-/// receiver recovery derives its key from the nullifier instead.
+/// value commitment, so Enhance records hold zeros in its place, and zero-OVK receiver
+/// recovery derives its key from the nullifier instead.
 #[derive(Debug)]
 pub(crate) struct IronwoodJoinSplitNote {
     pub nullifier: [u8; 32],

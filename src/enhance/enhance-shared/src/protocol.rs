@@ -467,7 +467,7 @@ impl Manifest {
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != SCHEMA_VERSION
             || self.protocol_revision != PROTOCOL_REVISION
-            || self.network != "main"
+            || !crate::is_supported_network(&self.network)
             || self.pool != "ironwood"
             || self.generation == 0
             || self.anchor_block_hash.len() != 64

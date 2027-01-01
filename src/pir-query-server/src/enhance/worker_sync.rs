@@ -14,7 +14,7 @@ use axum::{
 use enhance_shared::{
     ipir::{RowPlaintextIter, ShardRuntime},
     matvec::MatvecConfig,
-    placement::{PlacementPolicy, MIB, OVERHEAD, RESIDENT_LIMIT},
+    placement::{PlacementPolicy, MIB, OVERHEAD},
     protocol::{
         self, digest, Manifest, QueryBinding, ShardState, HEADER_BYTES, RETAINED_GENERATIONS,
     },
@@ -336,7 +336,7 @@ impl Worker {
         } else {
             0
         };
-        if retained + growth + transition + OVERHEAD > RESIDENT_LIMIT {
+        if retained + growth + transition + OVERHEAD > self.policy.resident_limit() {
             return Err("full growth/transition reservation does not fit".into());
         }
         Ok(retained + growth + transition + OVERHEAD)

@@ -88,7 +88,7 @@ fn answer(state: &Rpc, request: &Value) -> Value {
                 assert_eq!(request["params"][0], ACTIVATION_HEIGHT.to_string());
                 json!(raw)
             }
-            2 => {
+            1 => {
                 assert_eq!(request["params"][0], *hash);
                 json!({"trees":{"ironwood":{"size":state.tree_size.load(Ordering::SeqCst)}}})
             }
@@ -404,7 +404,7 @@ async fn collection_commits_survive_withdrawal_restart_and_reorg_without_consume
             EnhancePublisher::open(&publisher_root, rpc.clone()).unwrap(),
             CanonicalSource {
                 rpc: rpc.clone(),
-                prevouts: Prevouts::new(100),
+                prevouts: Arc::new(Prevouts::new(100)),
             },
         )
     };

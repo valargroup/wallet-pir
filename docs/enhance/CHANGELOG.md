@@ -2,6 +2,21 @@
 
 ## 0.0.1 — Unreleased
 
+- Enhance keeps publishing after NU9 activates. The first block with an Ironwood
+  JoinSplit used to stop ingestion. Each JoinSplit output now gets a record, with zeros
+  in `cv_net` because it has no value commitment. The record format is unchanged. A
+  publisher must be running this when NU9 activates.
+
+- The publisher can follow Testnet with `"network": "test"`. Mainnet is the default.
+
+- A host with enough memory can hold more than seven Enhance shards. `sealed_shards` and
+  `max_objects` accept up to 24. The defaults stay at 6.
+
+- A first read of the chain fetches 64 blocks at a time and commits them in batches.
+  Failed reads back off from 2 to 60 seconds and retry one block first.
+  A reorganization during a read no longer leaves the replaced block's records in the
+  journal. Each block must now be the child of the one before it.
+
 - A wallet `init` that waits out a publisher withdrawal no longer counts that
   wait toward `init_latency`. After a reorganization the publisher withdraws
   Enhance for about 15 s, and `init` retries until it can answer. On 2026-11-28

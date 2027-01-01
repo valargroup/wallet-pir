@@ -38,6 +38,9 @@ use tokio::sync::Semaphore;
 
 const MAINTENANCE: Duration = Duration::from_secs(5);
 const BODY_LIMIT: usize = 512 * 1024;
+/// Most packing objects one router may be configured to hold, one per domain it answers
+/// for. How many a host can load is up to its memory budget.
+pub(crate) const MAX_PACKING_OBJECTS: usize = protocol::MAX_QUERY_SHARDS as usize;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,8 +59,11 @@ pub struct Config {
 impl Config {
     pub fn validate(&self) -> Result<(), Error> {
         self.source.validate()?;
-        if self.workers.is_empty() || self.workers.len() > 6 {
-            return Err("router needs one to six domain responsibilities".into());
+        if self.workers.is_empty() || self.workers.len() > MAX_PACKING_OBJECTS {
+            return Err(format!(
+                "router needs one to {MAX_PACKING_OBJECTS} domain responsibilities"
+            )
+            .into());
         }
         for (&shard, urls) in &self.workers {
             if shard >= protocol::MAX_QUERY_SHARDS {
@@ -203,7 +209,7 @@ impl PackingRouter {
         max_objects: usize,
         requests: usize,
     ) -> Result<Self, Error> {
-        if !(1..=6).contains(&max_objects)
+        if !(1..=MAX_PACKING_OBJECTS).contains(&max_objects)
             || !(1..=4).contains(&requests)
             || config.workers.len() > max_objects
         {
