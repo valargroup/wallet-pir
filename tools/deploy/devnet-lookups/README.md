@@ -23,7 +23,7 @@ A normal reset needs no operator step. Each publisher walks back to the last blo
 
 A reset also leaves the new chain shorter than the old one, which two checks would wait out. `pir-devnet-reset-watch` sees the drop and clears what they remember:
 
-- History and Details lookups ask whether their old newest block is still valid, and the node has no block at that height to answer with. They start again from the new chain and keep the bulk data they hold.
+- History and Details lookups ask whether their old newest block is still valid, and the node has no block at that height to answer with. They start again from the new chain and download it from the publishers on the same server.
 - Status keeps its newest 4,096 blocks, about 28 hours at 25 seconds a block. After a deeper reset it has none left to compare, so it reads the newest 4,096 again. It needs about 15 seconds without a new block to come back, so it stays away while someone mines blocks quickly.
 
 If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publisher` and `/var/lib/pir-devnet/query` aside, and start it again. Receiver then needs about 20 minutes and Enhance about 90 to read the chain from Ironwood on.

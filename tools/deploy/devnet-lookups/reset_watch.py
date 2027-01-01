@@ -6,6 +6,9 @@ the new chain ends up longer, but two of their checks wait for that to happen:
 - History and Details lookups ask whether their old newest block is still valid. The node
   has no block at that height to answer with, so they wait for the new chain to reach it.
 - Status keeps its newest 4,096 blocks. After a deeper reset it has none left to compare.
+
+The highest block seen is saved, and lowered only once a cleanup is finished. So a reset
+during a restart is still noticed, and an interrupted cleanup runs again.
 """
 import json
 import shutil
@@ -60,14 +63,11 @@ def clear_status(data):
 
 
 def clear_lookups(data, node):
-    """Makes History and Details start from the publishers' new chain, reusing the bulk data they hold."""
+    """Makes History and Details start from the publishers' new chain."""
     units = [f"pir-devnet-{name}" for name in LOOKUPS]
     systemctl("stop", *units)
     for name in LOOKUPS:
-        for entry in (data / "query" / name).iterdir():
-            if entry.name == "objects":
-                continue
-            shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+        shutil.rmtree(data / "query" / name, ignore_errors=True)
     while not on_new_chain(node):
         time.sleep(2)
     systemctl("start", *units)
@@ -75,16 +75,19 @@ def clear_lookups(data, node):
 
 if __name__ == "__main__":
     node, data = sys.argv[1], Path(sys.argv[2])
-    highest = 0
+    saved = data / "highest-block"
+    highest = int(saved.read_text()) if saved.exists() else 0
     while True:
         height = tip(node)
-        if height is not None:
-            if height < highest - REORG:
+        if height is not None and (height > highest or height < highest - REORG):
+            if height < highest:
                 print(f"chain went from {highest} back to {height}", flush=True)
                 if height <= highest - STATUS_WINDOW:
                     clear_status(data)
                 clear_lookups(data, node)
                 print("lookups follow the new chain", flush=True)
-                highest = height
-            highest = max(highest, height)
+            highest = height
+            new = saved.with_suffix(".new")
+            new.write_text(str(height))
+            new.replace(saved)
         time.sleep(5)
