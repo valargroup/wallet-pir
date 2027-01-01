@@ -93,6 +93,13 @@ COMMON_URL = 'https://github.com/zakura-core/common.git'
 CHAIN_READER = 'zakura-server-chain'
 CHAIN_READER_MANIFEST = 'src/shared/pir-chain/Cargo.toml'
 WALLET_TEST_MANIFEST = 'tools/pir-e2e-tests/Cargo.toml'
+IRONWOOD_SHARED = 'ironwood-shared'
+IRONWOOD_SHARED_MANIFEST = 'src/ironwood/ironwood-shared/Cargo.toml'
+IRONWOOD_SHARED_EDGE = 'zakura-keys'
+IRONWOOD_SHARED_FEATURE = 'hybrid-tags'
+IRONWOOD_SHARED_COMMON = {
+    'zakura-keys', 'zakura-address', 'zakura-protocol', 'zakura-transparent', 'zakura-zcash-script',
+}
 CHAIN_READER_EDGES = {
     'zakura-protocol': 'Common network parameters and consensus branch identities',
     'zakura-orchard': 'Ironwood tree root validation, enabled only by the receiver feature',
@@ -398,9 +405,12 @@ def violations(packages, allowed):
     """Direct edges that cross the boundary, and allowlist entries that are stale."""
     found, problems = set(), []
     reader_edges, reader_revisions = set(), set()
+    ironwood_tag_edge = False
     for package in packages:
         reader = (package['name'] == CHAIN_READER and package['manifest'] == CHAIN_READER_MANIFEST
                   and not package.get('preserved'))
+        ironwood = (package['name'] == IRONWOOD_SHARED and package['manifest'] == IRONWOOD_SHARED_MANIFEST
+                    and not package.get('preserved'))
         if package['name'] == CHAIN_READER and not reader and not package.get('preserved'):
             problems.append(f"{package['manifest']}: the chain reader belongs at {CHAIN_READER_MANIFEST}")
         for dependency in package['dependencies']:
@@ -447,6 +457,12 @@ def violations(packages, allowed):
                 if name in NODE:
                     reader_revisions.add((dependency['git'], dependency.get('rev', '')))
                 continue
+            if (ironwood and name == IRONWOOD_SHARED_EDGE
+                    and dependency['kind'] == 'dependencies'
+                    and dependency.get('default-features') is False
+                    and dependency.get('features') == [IRONWOOD_SHARED_FEATURE]):
+                ironwood_tag_edge = True
+                continue
             if name in COMMON or name in NODE:
                 if (package['name'] == 'pir-e2e-tests'
                         and package['manifest'] == WALLET_TEST_MANIFEST
@@ -486,6 +502,10 @@ def violations(packages, allowed):
                 url != NODE_URL or not re.fullmatch('[0-9a-f]{40}', rev)
                 for url, rev in reader_revisions):
             problems.append(f'{CHAIN_READER_MANIFEST}: node edges must share one exact Git revision')
+    if (any(p['name'] == IRONWOOD_SHARED and p['manifest'] == IRONWOOD_SHARED_MANIFEST for p in packages)
+            and not ironwood_tag_edge):
+        problems.append(f'{IRONWOOD_SHARED} -> {IRONWOOD_SHARED_EDGE}: permitted tag edge no longer exists; '
+                        'remove it from IRONWOOD_SHARED_EDGE')
     for edge in sorted(set(allowed) - found):
         problems.append(f'{edge}: allowlisted edge no longer exists; remove it from '
                         f'{ALLOWLIST.relative_to(ROOT)}')
@@ -608,12 +628,12 @@ def resolved_violations(metadata, *, workspace_unified=False):
             problems.update(serving_resolved_violations(root_id, packages, nodes))
         if package['name'] not in PURE or package['source'] is not None:
             continue
-        seen, queue = set(), [(root_id, False)]
+        seen, queue = set(), [(root_id, False, False)]
         while queue:
-            current, through_codec = queue.pop()
-            if (current, through_codec) in seen:
+            current, through_codec, through_ironwood = queue.pop()
+            if (current, through_codec, through_ironwood) in seen:
                 continue
-            seen.add((current, through_codec))
+            seen.add((current, through_codec, through_ironwood))
             target = packages[current]
             library = wallet_library(target['name'], target['source'])
             # The protocol and publisher packages carry receiver cryptography behind a
@@ -629,16 +649,20 @@ def resolved_violations(metadata, *, workspace_unified=False):
                               and 'testing' in nodes[current].get('features', []))
             note_tree = (library and target['name'] == NOTE_TREE
                          and (workspace_unified or recovery_host or package['name'] == 'recovery-witness-shared'))
+            ironwood_tags = (package['name'] == QUERY_HOST and target['name'] == IRONWOOD_SHARED
+                             and target['source'] is None)
             through_codec = through_codec or codec or client_fixture
+            through_ironwood = through_ironwood or ironwood_tags
             if current != root_id:
                 if (target['name'] in NODE
                         or (library and not codec and not note_tree and target['name'] not in CANONICAL)
                         or (target['name'] in COMMON
-                            and not (workspace_unified and through_codec))):
+                            and not (workspace_unified and through_codec)
+                            and not (through_ironwood and target['name'] in IRONWOOD_SHARED_COMMON))):
                     problems.add(f"{package['name']}: resolves {target['name']}")
             for dep in nodes[current]['deps']:
                 if any(k['kind'] in (None, 'build') for k in dep['dep_kinds']):
-                    queue.append((dep['pkg'], through_codec))
+                    queue.append((dep['pkg'], through_codec, through_ironwood))
     return sorted(problems)
 
 

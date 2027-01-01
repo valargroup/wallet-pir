@@ -364,6 +364,33 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(boundary.resolved_violations(metadata, workspace_unified=True),
                          ['pir-query-server: resolves zakura-orchard'])
 
+    def test_ironwood_shared_permits_only_hybrid_tags_common_edge(self):
+        good = {'name': boundary.IRONWOOD_SHARED, 'manifest': boundary.IRONWOOD_SHARED_MANIFEST,
+                'dependencies': [{**self.edge(boundary.IRONWOOD_SHARED_EDGE,
+                                              features=[boundary.IRONWOOD_SHARED_FEATURE]),
+                                  'default-features': False}]}
+        self.assertEqual(boundary.violations([good], []), [])
+        self.assertTrue(boundary.violations([{**good, 'dependencies': []}], []))
+        bad_feat = {**good, 'dependencies': [{**good['dependencies'][0], 'features': ['hybrid-kem']}]}
+        self.assertTrue(boundary.violations([bad_feat], []))
+        default_on = {**good, 'dependencies': [{**good['dependencies'][0], 'default-features': True}]}
+        self.assertTrue(boundary.violations([default_on], []))
+
+        def node(name, deps=()):
+            return {'id': name, 'deps': [{'pkg': dep, 'dep_kinds': [{'kind': None}]} for dep in deps]}
+        metadata = {
+            'packages': [
+                {'id': 'qs', 'name': 'pir-query-server', 'source': None},
+                {'id': 'iw', 'name': boundary.IRONWOOD_SHARED, 'source': None},
+                {'id': 'keys', 'name': 'zakura-keys', 'source': 'registry'},
+                {'id': 'orchard', 'name': 'zakura-orchard', 'source': 'registry'},
+            ],
+            'resolve': {'nodes': [node('qs', ['iw']), node('iw', ['keys']), node('keys'), node('orchard')]},
+        }
+        self.assertEqual(boundary.resolved_violations(metadata), [])
+        metadata['resolve']['nodes'][1] = node('iw', ['keys', 'orchard'])
+        self.assertEqual(boundary.resolved_violations(metadata), ['pir-query-server: resolves zakura-orchard'])
+
     def test_default_publisher_refuses_transitive_database_dependencies(self):
         def node(name, dependencies=()):
             return {'id': name, 'deps': [{'pkg': dep, 'dep_kinds': [{'kind': None}]}

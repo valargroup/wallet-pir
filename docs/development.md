@@ -40,8 +40,10 @@ server roles uses `zakura-pir-server-core`. Probe clients and integration tests
 use `zakura-pir-client`; the query libraries expose their local client helpers
 only with the explicit `client` feature (or in unit tests).
 
-The chain reader `zakura-server-chain` (`src/shared/pir-chain`) is the only
-package that declares direct Common and node dependencies; `tools/ci/boundary.py`
+The chain reader `zakura-server-chain` (`src/shared/pir-chain`) is the primary
+package that declares direct Common and node dependencies, alongside
+`ironwood-shared`'s narrow `zakura-keys` (`hybrid-tags` only) edge for
+BLAKE2b delivery tags; `tools/ci/boundary.py`
 lists each permitted edge and `tools/ci/chain_graph.py` checks its fresh
 consumers. Fast feedback resolves those consumers and applies the graph rules.
 The standalone tool also type-checks each one; that compile stays out of the
