@@ -1,6 +1,0 @@
-[Unit]
-Description=NU9 devnet private lookups
-Wants=pir-devnet-node.service pir-devnet-tls.service pir-devnet-publisher.service pir-devnet-query.service pir-devnet-reset-watch.service pir-devnet-transparent.service pir-devnet-history.service pir-devnet-details.service
-
-[Install]
-WantedBy=multi-user.target
