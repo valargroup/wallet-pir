@@ -13,7 +13,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROGRAMS = ("pir-publisher", "pir-query-server", "recovery-witness-probe")
-STAGED = "/opt/pir-update"
 
 # One build holds every product. Each service's settings pick what it runs.
 # Without native-reinspiring, Enhance and Status speak older protocols that wallets refuse.
@@ -60,15 +59,17 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         built = f"{args.builder}:nu9-pir-build/wallet-pir/target/release-fast/"
         subprocess.run(["scp", "-q", *(built + name for name in PROGRAMS), folder], check=True)
-        ssh(args.server, "mkdir", "-p", STAGED)
+        # Its own folder, so another update can't change files that a running install still reads.
+        staged = ssh(args.server, "mktemp", "-d", "/opt/pir-update.XXXXXX").strip()
         files = [HERE / "install.py", HERE / "devnet-lookups/pir_status.py", *(Path(folder) / name for name in PROGRAMS)]
-        subprocess.run(["scp", "-q", *map(str, files), f"{args.server}:{STAGED}/"], check=True)
+        subprocess.run(["scp", "-q", *map(str, files), f"{args.server}:{staged}/"], check=True)
     # As its own unit, the install finishes even if this connection drops, and only one can run.
     print("Installing. Follow it on the server with: journalctl -fu pir-update", flush=True)
     install = f"""start=$(date +%s)
-systemd-run --quiet --unit=pir-update --collect --wait python3 -B {STAGED}/install.py {commit}
+systemd-run --quiet --unit=pir-update --collect --wait python3 -B {staged}/install.py {commit}
 code=$?
 journalctl -u pir-update --since @$start -o cat --no-pager
+rm -rf {staged}
 exit $code"""
     sys.exit(subprocess.run(["ssh", "-o", "ServerAliveInterval=30", args.server, install]).returncode)
 
