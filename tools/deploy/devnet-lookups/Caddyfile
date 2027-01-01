@@ -1,0 +1,18 @@
+{
+	admin off
+	skip_install_trust
+	auto_https disable_redirects
+}
+https://127.0.0.1:19453 {
+	bind 127.0.0.1
+	tls internal
+	route {
+		reverse_proxy /.well-known/pir-service-discovery 127.0.0.1:19451
+		reverse_proxy /provider/receiver/* 127.0.0.1:19452
+		reverse_proxy /provider/enhance/v1/* 127.0.0.1:19455
+		reverse_proxy /provider/status/v1/* 127.0.0.1:19458
+		reverse_proxy /provider/txid/v1/* 127.0.0.1:19463
+		reverse_proxy /provider/v1/* 127.0.0.1:19462
+		respond 404
+	}
+}

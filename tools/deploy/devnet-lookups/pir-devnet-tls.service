@@ -1,0 +1,25 @@
+[Unit]
+Description=NU9 devnet private lookups: local TLS between publisher and query server
+After=network-online.target
+PartOf=pir-devnet.target
+
+[Service]
+User=receiver-devnet
+Group=receiver-devnet
+StateDirectory=pir-devnet
+WorkingDirectory=/var/lib/pir-devnet
+Environment=XDG_DATA_HOME=/var/lib/pir-devnet/caddy XDG_CONFIG_HOME=/var/lib/pir-devnet/caddy
+ExecStart=/usr/bin/caddy run --config /opt/pir-devnet/Caddyfile
+MemoryMax=256M
+Restart=always
+RestartSec=5
+Nice=10
+CPUWeight=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+LimitCORE=0
+
+[Install]
+WantedBy=pir-devnet.target

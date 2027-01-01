@@ -1,0 +1,24 @@
+[Unit]
+Description=NU9 devnet private lookups: transaction detail lookups
+After=network-online.target pir-devnet-tls.service pir-devnet-transparent.service
+PartOf=pir-devnet.target
+
+[Service]
+User=receiver-devnet
+Group=receiver-devnet
+StateDirectory=pir-devnet
+WorkingDirectory=/var/lib/pir-devnet
+ExecStart=/opt/pir-devnet/pir-query-server --config /opt/pir-devnet/query-details.json
+MemoryMax=2G
+Restart=always
+RestartSec=5
+Nice=10
+CPUWeight=90
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+LimitCORE=0
+
+[Install]
+WantedBy=pir-devnet.target
