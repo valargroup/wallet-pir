@@ -120,7 +120,7 @@ class Chain:
                 (b'\x01' + confirmation_transaction(ACTIVATION_HEIGHT + index)).hex()
                 if index <= self.initial_tip else self.single)
             return self.blocks[index][1] + payload
-        if method == 'getblock' and parameters[1] == 2:
+        if method == 'getblock' and parameters[1] == 1:
             records = 2 * (min(index + 1, self.initial_blocks) * self.transactions
                            + max(0, index - self.initial_tip))
             return {'trees': {'ironwood': {'size': records}}}

@@ -196,7 +196,7 @@ impl Inventory {
     /// Validate all identities and declared sizes before loading any large object.
     pub fn validate(&self) -> Result<(), String> {
         if self.version != VERSION
-            || self.network != "main"
+            || !crate::is_supported_network(&self.network)
             || self.profile != protocol::PROTOCOL_REVISION
             || self.domains.len() > MAX_QUERY_SHARDS as usize
             || self.domains.len() != self.coverage.shards.len()
@@ -245,7 +245,7 @@ impl Inventory {
     pub fn supports(&self, manifest: &Manifest) -> Result<bool, String> {
         self.validate()?;
         manifest.validate()?;
-        if self.coverage != manifest.coverage {
+        if self.network != manifest.network || self.coverage != manifest.coverage {
             return Ok(false);
         }
         for domain in &self.domains {

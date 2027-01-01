@@ -22,6 +22,8 @@ pub struct EnhancePublisherConfig {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
     pub prevout_cache_outputs: usize,
+    #[serde(default)]
+    pub network: enhance_shared::EnhanceNetwork,
 }
 impl EnhancePublisherConfig {
     /// Check state paths without opening state. The root validates chain settings.
@@ -64,7 +66,11 @@ pub async fn run<E: PublisherExecutor + IngestionExecutor>(
             .as_ref()
             .ok_or("Enhance publisher requires a node cookie")?,
     )?;
-    let publisher = EnhancePublisher::open(&config.data_dir.join("publication"), rpc.clone())?;
+    let publisher = EnhancePublisher::open_for_network(
+        &config.data_dir.join("publication"),
+        rpc.clone(),
+        config.network,
+    )?;
     // A publication built from the journal a staged rebuild replaces is never served
     // again. It is refused durably before adoption, so a stop in between cannot
     // restore it from the rebuilt journal.
@@ -113,7 +119,7 @@ pub async fn run<E: PublisherExecutor + IngestionExecutor>(
         EnhanceJournal::open(&config.data_dir)?,
         application::CanonicalSource {
             rpc,
-            prevouts: Prevouts::new(config.prevout_cache_outputs),
+            prevouts: std::sync::Arc::new(Prevouts::new(config.prevout_cache_outputs)),
         },
         serving,
         shutdown,

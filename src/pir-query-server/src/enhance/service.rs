@@ -1,5 +1,6 @@
 //! Enhance serving roles: a worker, packing router or query ingress each as
 //! its own process, or all three combined in one process.
+use crate::enhance::router_sync::MAX_PACKING_OBJECTS;
 use enhance_shared::{matvec::MatvecConfig, placement::PlacementPolicy};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf};
@@ -105,7 +106,10 @@ fn validate_ingress(requests: usize, uploads: usize) -> Result<(), Error> {
     Ok(())
 }
 fn validate_router(max_objects: usize, requests: usize, domains: usize) -> Result<(), Error> {
-    if !(1..=6).contains(&max_objects) || !(1..=4).contains(&requests) || domains > max_objects {
+    if !(1..=MAX_PACKING_OBJECTS).contains(&max_objects)
+        || !(1..=4).contains(&requests)
+        || domains > max_objects
+    {
         return Err("router limits exceed qualification target".into());
     }
     Ok(())
