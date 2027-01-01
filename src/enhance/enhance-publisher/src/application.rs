@@ -184,6 +184,8 @@ impl Ingestion for EnhanceIngestion {
             next_height += 1;
         }
 
+        // Cancels the reads still running when a failed one ends the batch.
+        let mut reads = pir_pipeline::service::Tasks::default();
         let mut inflight = std::collections::VecDeque::with_capacity(CONCURRENCY);
         let mut pending_commit = Vec::with_capacity(COMMIT_BATCH);
         while next_height <= through || !inflight.is_empty() {
@@ -191,9 +193,11 @@ impl Ingestion for EnhanceIngestion {
                 let rpc = self.source.rpc.clone();
                 let prevouts = self.source.prevouts.clone();
                 let height = next_height;
-                inflight.push_back(tokio::spawn(async move {
+                let read = tokio::spawn(async move {
                     crate::chain_source::block_for_network(&rpc, network, height, &prevouts).await
-                }));
+                });
+                reads.own(&read);
+                inflight.push_back(read);
                 next_height += 1;
             }
             if let Some(handle) = inflight.pop_front() {
