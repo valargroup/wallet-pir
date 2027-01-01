@@ -58,6 +58,16 @@ fn build_v7_joinsplit_tx_bytes(
     payloads: &[Vec<u8>],
     seed_base: u8,
 ) -> Vec<u8> {
+    build_v7_joinsplit_tx_bytes_with_delta(shapes, payloads, seed_base, Some(0), 0)
+}
+
+fn build_v7_joinsplit_tx_bytes_with_delta(
+    shapes: &[JoinSplitShape],
+    payloads: &[Vec<u8>],
+    seed_base: u8,
+    ironwood_delta: Option<i64>,
+    joinsplit_value_balance: i64,
+) -> Vec<u8> {
     let is_key_switch = shapes
         .first()
         .is_some_and(|s| *s == JoinSplitShape::KeySwitch10x2);
@@ -78,7 +88,7 @@ fn build_v7_joinsplit_tx_bytes(
             effect.extend_from_slice(&nf);
             nf_counter = nf_counter.wrapping_add(1);
         }
-        effect.extend_from_slice(&0i64.to_le_bytes()); // value_balance = 0
+        effect.extend_from_slice(&joinsplit_value_balance.to_le_bytes());
         for _ in 0..n_out {
             let cmx = [out_counter.wrapping_add(1); 32];
             let epk = [out_counter.wrapping_add(2); 32];
@@ -125,11 +135,15 @@ fn build_v7_joinsplit_tx_bytes(
     raw.extend_from_slice(&0x3d9f_4c21u32.to_le_bytes()); // NU9 branch ID
     raw.extend_from_slice(&500u32.to_le_bytes()); // expiry height
 
-    // mValuePoolDeltas: [(4, 1) -> 0]
-    push_compact_size(&mut raw, 1);
-    push_compact_size(&mut raw, IRONWOOD_BUNDLE_TYPE as usize);
-    push_compact_size(&mut raw, OPAQUE_PAYLOAD_BUNDLE_VARIANT as usize);
-    raw.extend_from_slice(&0i64.to_le_bytes());
+    // mValuePoolDeltas: optional (4, 1) entry (omitted for zero deltas per ZIP 248)
+    if let Some(delta) = ironwood_delta {
+        push_compact_size(&mut raw, 1);
+        push_compact_size(&mut raw, IRONWOOD_BUNDLE_TYPE as usize);
+        push_compact_size(&mut raw, OPAQUE_PAYLOAD_BUNDLE_VARIANT as usize);
+        raw.extend_from_slice(&delta.to_le_bytes());
+    } else {
+        push_compact_size(&mut raw, 0);
+    }
 
     // mEffectBundles: [(4, 1) -> effect]
     push_compact_size(&mut raw, 1);
@@ -887,4 +901,43 @@ mod rpc_tests {
         let via_rpc = read_block_payloads_via_rpc(&raw_rpc, 900).await.unwrap();
         assert_eq!(via_rpc, via_node);
     }
+}
+
+#[test]
+fn v7_zero_delta_joinsplit_decodes_when_value_pool_delta_is_omitted() {
+    let payloads = vec![
+        vec![0x11; OPAQUE_PAYLOAD_LEN],
+        vec![0x22; OPAQUE_PAYLOAD_LEN],
+    ];
+    let zero_delta_tx = build_v7_joinsplit_tx_bytes_with_delta(
+        &[JoinSplitShape::Payment2x2],
+        &payloads,
+        7,
+        None,
+        0,
+    );
+    let decoded = decode_variant_one_transaction(&zero_delta_tx).unwrap();
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].opaque_payload, payloads[0]);
+    assert_eq!(decoded[1].opaque_payload, payloads[1]);
+
+    let block = sample_block(
+        4_795_279,
+        1_688_002,
+        vec![json!({}), json!({ "hex": hex::encode(&zero_delta_tx) })],
+    );
+    let raw_block = extract_raw_opaque_payloads(&block).unwrap();
+    assert_eq!(raw_block.actions.len(), 2);
+    assert_eq!(raw_block.actions[0].action_pos, 1_688_000);
+    assert_eq!(raw_block.actions[1].action_pos, 1_688_001);
+
+    let mismatched_tx = build_v7_joinsplit_tx_bytes_with_delta(
+        &[JoinSplitShape::Payment2x2],
+        &payloads,
+        7,
+        None,
+        500,
+    );
+    let err = decode_variant_one_transaction(&mismatched_tx).unwrap_err();
+    assert!(err.to_string().contains("!= mValuePoolDeltas 0"), "{err}");
 }

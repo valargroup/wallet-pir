@@ -314,9 +314,9 @@ pub(super) fn parse_v7_ironwood_bundle(tx_bytes: &[u8]) -> Result<ParsedIronwood
             Ok(ParsedIronwoodBundle::VariantZero { action_count })
         }
         v if v == OPAQUE_PAYLOAD_BUNDLE_VARIANT => {
-            let (_, expected_delta) = ironwood_delta.ok_or_else(|| {
-                NodeError::Block("v7 Ironwood (4, 1) missing mValuePoolDeltas entry".into())
-            })?;
+            // ZIP 248 omits zero value pool deltas from mValuePoolDeltas (e.g. pure
+            // key-switch or balanced JoinSplit transactions).
+            let expected_delta = ironwood_delta.map_or(0, |(_, delta)| delta);
             let (_, effect_bytes) = ironwood_effect.ok_or_else(|| {
                 NodeError::Block("v7 Ironwood (4, 1) missing mEffectBundles entry".into())
             })?;
