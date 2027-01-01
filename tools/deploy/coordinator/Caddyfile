@@ -71,12 +71,34 @@ ENHANCE_PUBLIC_HOST {
 # stay on the product hosts above and on their own hosts, which remain in
 # service for released wallets. Enhance and Status reach the same loopback
 # services as the Enhance host. Transparent and Receiver cross to their own
-# public origins over verified HTTPS, naming each origin as Host and SNI;
-# nothing here proxies back to this host.
+# public origins over verified HTTPS, naming each origin as Host and SNI.
+# Only `/v12` proxies back to this host, for products other than History.
 wallet-pir.valargroup.dev {
 	tls {
 		issuer acme {
 			dir https://acme-v02.api.letsencrypt.org/directory
+		}
+	}
+
+	# Vizor iOS 0.0.73 reads only Transparent History v12. query-02 serves it.
+	# Every other product is the main service. Remove once that release is retired.
+	handle /v12/* {
+		@v12history path /v12/transparent/v1/filters/shards* /v12/transparent/v1/shards*
+		handle @v12history {
+			uri strip_prefix /v12
+			request_body {
+				max_size 1MB
+			}
+			reverse_proxy 10.142.0.4:8193
+		}
+		handle {
+			uri strip_prefix /v12
+			reverse_proxy https://127.0.0.1 {
+				header_up Host wallet-pir.valargroup.dev
+				transport http {
+					tls_server_name wallet-pir.valargroup.dev
+				}
+			}
 		}
 	}
 
