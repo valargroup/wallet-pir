@@ -888,3 +888,20 @@ mod rpc_tests {
         assert_eq!(via_rpc, via_node);
     }
 }
+
+#[test]
+fn v7_zero_delta_joinsplit_decodes_when_value_pool_delta_is_omitted() {
+    let key_switch = include_bytes!("../../tests/ironwood-key-switch.bin");
+    let decoded = decode_variant_one_transaction(key_switch).unwrap();
+    assert_eq!(decoded.len(), 2);
+
+    let block = sample_block(
+        4_795_279,
+        1_688_002,
+        vec![json!({}), json!({ "hex": hex::encode(key_switch) })],
+    );
+    let raw_block = extract_raw_opaque_payloads(&block).unwrap();
+    assert_eq!(raw_block.actions.len(), 2);
+    assert_eq!(raw_block.actions[0].action_pos, 1_688_000);
+    assert_eq!(raw_block.actions[1].action_pos, 1_688_001);
+}
