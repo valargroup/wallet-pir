@@ -239,7 +239,7 @@ their feature sets cannot rebuild the warm closure. A shared diff that
 selects one recovery package still compiles that same recovery command;
 only the selected recovery tests run. Those side compiles overlap the
 stable commands and each other. Recovery keeps two build jobs, fixtures
-keep four, and the hint command keeps two. Fixtures compile before
+keep four, and the hint command keeps four. Fixtures compile before
 recovery on that side target, so the fixtures feature set stays warm.
 After a lockfile change the stable commands rebuild first, then recovery,
 fixtures and the hint command compile in that warm directory. Their
@@ -257,8 +257,7 @@ case deadline. The 8-core fast runner keeps that library in the pool with four
 build threads. The query host's prepared Status cases share one process,
 reusing prepared databases across publication identities. Authority and
 polling cases do not build that database and run as a light program beside
-Enhance. Receiver cases on that host serve lazily and also run as a light
-program beside the heavy chain. Splitting the prepared cases duplicates large native allocations
+Enhance. Splitting the prepared cases duplicates large native allocations
 and can exhaust the runner's memory ceiling. Below eight CPUs the Enhance publication library runs
 alone, as does the hint oracle. On the 8-core fast runner both lead the light
 slots beside the first memory-heavy program and finish before Enhance runtime

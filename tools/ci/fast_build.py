@@ -23,7 +23,7 @@ compiles in its own target directory, so those feature sets cannot rebuild the
 warm closure. A shared diff that selects one recovery package still compiles
 that same recovery command. Those side compiles overlap the stable commands
 and each other: the Cargo writers use different target directories, recovery
-keeps two build jobs, fixtures keep four, and the hint command keeps two, so
+keeps two build jobs and the fixture and hint commands keep four, so
 the writers stay inside the fast runner's memory cap. Fixtures compile
 before recovery on that side target, so the fixtures feature set stays warm.
 A lockfile change rebuilds the stable graph first, then compiles recovery,
@@ -472,10 +472,6 @@ LIGHT_QUERY_PREFIXES = (
     'host::',
     'public::',
     'readiness::',
-    # Receiver cases serve lazily and do not hold the Enhance or Status
-    # generation fixtures. Keeping them off the heavy chain lets their
-    # encrypted HTTP restart checks overlap that chain.
-    'receiver::',
 )
 PREPARED_STATUS_CASES = frozenset({
     'status::sync::tests::a_recovery_during_loading_discards_the_old_candidate_without_panicking',
@@ -501,8 +497,7 @@ def bounded_programs(program, names):
     """
     group = 48
     status = {name for name in names if name.startswith('status::')}
-    receiver = {name for name in names if name.startswith('receiver::')}
-    if (program.get('package') == 'pir-query-server' and (status or receiver)
+    if (program.get('package') == 'pir-query-server' and status
             and not program['integration'] and not program['exclusive']):
         prepared = sorted(name for name in status if prepared_status_case(name))
         light = sorted(status - set(prepared))
@@ -642,8 +637,27 @@ def prepare_recovery_target(environment=None):
 
 
 def prepare_hint_target(environment=None):
-    """Create the hint target, seeding it from the warm stable target once."""
-    return prepare_side_target(hint_target_dir(environment), environment)
+    """Create the hint target, seeding it from the previous side target once.
+
+    Hint builds used to share the recovery target. Copying that directory keeps
+    the warm hint artifacts; the stable target has a different feature set.
+    """
+    env = os.environ if environment is None else environment
+    destination = hint_target_dir(env)
+    if destination.is_symlink():
+        raise ValueError(f'side target must be a real directory: {destination}')
+    fingerprints = destination / 'release-fast' / '.fingerprint'
+    if fingerprints.is_dir():
+        return destination
+    recovery = recovery_target_dir(env)
+    if (recovery / 'release-fast' / '.fingerprint').is_dir() and not recovery.is_symlink():
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(recovery, destination, dirs_exist_ok=True, symlinks=True)
+        incremental = destination / 'release-fast' / 'incremental'
+        if incremental.is_dir() and not incremental.is_symlink():
+            shutil.rmtree(incremental)
+        return destination
+    return prepare_side_target(destination, env)
 
 
 def stable_target_dir(environment=None):
@@ -921,7 +935,7 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                          *[arg for name in hint_packages for arg in ('-p', name)],
                          '--lib', '--test', 'ci_hint', '--test', 'operator',
                          '--features', ','.join(sorted(features)),
-                         '--jobs', '2'])
+                         '--jobs', '4'])
     recovery_libs = sorted(RECOVERY_PACKAGES & run_packages)
     recovery_command_index = None
     if compile_recovery or recovery_libs:
@@ -988,13 +1002,15 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         if side_indices and not refresh_side:
             side_pool = ThreadPoolExecutor(max_workers=2)
             if recovery_indices:
-                side_dir = prepare_recovery_target(env)
-                side_env = dict(env, CARGO_TARGET_DIR=str(side_dir))
-                side_futures.append(side_pool.submit(compile_indices, recovery_indices, side_env))
+                def compile_recovery():
+                    side_dir = prepare_recovery_target(env)
+                    return compile_indices(recovery_indices, dict(env, CARGO_TARGET_DIR=str(side_dir)))
+                side_futures.append(side_pool.submit(compile_recovery))
             if hint_indices:
-                hint_dir = prepare_hint_target(env)
-                hint_env = dict(env, CARGO_TARGET_DIR=str(hint_dir))
-                side_futures.append(side_pool.submit(compile_indices, hint_indices, hint_env))
+                def compile_hint():
+                    hint_dir = prepare_hint_target(env)
+                    return compile_indices(hint_indices, dict(env, CARGO_TARGET_DIR=str(hint_dir)))
+                side_futures.append(side_pool.submit(compile_hint))
         for index, command in enumerate(commands):
             if index in side_indices:
                 continue

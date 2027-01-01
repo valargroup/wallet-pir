@@ -99,7 +99,7 @@ rebuild the warm closure. A shared diff that
 selects one recovery package still compiles that same recovery command; only
 the selected recovery tests run. Those side compiles
 overlap the stable commands and each other. Recovery keeps two build jobs,
-fixtures keep four, and the hint command keeps two. Fixtures compile before
+fixtures and the hint command keep four. Fixtures compile before
 recovery on that side target, so the fixtures feature set stays warm. After a
 lockfile change the stable commands rebuild first, then recovery, fixtures
 and the hint command compile in that warm directory. Their executables move
@@ -131,8 +131,7 @@ heavy chain instead of finishing the pool.
 Status cases that prepare a generation stay together in one process and share
 prepared material and exported object bytes across publication identities.
 Authority and polling cases do not build that database, so they run as a
-separate light program. Receiver cases on the query host serve lazily and
-run in that same light pool beside the heavy chain. Each publisher still has its own object map, and each
+separate light program. Each publisher still has its own object map, and each
 consumer downloads into its own writable cache. On the 8-core fast runner the
 prepared process is one of the three pool programs and the light process
 overlaps Enhance. Smaller hosts run both status processes alone, before the
