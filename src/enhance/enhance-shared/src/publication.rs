@@ -245,7 +245,7 @@ impl Inventory {
     pub fn supports(&self, manifest: &Manifest) -> Result<bool, String> {
         self.validate()?;
         manifest.validate()?;
-        if self.coverage != manifest.coverage {
+        if self.network != manifest.network || self.coverage != manifest.coverage {
             return Ok(false);
         }
         for domain in &self.domains {
