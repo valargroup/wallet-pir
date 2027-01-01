@@ -700,32 +700,16 @@ def relocate_executables(artifacts, source, destination):
     return relocated
 
 
-def preserve_query_server():
-    """Copy the stable query host before a later command replaces it.
+def query_server_bin_env(package, target_name, executable):
+    """Environment that makes operator tests spawn the query host built beside them.
 
-    Cargo writes one `pir-query-server` path per profile. The hint command
-    builds that host again without history and detail, and operator tests from
-    the stable command spawn whatever file is there.
+    Each harness has its host's absolute path compiled in. After a lockfile
+    change the hint harness is compiled in the stable target and then moved, so
+    that path names the stable host, which has no Enhance role.
     """
-    target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target'))
-    binary = target / 'release-fast' / 'pir-query-server'
-    if not binary.is_file():
-        raise FileNotFoundError(f'stable query server binary is missing: {binary}')
-    # Keep the copy on the target filesystem. A TMPDIR noexec mount would make
-    # the preserved host unusable, and this directory is not a Cargo output.
-    directory = Path(tempfile.mkdtemp(prefix='.query-server-stable-', dir=binary.parent))
-    copy = directory / binary.name
-    shutil.copy2(binary, copy)
-    return copy
-
-
-def query_server_bin_env(package, target_name, command_index, preserved):
-    """Environment that keeps stable operator tests on the preserved host."""
-    if preserved is None or command_index != 0:
-        return None
     if package != 'pir-query-server' or target_name != 'operator':
         return None
-    return {'WALLET_PIR_QUERY_SERVER_BIN': str(preserved)}
+    return {'WALLET_PIR_QUERY_SERVER_BIN': str(Path(executable).parent.parent / 'pir-query-server')}
 
 
 def _compile_command(group, options, *, lib=False, bins=True, integrations=True):
@@ -961,7 +945,6 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     env = {key: value for key, value in (os.environ if environment is None else environment).items() if not key.startswith('QUALIFY_')}
     run(['cargo', 'fmt', '--all', '--check'], env=env, stage='format')
     artifacts = []
-    preserved = None
     side_pool = None
     side_futures = []
     # Fixtures run before recovery on the shared side target. Recovery rebuilds
@@ -983,11 +966,8 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         def compile_indices(indices, side_env):
             collected = []
             for index in indices:
-                batch = run(commands[index], env=side_env, stage='compile:fast',
-                            collect_tests=not compile_only, test_details=True) or []
-                for artifact in batch:
-                    artifact['command_index'] = index
-                collected.extend(batch)
+                collected.extend(run(commands[index], env=side_env, stage='compile:fast',
+                                     collect_tests=not compile_only, test_details=True) or [])
             return collected
 
         def install_side_artifacts(side_artifacts, side_dir):
@@ -1014,11 +994,8 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
         for index, command in enumerate(commands):
             if index in side_indices:
                 continue
-            batch = run(command, env=env, stage='compile:fast', collect_tests=not compile_only,
-                        test_details=True) or []
-            for artifact in batch:
-                artifact['command_index'] = index
-            artifacts.extend(batch)
+            artifacts.extend(run(command, env=env, stage='compile:fast', collect_tests=not compile_only,
+                                 test_details=True) or [])
         if refresh_side:
             # Compile the side commands in the warm stable directory, keep
             # those executables on their side targets, then restore the stable
@@ -1047,7 +1024,7 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
             return
         _execute_programs(
             artifacts, packages, run_packages, slow, expected_integrations, expected_units,
-            preserved, env, jobs, case_log, enforce_budget, before_tests)
+            env, jobs, case_log, enforce_budget, before_tests)
     finally:
         for future in side_futures:
             try:
@@ -1057,12 +1034,10 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                     raise
         if side_pool is not None:
             side_pool.shutdown(wait=True)
-        if preserved is not None:
-            shutil.rmtree(preserved.parent, ignore_errors=True)
 
 
 def _execute_programs(artifacts, packages, run_packages, slow, expected_integrations, expected_units,
-                      preserved, env, jobs, case_log, enforce_budget, before_tests):
+                      env, jobs, case_log, enforce_budget, before_tests):
     programs = []
     actual_integrations, actual_units = set(), set()
     discovered_units = {name: set() for name in run_packages}
@@ -1142,8 +1117,7 @@ def _execute_programs(artifacts, packages, run_packages, slow, expected_integrat
                              heavy=not integration and not repeated and memory_heavy(name, target['kind']),
                              case_count=len(names),
                              args=[arg for case in exclusions for arg in ('--skip', case)])
-        bin_env = query_server_bin_env(
-            name, target['name'], artifact.get('command_index', 0), preserved)
+        bin_env = query_server_bin_env(name, target['name'], binary)
         if bin_env:
             program['env'] = bin_env
         if repeated:

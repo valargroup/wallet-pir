@@ -757,26 +757,15 @@ class FastBuildTests(unittest.TestCase):
         fast_build.restore_target(snapshot, stable)
         self.assertEqual((fingerprints / 'unit').read_text(), 'stable')
 
-    def test_stable_operator_tests_keep_the_query_server_from_before_the_hint_relink(self):
+    def test_moved_operator_tests_spawn_the_query_server_from_their_own_target(self):
         root = Path(self.directory.name)
-        target = root / 'target' / 'release-fast'
-        target.mkdir(parents=True)
-        binary = target / 'pir-query-server'
-        binary.write_bytes(b'stable-host')
-        binary.chmod(0o755)
-        with patch.dict(os.environ, CARGO_TARGET_DIR=str(root / 'target')):
-            preserved = fast_build.preserve_query_server()
-        self.addCleanup(lambda: __import__('shutil').rmtree(preserved.parent, ignore_errors=True))
-        binary.write_bytes(b'hint-host')
-        self.assertEqual(preserved.read_bytes(), b'stable-host')
-        self.assertNotEqual(preserved, binary)
-        stable = fast_build.query_server_bin_env('pir-query-server', 'operator', 0, preserved)
-        hint = fast_build.query_server_bin_env('pir-query-server', 'operator', 1, preserved)
-        other = fast_build.query_server_bin_env('pir-query-server', 'ci_smoke', 0, preserved)
-        self.assertEqual(stable, {'WALLET_PIR_QUERY_SERVER_BIN': str(preserved)})
-        self.assertIsNone(hint)
-        self.assertIsNone(other)
-        self.assertIsNone(fast_build.query_server_bin_env('pir-query-server', 'operator', 0, None))
+        stable, hint = root / 'target', root / 'target-hint'
+        compiled = str(stable / 'release-fast' / 'deps' / 'operator-1')
+        moved = fast_build.relocate_executables([{'executable': compiled}], stable, hint)[0]['executable']
+        for executable, target in ((compiled, stable), (moved, hint)):
+            self.assertEqual(fast_build.query_server_bin_env('pir-query-server', 'operator', executable),
+                             {'WALLET_PIR_QUERY_SERVER_BIN': str(target / 'release-fast' / 'pir-query-server')})
+        self.assertIsNone(fast_build.query_server_bin_env('pir-query-server', 'ci_smoke', compiled))
 
     def test_program_env_reaches_the_spawned_test(self):
         import unit_tests
