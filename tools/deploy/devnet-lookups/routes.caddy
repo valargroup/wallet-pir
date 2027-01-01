@@ -3,12 +3,12 @@
 handle @receiver {
 	reverse_proxy 127.0.0.1:19454
 }
-@enhance path /enhance/v1/init /enhance/v1/query
+@enhance path /enhance/v1/*
 handle @enhance {
 	header Cache-Control "no-store"
 	reverse_proxy 127.0.0.1:19454
 }
-@status path /status/v1/init /status/v1/query
+@status path /status/v1/*
 handle @status {
 	header Cache-Control "no-store"
 	reverse_proxy 127.0.0.1:19454

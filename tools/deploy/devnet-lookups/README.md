@@ -11,33 +11,50 @@ Receiver, Status, Enhance and Transparent for wallets on the shared NU9 devnet, 
 | `pir-devnet-transparent` | Reads the chain for transparent History and Details | 19462, 19463, 19470 management |
 | `pir-devnet-history` | History lookups | 19464 wallets, 19466 management, 19467 |
 | `pir-devnet-details` | Transaction detail lookups | 19465 wallets, 19468 management, 19469 |
-| `pir-devnet-status-window` | Clears Status's saved blocks after a deep reset | |
+| `pir-devnet-reset-watch` | Clears what the services remember of the old chain after a reset | |
 | `pir-devnet-tls` | TLS between publishers and query servers | 19453 |
 | `pir-devnet-query` | Receiver, Enhance and Status lookups | 19454 wallets, 19457 management |
 
-`pir-devnet.target` starts them all. Programs and settings are in `/opt/pir-devnet`, data in `/var/lib/pir-devnet`. Everything runs at low CPU priority so Recovery Witness comes first.
+`pir-devnet.target` starts them all. Programs and settings are in `/opt/pir-devnet`, data in `/var/lib/pir-devnet`. Transparent has the largest CPU share, because its work for one block takes 21 to 26 seconds here and the devnet makes a block every 25. A wallet accepts transparent history only once it covers the newest block, so with Private queries on those funds can take a few minutes to show. Mainnet's 75 second blocks leave room.
 
 ## Devnet resets
 
-A normal reset needs no operator step. Each publisher walks back to the last block that both chains share, drops what came after it and reads the new chain.
+A normal reset needs no operator step. Each publisher walks back to the last block that both chains share, drops what came after it and reads the new chain. On the reset of 2026-12-31, from block 4,799,953 back to 4,795,273, Receiver, Enhance and Status answered again within two minutes of the node's return.
 
-Status keeps only its newest 4,096 blocks, about 28 hours at 25 seconds a block. A reset that goes back further leaves it nothing to compare, so it would wait until the new chain reaches the oldest block it kept. `pir-devnet-status-window` watches for that drop, clears those blocks and restarts the publisher, and Status reads the newest 4,096 again.
+A reset also leaves the new chain shorter than the old one, which two checks would wait out. `pir-devnet-reset-watch` sees the drop and clears what they remember:
+
+- History and Details lookups ask whether their old newest block is still valid, and the node has no block at that height to answer with. They start again from the new chain and keep the bulk data they hold.
+- Status keeps its newest 4,096 blocks, about 28 hours at 25 seconds a block. After a deeper reset it has none left to compare, so it reads the newest 4,096 again. That needs the chain's tip to hold still for a few seconds, so Status stays away while someone mines blocks quickly.
 
 If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publisher` and `/var/lib/pir-devnet/query` aside, and start it again. Receiver then needs about 20 minutes and Enhance about 90 to read the chain from Ironwood on.
 
 ## Install
 
-1. Build from the workspace root on the target CPU.
+1. Build from the workspace root. Without `native-reinspiring`, Enhance and Status speak older protocols that wallets refuse.
 
    ```sh
-   cargo build --locked --profile release-fast -p pir-publisher -p pir-query-server \
-     --features pir-publisher/receiver,pir-publisher/status,pir-publisher/enhance,pir-query-server/receiver,pir-query-server/status,pir-query-server/enhance \
+   RUSTFLAGS="-C target-cpu=x86-64-v3 -C target-feature=+pclmulqdq" cargo build --locked --profile release-fast -p pir-publisher -p pir-query-server \
+     --features pir-publisher/receiver,pir-publisher/status,pir-publisher/enhance,pir-publisher/transparent-history,pir-publisher/transparent-detail,pir-publisher/native-reinspiring,pir-query-server/receiver,pir-query-server/status,pir-query-server/enhance,pir-query-server/transparent-history,pir-query-server/transparent-detail,pir-query-server/native-reinspiring \
      --bin pir-publisher --bin pir-query-server
    ```
 
 2. Create the system user `receiver-devnet`. Copy both programs and this folder to `/opt/pir-devnet`, and the units to `/etc/systemd/system`. Create an empty file `unused-cookie` there, since the node wrapper handles access itself. Install `grpcio` with `pip install --target /opt/pir-devnet/lib grpcio`, and `python3-aiohttp` from the distribution.
 3. Start `pir-devnet-tls` once and copy its public root certificate, `/var/lib/pir-devnet/caddy/caddy/pki/authorities/local/root.crt`, to `/var/lib/pir-devnet/ca.crt`. Then enable and start `pir-devnet.target`.
-4. Copy `routes.caddy` to `/etc/caddy/pir-devnet-routes.caddy` and add `import /etc/caddy/pir-devnet-routes.caddy*` to the site in `/etc/caddy/recovery-public.caddy`, above its last `handle`. Installing Recovery Witness's `wallet.caddy` again removes that line.
-5. Copy `pir_status.py` to `/opt/nu9-pir-status/` and `nu9-pir-status.service` to `/etc/systemd/system/`, then restart that unit. They replace the ones that reported Recovery Witness alone. The devnet's admin page reads this report.
+4. Build transparent's starting data as `receiver-devnet` before starting its units. `$T` is `/var/lib/pir-devnet/transparent`. Use the installed program for all three, and check that `shards.json` names the network `test`, since wallets refuse anything else.
 
-Restarting Caddy also restarts Recovery Witness, because its unit requires Caddy. It answers 503 for up to half a minute.
+   ```sh
+   pir-publisher ingest-events --zakura-rpc-url http://127.0.0.1:19450/ --zakura-cookie /opt/pir-devnet/unused-cookie \
+     --data-dir $T/details --start-height 0 --stop-height 4795153 --txid-display
+   pir-publisher publish-history --data-dir $T/details --output $T/bootstrap --through 4795153 \
+     --recent-from 4121684 --recent-geometry decoupled-2k-8k --archive-geometry decoupled-32k-32k \
+     --range-profile zcash-transparent-range-v2 --directory-choice all --zakura-rpc-url http://127.0.0.1:19450/ \
+     --zakura-cookie /opt/pir-devnet/unused-cookie --source-sha <commit> --record $T/history-record.json
+   pir-publisher detail bootstrap --root $T/details-root --journal $T/details --start 1 --through 4795153 \
+     --geometry txid-4k8 --archive-target 180000 --recent-window 180000 --reorg-margin 28000
+   ```
+
+   The reorg margin keeps the sealed transaction details at least 28,000 blocks below the tip. A reset below them would stop that service. They end at block 4,766,633, and the devnet's oldest save is at 4,793,852.
+5. Copy `routes.caddy` to `/etc/caddy/pir-devnet-routes.caddy` and add `import /etc/caddy/pir-devnet-routes.caddy*` to the site in `/etc/caddy/recovery-public.caddy`, above its last `handle`. Installing Recovery Witness's `wallet.caddy` again removes that line.
+6. Copy `pir_status.py` to `/opt/nu9-pir-status/` and `nu9-pir-status.service` to `/etc/systemd/system/`, then restart that unit. They replace the ones that reported Recovery Witness alone. The devnet's admin page reads this report.
+
+Restarting Caddy also restarts Recovery Witness, because its unit requires Caddy. It answers 503 for up to half a minute. To restart only Caddy, use `systemctl restart --job-mode=ignore-dependencies caddy`.
