@@ -14,6 +14,8 @@
 
 - A first read of the chain fetches 64 blocks at a time and commits them in batches.
   Failed reads back off from 2 to 60 seconds and retry one block first.
+  A reorganization during a read no longer leaves the replaced block's records in the
+  journal. Each block must now be the child of the one before it.
 
 - A wallet `init` that waits out a publisher withdrawal no longer counts that
   wait toward `init_latency`. After a reorganization the publisher withdraws

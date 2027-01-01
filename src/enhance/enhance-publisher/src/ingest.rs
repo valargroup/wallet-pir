@@ -63,17 +63,30 @@ impl EnhanceJournal {
     }
 
     /// Appends a contiguous slice of canonical blocks in one atomic manifest
-    /// commit, preserving all tree-size continuity invariants.
+    /// commit, preserving all tree-size continuity invariants. Commits nothing when a
+    /// block isn't the child of the one before it, which happens when the chain
+    /// reorganizes between two reads.
     pub fn append_blocks(&mut self, blocks: &[CanonicalBlock]) -> Result<(), IngestError> {
         self.records.ensure_healthy()?;
         let mut cursor_tree_size = self.records.tree_size();
-        let mut last_height = self.records.last_block().map(|last| last.height);
+        let mut last = self
+            .records
+            .last_block()
+            .map(|last| (last.height, last.hash.as_str()));
         let mut staged: Vec<(u64, String, &[enhance_shared::EnhanceRecord])> =
             Vec::with_capacity(blocks.len());
 
         for block in blocks {
-            if last_height.is_some_and(|last| last >= block.height) {
-                continue;
+            if let Some((height, hash)) = last {
+                if height >= block.height {
+                    continue;
+                }
+                if hash != block.parent {
+                    return Err(IngestError::Invariant(format!(
+                        "block {} follows {}, not {hash} at height {height}",
+                        block.height, block.parent
+                    )));
+                }
             }
             let first_position = block
                 .tree_size
@@ -94,7 +107,7 @@ impl EnhanceJournal {
                     block.height, cursor_tree_size, block.tree_size
                 )));
             }
-            last_height = Some(block.height);
+            last = Some((block.height, block.hash.as_str()));
             staged.push((block.height, block.hash.clone(), slice));
         }
 
@@ -142,6 +155,7 @@ mod tests {
         let block = CanonicalBlock {
             height: 10,
             hash: "aa".into(),
+            parent: "99".into(),
             tree_size: 1,
             records: vec![{
                 let mut bytes = [1; enhance_shared::RECORD_BYTES];
@@ -162,6 +176,7 @@ mod tests {
         let block = CanonicalBlock {
             height: 3_428_143,
             hash: "01".repeat(32),
+            parent: "00".repeat(32),
             records: vec![EnhanceRecord::from_bytes([0; enhance_shared::RECORD_BYTES]).unwrap()],
             tree_size: 1,
         };

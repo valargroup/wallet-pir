@@ -15,6 +15,8 @@ pub struct CanonicalBlock {
     pub height: u64,
     /// The block hash in RPC display order.
     pub hash: String,
+    /// The hash of the block before it, in RPC display order.
+    pub parent: String,
     pub records: Vec<EnhanceRecord>,
     pub tree_size: u64,
 }
@@ -44,6 +46,7 @@ pub async fn block_for_network(
     Ok(CanonicalBlock {
         height,
         hash: zakura_server_chain::hash::display(&block.hash),
+        parent: zakura_server_chain::hash::display(&block.parent),
         records: records(block.actions)?,
         tree_size: block.tree_size,
     })

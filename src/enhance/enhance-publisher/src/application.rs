@@ -589,6 +589,47 @@ mod tests {
         node.abort();
     }
 
+    /// A reorganization between two reads leaves a block that isn't the child of the one
+    /// before it. Neither a batch nor a block after the committed tip may mix the two
+    /// chains, even though their tree sizes agree.
+    #[tokio::test]
+    async fn blocks_from_two_chains_are_not_committed_together() {
+        use zakura_server_chain::testing::{cookie, funding, serve_chain, SharedChain};
+        let root = tempfile::tempdir().unwrap();
+        let first = enhance_shared::ACTIVATION_HEIGHT;
+        let chain = SharedChain::default();
+        let push = |height, nonce| {
+            chain
+                .lock()
+                .unwrap()
+                .push_block(height, &[funding(nonce, &[1])], nonce)
+        };
+        push(first, 1);
+        push(first + 1, 2);
+        // The node now has another block at the first height than the second one follows.
+        let replacement = push(first, 3);
+        let (url, node) = serve_chain(chain.clone()).await;
+        let rpc = ZakuraClient::from_cookie_file(&url, cookie(root.path())).unwrap();
+        let (mut ingestion, _pending) = EnhanceIngestion::new(
+            EnhanceJournal::open(root.path()).unwrap(),
+            EnhancePublisher::open(&root.path().join("publication"), rpc.clone()).unwrap(),
+            CanonicalSource {
+                rpc,
+                prevouts: std::sync::Arc::new(Prevouts::new(16)),
+            },
+        );
+        let error = ingestion.ingest(first, first + 1).await.unwrap_err();
+        assert!(error.to_string().contains("follows"), "{error}");
+        assert_eq!(ingestion.committed(), None);
+        ingestion.ingest(first, first).await.unwrap();
+        assert!(ingestion.ingest(first + 1, first + 1).await.is_err());
+        assert_eq!(ingestion.committed().unwrap().hash, replacement);
+        let child = push(first + 1, 4);
+        ingestion.ingest(first + 1, first + 1).await.unwrap();
+        assert_eq!(ingestion.committed().unwrap().hash, child);
+        node.abort();
+    }
+
     #[test]
     fn retry_backoff_grows_exponentially_caps_at_60s_and_resets_on_success() {
         let mut backoff = IngestRetryBackoff::default();

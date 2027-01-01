@@ -429,8 +429,15 @@ pub fn ironwood_coinbase(height: u32) -> Tx {
 /// sealed header Merkle root, and `nonce` distinguishes hashes. Returns the raw
 /// block hex, as `getblock` answers at verbosity zero, and its hash in display order.
 pub fn block_from_raw(transactions: &[Vec<u8>], nonce: u8) -> (String, String) {
+    block_after([0; 32], transactions, nonce)
+}
+
+/// [`block_from_raw`] as the child of the block whose hash is `parent`, in protocol
+/// byte order.
+fn block_after(parent: [u8; 32], transactions: &[Vec<u8>], nonce: u8) -> (String, String) {
     let mut raw = vec![0u8; 140];
     raw[..4].copy_from_slice(&4u32.to_le_bytes());
+    raw[4..36].copy_from_slice(&parent);
     raw[108] = nonce;
     raw.extend_from_slice(&[0xfd, 0x40, 0x05]);
     raw.extend_from_slice(&[0; 1344]);
@@ -516,11 +523,18 @@ mod node {
                 .insert(transaction.txid_display(), transaction.raw_hex());
         }
 
-        /// Appends a block at `height` holding `transactions`. Returns its display hash.
+        /// Appends a block at `height` holding `transactions`, as the child of the block
+        /// now at the height before it. Returns its display hash.
         pub fn push_block(&mut self, height: u64, transactions: &[Tx], nonce: u8) -> String {
-            let previous = self.blocks.get(&(height - 1)).map_or(0, |block| block.2);
+            let (parent, previous) = self
+                .blocks
+                .get(&(height - 1))
+                .map_or(([0; 32], 0), |(_, hash, size)| {
+                    (crate::hash::parse_display(hash).unwrap(), *size)
+                });
             let actions: u64 = transactions.iter().map(Tx::ironwood_actions).sum();
-            let (raw, hash) = block(transactions, nonce);
+            let encoded = transactions.iter().map(Tx::bytes).collect::<Vec<_>>();
+            let (raw, hash) = block_after(parent, &encoded, nonce);
             for transaction in transactions {
                 self.add_transaction(transaction);
             }

@@ -37,11 +37,13 @@ pub struct EnhanceAction {
 }
 
 /// One block's Enhance actions in block order and the node's Ironwood tree size
-/// after it (zero before activation). The hash is in protocol byte order.
+/// after it (zero before activation). The hashes are in protocol byte order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnhanceBlock {
     pub height: u64,
     pub hash: [u8; 32],
+    /// The hash of the block before it.
+    pub parent: [u8; 32],
     pub actions: Vec<EnhanceAction>,
     pub tree_size: u64,
 }
@@ -158,7 +160,9 @@ mod rpc {
             height: u64,
             prevouts: &Prevouts,
         ) -> Result<EnhanceBlock, NodeError> {
-            let (hash, actions) = self.enhance_actions(height, prevouts).await?;
+            let block = self.block_at(height).await?;
+            let hash = block.hash().0;
+            let actions = self.block_actions(&block, prevouts).await?;
             let tree_size = if height >= u64::from(network.ironwood_activation()) {
                 self.tree_size_at(crate::hash::display(&hash), height)
                     .await?
@@ -168,6 +172,7 @@ mod rpc {
             Ok(EnhanceBlock {
                 height,
                 hash,
+                parent: block.header.previous_block_hash.0,
                 actions,
                 tree_size,
             })
@@ -180,11 +185,15 @@ mod rpc {
             height: u64,
             prevouts: &Prevouts,
         ) -> Result<([u8; 32], Vec<EnhanceAction>), NodeError> {
-            let raw = self.raw_block(height.to_string()).await?;
-            let block = Block::from_exact_bytes(&raw)
-                .map_err(|error| NodeError::Block(error.to_string()))?;
+            let block = self.block_at(height).await?;
             let actions = self.block_actions(&block, prevouts).await?;
             Ok((block.hash().0, actions))
+        }
+
+        /// The node's current block at `height`.
+        async fn block_at(&self, height: u64) -> Result<Block, NodeError> {
+            let raw = self.raw_block(height.to_string()).await?;
+            Block::from_exact_bytes(&raw).map_err(|error| NodeError::Block(error.to_string()))
         }
 
         /// Actions of every Ironwood note in block order (ordinary Actions, then
