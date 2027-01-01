@@ -15,7 +15,7 @@ Receiver, Status, Enhance and Transparent for wallets on the shared NU9 devnet, 
 | `pir-devnet-tls` | TLS between publishers and query servers | 19453 |
 | `pir-devnet-query` | Receiver, Enhance and Status lookups | 19454 wallets, 19457 management |
 
-`pir-devnet.target` starts them all. Programs and settings are in `/opt/pir-devnet`, data in `/var/lib/pir-devnet`. Transparent and the publisher with Status get the largest CPU shares. Transparent's work for one block takes 21 to 28 seconds here and the devnet makes a block every 25. A wallet accepts transparent history only once it covers the newest block, so with Private queries on those funds can take a few minutes to show. Mainnet's 75 second blocks leave room. After a reset, Status has to finish one build between two blocks before it can answer. With a share of 90 it never did.
+`pir-devnet.target` starts them all, and Recovery Witness with them. Programs and settings are in `/opt/pir-devnet`, data in `/var/lib/pir-devnet`. Transparent and the publisher with Status get the largest CPU shares. Transparent's work for one block takes 21 to 28 seconds here and the devnet makes a block every 25. A wallet accepts transparent history only once it covers the newest block, so with Private queries on those funds can take a few minutes to show. Mainnet's 75 second blocks leave room. After a reset, Status has to finish one build between two blocks before it can answer. With a share of 90 it never did.
 
 ## Devnet resets
 
@@ -26,18 +26,11 @@ A reset also leaves the new chain shorter than the old one, which two checks wou
 - History and Details lookups ask whether their old newest block is still valid, and the node has no block at that height to answer with. They start again from the new chain and download it from the publishers on the same server.
 - Status keeps its newest 4,096 blocks, about 28 hours at 25 seconds a block. After a deeper reset it has none left to compare, so it reads the newest 4,096 again. It needs about 15 seconds without a new block to come back, so it stays away while someone mines blocks quickly.
 
-If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publisher` and `/var/lib/pir-devnet/query` aside, and start it again. Receiver then needs about 20 minutes and Enhance about 90 to read the chain from Ironwood on.
+If one of these doesn't recover, stop `pir-devnet.target`, which also stops Recovery Witness, move `/var/lib/pir-devnet/publisher` and `/var/lib/pir-devnet/query` aside, and start it again. Receiver then needs about 20 minutes and Enhance about 90 to read the chain from Ironwood on.
 
 ## Install
 
-1. Build from the workspace root. Without `native-reinspiring`, Enhance and Status speak older protocols that wallets refuse.
-
-   ```sh
-   RUSTFLAGS="-C target-cpu=x86-64-v3 -C target-feature=+pclmulqdq" cargo build --locked --profile release-fast -p pir-publisher -p pir-query-server \
-     --features pir-publisher/receiver,pir-publisher/status,pir-publisher/enhance,pir-publisher/transparent-history,pir-publisher/transparent-detail,pir-publisher/rocksdb-reader,pir-publisher/native-reinspiring,pir-query-server/receiver,pir-query-server/status,pir-query-server/enhance,pir-query-server/transparent-history,pir-query-server/transparent-detail,pir-query-server/native-reinspiring \
-     --bin pir-publisher --bin pir-query-server
-   ```
-
+1. Build the programs with [`update.py --build-only`](../README.md#updating-the-programs).
 2. Create the system user `receiver-devnet`. Copy both programs and this folder to `/opt/pir-devnet`, and the units to `/etc/systemd/system`. Create a file `unused-cookie` there that holds `unused:unused`. The publishers need one to start, but the node wrapper handles access itself. Install `grpcio` with `pip install --target /opt/pir-devnet/lib grpcio`, and `python3-aiohttp` from the distribution.
 3. Start `pir-devnet-node` and `pir-devnet-tls`, and copy its public root certificate, `/var/lib/pir-devnet/caddy/caddy/pki/authorities/local/root.crt`, to `/var/lib/pir-devnet/ca.crt`.
 4. Build transparent's starting data as `receiver-devnet`. `$T` is `/var/lib/pir-devnet/transparent`. Use the installed program for all three, and check that `shards.json` names the network `test`, since wallets refuse anything else.

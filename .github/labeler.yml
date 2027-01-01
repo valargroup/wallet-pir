@@ -152,6 +152,7 @@
         {
           "any-glob-to-any-file": [
             "tools/deploy/**",
+            "tools/nu9-devnet/**",
             "tools/infra/**",
             "tools/scripts/**",
             "tools/lib/**",

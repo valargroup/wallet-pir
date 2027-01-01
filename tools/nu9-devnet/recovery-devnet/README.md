@@ -69,14 +69,7 @@ Use a separate Ubuntu 24.04 host in the source's VPC. Allow public HTTPS,
 ACME validation and operator SSH. The example profile uses the private
 relay on Evan's devnet. Keep the DNS record DNS-only. Use systemd, Caddy,
 Python 3.12 and the distribution's `python3-aiohttp` package on the PIR host.
-Build from the workspace root on the target CPU with the pinned Rust toolchain.
-
-```sh
-cargo build --locked --profile release-fast \
-  -p pir-publisher -p pir-query-server -p pir-e2e-tests \
-  --features pir-publisher/recovery-witness,pir-query-server/recovery-witness,pir-e2e-tests/recovery-witness-probe \
-  --bin pir-publisher --bin pir-query-server --bin recovery-witness-probe
-```
+Build the programs with [`update.py --build-only`](../README.md#updating-the-programs).
 
 1. On the source host install `source.py` in `/opt/recovery-source` and
    `recovery-source.service` under `/etc/systemd/system`. In the root-only
