@@ -248,7 +248,9 @@ fn decode_transaction_ironwood(
             }
             _ => {}
         }
-        return Ok(parsed);
+        if parsed != ParsedIronwoodBundle::None {
+            return Ok(parsed);
+        }
     }
 
     if declared_variant == Some(OPAQUE_PAYLOAD_BUNDLE_VARIANT) {

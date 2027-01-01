@@ -888,3 +888,30 @@ mod rpc_tests {
         assert_eq!(via_rpc, via_node);
     }
 }
+
+#[test]
+fn v6_transaction_with_raw_hex_counts_ironwood_actions_for_action_pos() {
+    let ek = valid_encapsulation_key(21);
+    let block = sample_block(
+        901,
+        104,
+        vec![
+            json!({}),
+            json!({
+                "hex": "06000080deadbeef00000000",
+                "ironwood": { "actions": [{}, {}] },
+            }),
+            variant_one_tx(
+                &[JoinSplitShape::Payment2x2],
+                &[zkr1_payload(&ek), vec![0x22; OPAQUE_PAYLOAD_LEN]],
+                1,
+                true,
+            ),
+        ],
+    );
+
+    let raw_block = extract_raw_opaque_payloads(&block).unwrap();
+    assert_eq!(raw_block.actions.len(), 2);
+    assert_eq!(raw_block.actions[0].action_pos, 102);
+    assert_eq!(raw_block.actions[1].action_pos, 103);
+}
