@@ -65,6 +65,10 @@ same generation resumes the run in place.
 
 ## Host configuration
 
+On the shared NU9 devnet, update the three binaries with
+[`install.py`](../devnet-lookups/README.md#update) instead, which updates the
+other PIR services on that host too.
+
 Use a separate Ubuntu 24.04 host in the source's VPC. Allow public HTTPS,
 ACME validation and operator SSH. The example profile uses the private
 relay on Evan's devnet. Keep the DNS record DNS-only. Use systemd, Caddy,
