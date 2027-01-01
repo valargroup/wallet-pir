@@ -195,18 +195,31 @@ def pool_flags(name, kinds, identity):
     return before and not lead, lead
 
 
+# These light libraries finish the shared pool after the heavy chain.
+# Starting them beside that chain keeps their wall time off the tail.
+LONG_LIGHT_PACKAGES = frozenset({
+    'receiver-indexer',
+    'transparent-shared',
+    'receiver-pir-server',
+    'recovery-witness-shared',
+})
+
+
 def program_order(program):
     """Sort key for the shared pool.
 
     Lead programs take the light slots beside the first heavy program.
     The transparent publisher still precedes other HTTP programs and units.
+    Long light libraries start before shorter unit programs so they overlap
+    the heavy chain instead of finishing the pool.
     """
     if program.get('lead'):
-        return (0, -program.get('case_count', 0))
+        return (0, 0, -program.get('case_count', 0))
     publisher = (program.get('package') == 'transparent-publisher'
                  and not program.get('integration') and program.get('case_count', 0) > 0)
     group = 1 if publisher else 2 if program.get('integration') else 3
-    return (group, -program.get('case_count', 0))
+    late = 0 if program.get('package') in LONG_LIGHT_PACKAGES else 1
+    return (group, late, -program.get('case_count', 0))
 
 
 def runtime_runs_alone(name, kinds):

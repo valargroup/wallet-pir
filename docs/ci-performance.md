@@ -101,8 +101,9 @@ History and detail distribution tests compile on a separate publisher library
 command with `fixtures`. Fast keeps one history restart, one display restart,
 damage rejection and the interrupted-activation check; repeated store rebuilds
 stay behind `qualification-tests`.
-The publisher host, end-to-end test package and Transparent publisher
-fixture harness use the query host's fast compile profile. Test harnesses report a fixed process digest instead of
+The publisher host, end-to-end test package, Transparent publisher
+fixture harness and the other large fast libraries that a workspace
+rebuild still compiles use the query host's fast compile profile. Test harnesses report a fixed process digest instead of
 hashing the linked executable; deployed binaries still hash `/proc/self/exe`.
 The block-filter HTTP refusal campaign stays in qualification. Mutable service state is fresh; only immutable public
 runtime material is shared within
@@ -271,7 +272,8 @@ own copied immutable preparation bytes, and generic hint oracles still build
 independently.
 Other HTTP integration programs use the pool
 ahead of ordinary units. Within each group, binaries with more discovered cases start first,
-independently of Cargo's artifact order. Large unit executables are divided into
+independently of Cargo's artifact order. Long light libraries start
+before shorter unit programs so they overlap the heavy chain. Large unit executables are divided into
 at most three disjoint groups of exact discovered case names, within that same
 process limit. Each group retains dozens of serial cases and immutable fixture
 reuse; no case is omitted or repeated. HTTP integrations and the exclusive

@@ -255,6 +255,11 @@ class FastBuildTests(unittest.TestCase):
                                               case_count=40, lead=True)),
                 fast_build.program_order(dict(package='transparent-publisher', integration=False,
                                               case_count=30)))
+            self.assertLess(
+                fast_build.program_order(dict(package='receiver-indexer', integration=False,
+                                              case_count=29)),
+                fast_build.program_order(dict(package='pir-apm', integration=False,
+                                              case_count=77)))
         with patch.object(fast_build, 'available_cpus', return_value=3):
             exclusive, lead = fast_build.pool_flags('enhance-publisher', ['lib'], ('enhance-publisher', ''))
             self.assertTrue(exclusive)

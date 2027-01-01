@@ -104,7 +104,8 @@ stable commands rebuild first, then recovery, fixtures and the hint
 command compile in that warm directory. Their executables move to the
 side target and the stable artifacts are restored, so those commands
 reuse the rebuilt third-party crates. The publisher host, the
-end-to-end test package and the Transparent publisher fixture harness use
+end-to-end test package, the Transparent publisher fixture harness and the
+other large fast libraries that a workspace rebuild still compiles use
 the same fast compile profile as the query host.
 There are no named slow-unit exclusions.
 Required CLI features are enabled for binary unit targets. Ordinary cache,
@@ -121,6 +122,8 @@ scenario is first decoded against producer bytes, and every later check still
 sends it over HTTP and compares the complete answer. Large unit executables
 use up to three disjoint groups of exact discovered case names inside the same
 three-process limit; each group keeps fixture reuse and serial case deadlines.
+Long light libraries start before shorter unit programs so they overlap the
+heavy chain instead of finishing the pool.
 Status cases that prepare a generation stay together in one process and share
 prepared material and exported object bytes across publication identities.
 Authority and polling cases do not build that database, so they run as a

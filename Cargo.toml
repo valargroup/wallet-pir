@@ -147,3 +147,46 @@ incremental = false
 opt-level = 1
 codegen-units = 256
 incremental = false
+
+# Workspace rebuilds still compile these libraries and their consumers.
+# The same fast shape keeps that relink inside the warm job budget; the
+# remaining cases stay inside the unchanged per-case deadline.
+[profile.release-fast.package.enhance-publisher]
+opt-level = 1
+codegen-units = 256
+incremental = false
+
+[profile.release-fast.package.transparent-shared]
+opt-level = 1
+codegen-units = 256
+incremental = false
+
+[profile.release-fast.package.receiver-indexer]
+opt-level = 1
+codegen-units = 256
+incremental = false
+
+[profile.release-fast.package.receiver-pir-server]
+opt-level = 1
+codegen-units = 256
+incremental = false
+
+[profile.release-fast.package.zakura-server-chain]
+opt-level = 1
+codegen-units = 256
+incremental = false
+
+[profile.release-fast.package.transparent-tools]
+opt-level = 1
+codegen-units = 256
+incremental = false
+
+[profile.release-fast.package.status-publisher]
+opt-level = 1
+codegen-units = 256
+incremental = false
+
+[profile.release-fast.package.ironwood-publisher]
+opt-level = 1
+codegen-units = 256
+incremental = false

@@ -30,6 +30,7 @@ class WorkerRoles(unittest.TestCase):
         # History workers stay on pir-query-server.
         # Read-only inputs stay outside the writable state directories.
         # Fast checks keep this assertion on the shared operations suite.
+        # History workers stay on pir-query-server with inputs read-only.
         for (service, role), settings in SETTINGS.items():
             with self.subTest(service=service):
                 spec = REGISTRY[service]
