@@ -9,6 +9,10 @@ Covers the crates a wallet uses to recover transparent history over PIR:
 
 ## Unreleased
 
+- The publisher labels a Testnet journal's publications `"network": "test"`.
+  It used to label every chain `"main"`, whatever genesis block the journal
+  was pinned to. Mainnet publications are unchanged.
+
 - A history query server that a reorg fenced picks up the publisher's next
   publication within seconds. It refuses every wallet read while fenced, but a
   failed synchronization pass backed off 10 s, then 20 s, then 40 s, so on

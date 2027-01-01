@@ -1,6 +1,5 @@
 //! Time-tiered txid display publication: bootstrap, run, verify and bench.
 use zakura_pir_publisher::transparent as transparent_shard;
-use zakura_pir_publisher::transparent::filter as transparent_filter;
 
 use crate::history::publication::BoxError;
 use crate::tx_detail::{
@@ -169,7 +168,7 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
                 geometry: seal.geometry.clone(),
                 seal: seal.params(),
                 max_archive_shards: seal.max_archive_shards,
-                network: transparent_filter::NETWORK.to_string(),
+                network: crate::network_name(store.genesis_hash()).to_string(),
                 genesis_hash: store.genesis_hash().to_string(),
                 start_height: start,
                 base_parent: store
