@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Blocks with a payment whose PQ inputs share one authorization are read. NU9 allows
+  this, and the reader used to refuse the whole block, which stopped every service at
+  the block before it. Publishers must be running this when NU9 activates.
+
 - `recovery_witness`, behind the `recovery-witness` feature: every Ironwood Action's note
   commitment and nullifier in block order, coinbase included, with the node's tree
   size after the block.

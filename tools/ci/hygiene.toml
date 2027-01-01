@@ -229,5 +229,9 @@ pattern = "src/shared/pir-chain/tests/mixed-payment.bin"
 reason = "NU9 wire fixture from the pinned wallet-libraries transaction reader."
 
 [[allow_data]]
+pattern = "src/shared/pir-chain/tests/nu9-devnet-block-4798372.bin"
+reason = "NU9 devnet block whose payment shares one authorization across its PQ inputs."
+
+[[allow_data]]
 pattern = "src/shared/pir-chain/tests/sapling-withdrawal.bin"
 reason = "NU9 wire fixture from the pinned wallet-libraries transaction reader."
