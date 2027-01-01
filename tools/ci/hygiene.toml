@@ -25,6 +25,14 @@ pattern = "tools/deploy/query-server/install-node.json"
 reason = "The one configuration the query node installer release renders and ships."
 
 [[allow_data]]
+pattern = "tools/deploy/devnet-lookups/publisher*.json"
+reason = "Service configuration the NU9 devnet's lookup units load."
+
+[[allow_data]]
+pattern = "tools/deploy/devnet-lookups/query*.json"
+reason = "Service configuration the NU9 devnet's lookup units load."
+
+[[allow_data]]
 pattern = "tools/enhance/deploy/*.example.json"
 reason = "Public examples for the maintained deployment commands."
 
