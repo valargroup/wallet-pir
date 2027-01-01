@@ -15,7 +15,7 @@ Receiver, Status, Enhance and Transparent for wallets on the shared NU9 devnet, 
 | `pir-devnet-tls` | TLS between publishers and query servers | 19453 |
 | `pir-devnet-query` | Receiver, Enhance and Status lookups | 19454 wallets, 19457 management |
 
-`pir-devnet.target` starts them all. Programs and settings are in `/opt/pir-devnet`, data in `/var/lib/pir-devnet`. Transparent has the largest CPU share, because its work for one block takes 21 to 26 seconds here and the devnet makes a block every 25. A wallet accepts transparent history only once it covers the newest block, so with Private queries on those funds can take a few minutes to show. Mainnet's 75 second blocks leave room.
+`pir-devnet.target` starts them all. Programs and settings are in `/opt/pir-devnet`, data in `/var/lib/pir-devnet`. Transparent and the publisher with Status get the largest CPU shares. Transparent's work for one block takes 21 to 28 seconds here and the devnet makes a block every 25. A wallet accepts transparent history only once it covers the newest block, so with Private queries on those funds can take a few minutes to show. Mainnet's 75 second blocks leave room. After a reset, Status has to finish one build between two blocks before it can answer. With a share of 90 it never did.
 
 ## Devnet resets
 
@@ -24,7 +24,7 @@ A normal reset needs no operator step. Each publisher walks back to the last blo
 A reset also leaves the new chain shorter than the old one, which two checks would wait out. `pir-devnet-reset-watch` sees the drop and clears what they remember:
 
 - History and Details lookups ask whether their old newest block is still valid, and the node has no block at that height to answer with. They start again from the new chain and keep the bulk data they hold.
-- Status keeps its newest 4,096 blocks, about 28 hours at 25 seconds a block. After a deeper reset it has none left to compare, so it reads the newest 4,096 again. That needs the chain's tip to hold still for a few seconds, so Status stays away while someone mines blocks quickly.
+- Status keeps its newest 4,096 blocks, about 28 hours at 25 seconds a block. After a deeper reset it has none left to compare, so it reads the newest 4,096 again. It needs about 15 seconds without a new block to come back, so it stays away while someone mines blocks quickly.
 
 If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publisher` and `/var/lib/pir-devnet/query` aside, and start it again. Receiver then needs about 20 minutes and Enhance about 90 to read the chain from Ironwood on.
 
