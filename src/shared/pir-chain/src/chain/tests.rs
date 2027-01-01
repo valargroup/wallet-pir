@@ -452,7 +452,7 @@ fn a_devnet_block_with_shared_pq_inputs_matches_the_node_decoder() {
     let raw = &include_bytes!("../../tests/nu9-devnet-block-4798372.bin")[..];
     let node = NodeBlock::zcash_deserialize(raw).unwrap();
     let block = Block::from_exact_bytes(raw).unwrap();
-    assert_eq!(block.coinbase_height(), Some(Height(4_798_372)));
+    assert_eq!(block.coinbase_height().map(|h| h.0), Some(4_798_372));
     assert_eq!(block.hash().0, node.hash().0);
     assert_eq!(block.transactions.len(), node.transactions.len());
     for (tx, reference) in block.transactions.iter().zip(&node.transactions) {
