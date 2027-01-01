@@ -66,12 +66,12 @@ zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "
 zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "7876b5ae17858673419f44d13a27b506033bb485" }
 zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "7876b5ae17858673419f44d13a27b506033bb485" }
 
-zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "5692b02e346c79f84aa7d1d475944ff12ec8c8e9" }
-zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "5692b02e346c79f84aa7d1d475944ff12ec8c8e9" }
-zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "5692b02e346c79f84aa7d1d475944ff12ec8c8e9" }
-zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "5692b02e346c79f84aa7d1d475944ff12ec8c8e9" }
-zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "5692b02e346c79f84aa7d1d475944ff12ec8c8e9" }
-zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "5692b02e346c79f84aa7d1d475944ff12ec8c8e9" }
+zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
+zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
+zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
+zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
+zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
+zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
 
 
 # spiral-rs's Barrett reduction is intentionally wrapping: `barrett_raw_u128`

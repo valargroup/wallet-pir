@@ -444,3 +444,25 @@ fn retired_ironwood_variants_are_rejected() {
         assert!(Transaction::from_exact_bytes(raw).is_err());
     }
 }
+
+/// The NU9 devnet block that stopped every service. Its payment spends seven PQ coins
+/// under one shared authorization, so only the first input has a script.
+#[test]
+fn a_devnet_block_with_shared_pq_inputs_matches_the_node_decoder() {
+    let raw = &include_bytes!("../../tests/nu9-devnet-block-4798372.bin")[..];
+    let node = NodeBlock::zcash_deserialize(raw).unwrap();
+    let block = Block::from_exact_bytes(raw).unwrap();
+    assert_eq!(block.coinbase_height(), Some(Height(4_798_372)));
+    assert_eq!(block.hash().0, node.hash().0);
+    assert_eq!(block.transactions.len(), node.transactions.len());
+    for (tx, reference) in block.transactions.iter().zip(&node.transactions) {
+        assert_eq!(tx.hash().0, reference.hash().0);
+    }
+    let payment = &block.transactions[1];
+    assert_eq!(
+        crate::hash::display(&payment.hash().0),
+        "392fefd1b95afaeb4c57ec5265044c00ba4f418209347105c23b9e3913a772cb"
+    );
+    let spent: std::collections::HashSet<_> = payment.pq_inputs().iter().collect();
+    assert_eq!(spent.len(), 7);
+}
