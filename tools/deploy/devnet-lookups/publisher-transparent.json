@@ -1,0 +1,33 @@
+{
+  "management_listen": "127.0.0.1:19470",
+  "chain": {
+    "rpc_url": "http://127.0.0.1:19450/",
+    "rpc_cookie": "/opt/pir-devnet/unused-cookie",
+    "poll_ms": 2000
+  },
+  "transparent_history": {
+    "enabled": true,
+    "settings": {
+      "data_dir": "/var/lib/pir-devnet/transparent/details",
+      "publication_root": "/var/lib/pir-devnet/transparent/publications",
+      "initial_publication": "/var/lib/pir-devnet/transparent/bootstrap",
+      "recent_from": 4121684,
+      "recent_geometry": "decoupled-2k-8k",
+      "archive_geometry": "decoupled-32k-32k",
+      "range_profile": "zcash-transparent-range-v2",
+      "directory_choice": "all",
+      "listen": "127.0.0.1:19462",
+      "source_sha": "8d4bcd7c74dbe916f5057c844a387de033b186cd",
+      "follow_journal": true
+    }
+  },
+  "transaction_details": {
+    "enabled": true,
+    "settings": {
+      "root": "/var/lib/pir-devnet/transparent/details-root",
+      "journal": "/var/lib/pir-devnet/transparent/details",
+      "status_listen": "127.0.0.1:19463",
+      "max_recent_records": null
+    }
+  }
+}

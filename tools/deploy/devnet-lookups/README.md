@@ -8,6 +8,9 @@ Receiver, Status, Enhance and Transparent for wallets on the shared NU9 devnet, 
 | --- | --- | --- |
 | `pir-devnet-node` | Node calls: blocks from the private relay, transactions by ID and waiting transactions from the devnet's public wallet server | 19450 |
 | `pir-devnet-publisher` | Reads the chain for Receiver, Enhance and Status | 19451 management, 19452, 19455, 19456, 19458 |
+| `pir-devnet-transparent` | Reads the chain for transparent History and Details | 19462, 19463, 19470 management |
+| `pir-devnet-history` | History lookups | 19464 wallets, 19466 management, 19467 |
+| `pir-devnet-details` | Transaction detail lookups | 19465 wallets, 19468 management, 19469 |
 | `pir-devnet-status-window` | Clears Status's saved blocks after a deep reset | |
 | `pir-devnet-tls` | TLS between publishers and query servers | 19453 |
 | `pir-devnet-query` | Receiver, Enhance and Status lookups | 19454 wallets, 19457 management |

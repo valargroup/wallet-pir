@@ -1,0 +1,16 @@
+{
+  "management_listen": "127.0.0.1:19466",
+  "public_listen": "127.0.0.1:19464",
+  "transparent_history": {
+    "enabled": true,
+    "settings": {
+      "listen": "127.0.0.1:19467",
+      "shard_dir": "/var/lib/pir-devnet/query/history",
+      "cache_bytes": 1073741824,
+      "publisher": "https://127.0.0.1:19453",
+      "publisher_ca": "/var/lib/pir-devnet/ca.crt",
+      "publisher_network": "test",
+      "publisher_genesis": "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38"
+    }
+  }
+}
