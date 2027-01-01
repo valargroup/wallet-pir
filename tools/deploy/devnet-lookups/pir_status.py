@@ -11,7 +11,7 @@ from pathlib import Path
 BIN = Path("/opt/recovery-devnet")
 DATA = Path("/var/lib/pir-devnet")
 # Bytes that Enhance stores for each note, and that transparent recovery stores for each block.
-NOTE, BLOCK = 656, 48
+NOTE, BLOCK = 653, 48
 
 
 def revision():
@@ -73,7 +73,7 @@ def services(status):
         "status": {"ready": waiting is not None, "height": waiting},
         "enhance": {
             "ready": enhance.get("ready") is True,
-            "height": ask("19456/v1/health").get("anchor_height"),
+            "height": ask("19454/enhance/v1/init").get("anchor_height"),
             "read": stored("publisher/enhance/enhance/records.bin", NOTE),
             "of": status.get("published_notes"),
             "unit": "notes",
