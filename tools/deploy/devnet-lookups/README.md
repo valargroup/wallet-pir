@@ -8,6 +8,7 @@ Receiver, Status, Enhance and Transparent for wallets on the shared NU9 devnet, 
 | --- | --- | --- |
 | `pir-devnet-node` | Node calls: blocks from the private relay, transactions by ID and waiting transactions from the devnet's public wallet server | 19450 |
 | `pir-devnet-publisher` | Reads the chain for Receiver, Enhance and Status | 19451 management, 19452, 19455, 19456, 19458 |
+| `pir-devnet-status-window` | Clears Status's saved blocks after a deep reset | |
 | `pir-devnet-tls` | TLS between publishers and query servers | 19453 |
 | `pir-devnet-query` | Receiver, Enhance and Status lookups | 19454 wallets, 19457 management |
 
@@ -16,6 +17,8 @@ Receiver, Status, Enhance and Transparent for wallets on the shared NU9 devnet, 
 ## Devnet resets
 
 A normal reset needs no operator step. Each publisher walks back to the last block that both chains share, drops what came after it and reads the new chain.
+
+Status keeps only its newest 4,096 blocks, about 28 hours at 25 seconds a block. A reset that goes back further leaves it nothing to compare, so it would wait until the new chain reaches the oldest block it kept. `pir-devnet-status-window` watches for that drop, clears those blocks and restarts the publisher, and Status reads the newest 4,096 again.
 
 If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publisher` and `/var/lib/pir-devnet/query` aside, and start it again. Receiver then needs about 20 minutes and Enhance about 90 to read the chain from Ironwood on.
 

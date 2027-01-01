@@ -1,0 +1,20 @@
+[Unit]
+Description=NU9 devnet private lookups: clear Status's saved blocks after a deep reset
+After=pir-devnet-node.service pir-devnet-publisher.service
+PartOf=pir-devnet.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/pir-devnet/status_window.py http://127.0.0.1:19450/ /var/lib/pir-devnet/publisher/status/source pir-devnet-publisher.service
+MemoryMax=64M
+Restart=always
+RestartSec=5
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pir-devnet
+LimitCORE=0
+
+[Install]
+WantedBy=pir-devnet.target
