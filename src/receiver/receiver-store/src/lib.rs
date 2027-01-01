@@ -181,6 +181,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS receiver_payments ON payments(receiver,position);
             CREATE INDEX IF NOT EXISTS payments_height ON payments(height);
             CREATE TABLE IF NOT EXISTS commitments (position INTEGER PRIMARY KEY, height INTEGER NOT NULL REFERENCES blocks(height) ON DELETE CASCADE, cmx BLOB NOT NULL CHECK(length(cmx)=32));
+            CREATE INDEX IF NOT EXISTS commitments_height ON commitments(height);
             CREATE TABLE IF NOT EXISTS ironwood_shards (shard INTEGER PRIMARY KEY,
                 height INTEGER NOT NULL REFERENCES blocks(height) ON DELETE CASCADE, root BLOB NOT NULL CHECK(length(root)=32));
             CREATE TABLE IF NOT EXISTS witness_payloads (position INTEGER PRIMARY KEY REFERENCES payments(position) ON DELETE CASCADE,

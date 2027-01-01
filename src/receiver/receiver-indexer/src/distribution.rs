@@ -30,6 +30,7 @@ mod tls;
 
 #[derive(Clone)]
 pub struct Distribution {
+    network: Network,
     authority: Arc<Mutex<PublicationAuthority<Descriptor>>>,
     objects: Arc<PublishedObjectStore>,
     rpc: NodeClient,
@@ -45,16 +46,19 @@ struct Exported {
 }
 impl Distribution {
     /// Start in a new, withdrawn recovery epoch before exporting any material.
-    pub fn open(data_dir: PathBuf, rpc: NodeClient, retention_seconds: u64) -> Result<Self, Error> {
+    pub fn open(
+        network: Network,
+        data_dir: PathBuf,
+        rpc: NodeClient,
+        retention_seconds: u64,
+    ) -> Result<Self, Error> {
         let root = data_dir.join("distribution");
         std::fs::create_dir_all(&root)?;
         Ok(Self {
+            network,
             authority: Arc::new(Mutex::new(PublicationAuthority::open(
                 root.join("authority.json"),
-                scope(
-                    Network::Mainnet.genesis_hash(),
-                    crate::blocks::ironwood_activation(),
-                ),
+                scope(network.genesis_hash(), network.ironwood_activation()),
             )?)),
             objects: Arc::new(PublishedObjectStore::open(root.join("objects"))?),
             rpc,
@@ -118,7 +122,7 @@ impl Distribution {
         let mut inventory: Inventory =
             serde_json::from_reader(self.objects.open_retained(&previous.inventory.sha256)?)?;
         inventory.recovery_epoch = recovery_epoch;
-        inventory.validate(crate::blocks::ironwood_activation())?;
+        inventory.validate(self.network.ironwood_activation())?;
         for object in inventory.objects() {
             self.objects.open_retained(&object.sha256)?;
         }
@@ -321,7 +325,7 @@ impl Distribution {
             })
             .transpose()?;
         Ok(Inventory {
-            genesis: Network::Mainnet.genesis_hash(),
+            genesis: self.network.genesis_hash(),
             history_revision: revision,
             directory,
             filters,
@@ -392,7 +396,7 @@ async fn authority_check(
         return Err(StatusCode::BAD_REQUEST);
     }
     s.rpc
-        .check_network(Network::Mainnet.genesis_hash())
+        .check_network(s.network.genesis_hash())
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut answers = Vec::new();
@@ -470,7 +474,7 @@ impl pir_pipeline::publisher::Publication for Export {
         Ok(inventory)
     }
     async fn verify(&mut self, inventory: Inventory) -> Result<Inventory, Error> {
-        inventory.validate(crate::blocks::ironwood_activation())?;
+        inventory.validate(self.distribution.network.ironwood_activation())?;
         Ok(inventory)
     }
     async fn assemble(&mut self, inventory: Inventory) -> Result<Candidate, Error> {

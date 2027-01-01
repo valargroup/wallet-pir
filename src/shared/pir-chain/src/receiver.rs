@@ -73,13 +73,17 @@ mod rpc {
     }
 
     impl NodeClient {
-        /// A mainnet block at `height` and the Ironwood tree size after it, read by that block's
-        /// hash so a height reorg cannot mix two block versions. Before mainnet Ironwood
-        /// activation the size is zero. Testnet backfill is unsupported.
-        pub async fn receiver_boundary(&self, height: u32) -> Result<Checkpoint, NodeError> {
+        /// The block at `height` and the Ironwood tree size after it, read by that block's
+        /// hash so a height reorg cannot mix two block versions. Before `network`'s Ironwood
+        /// activation the size is zero.
+        pub async fn receiver_boundary(
+            &self,
+            network: Network,
+            height: u32,
+        ) -> Result<Checkpoint, NodeError> {
             let displayed = self.block_hash_display(u64::from(height)).await?;
             let hash = crate::hash::parse_display(&displayed)?;
-            let position = if height < Network::Mainnet.ironwood_activation() {
+            let position = if height < network.ironwood_activation() {
                 0
             } else {
                 let result: VerboseBlock = self.call("getblock", json!([displayed, 1])).await?;
@@ -159,13 +163,14 @@ mod rpc {
             Ok(header.time)
         }
 
-        /// The `count` mainnet blocks after `previous`, fetched at most `concurrency` at a time,
+        /// The `count` blocks of `network` after `previous`, fetched at most `concurrency` at a time,
         /// then checked as one chain before any is returned: each extends the last, its
         /// transactions match its header, and the node's tree size at the terminal block,
         /// read by its hash, equals `previous`'s position plus every Action in the batch.
         /// The caller must append every returned block in order from `previous`.
         pub async fn receiver_batch(
             &self,
+            network: Network,
             previous: &Checkpoint,
             count: u32,
             concurrency: u32,
@@ -220,7 +225,7 @@ mod rpc {
             }
             // Linked headers bind every downloaded block to this canonical terminal hash.
             // Check tree size once per batch, rather than downloading verbose transactions per block.
-            let anchor = self.receiver_boundary(end).await?;
+            let anchor = self.receiver_boundary(network, end).await?;
             if anchor.hash != parent || anchor.position != position {
                 return Err(NodeError::Block(
                     "receiver batch anchor or tree size mismatch".into(),

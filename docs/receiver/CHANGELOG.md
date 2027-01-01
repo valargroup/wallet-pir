@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Rewinding after a reorganization no longer searches every stored commitment once per
+  removed block. On the NU9 devnet's 1.7 million commitments a removed block took 86 ms,
+  so a reset that drops 3,856 blocks took over five minutes. An index on the commitments'
+  height makes that 10 ms. An existing store builds the index when it next opens, which
+  took 0.4 s and 20 MB there.
 - The directory lists payments made with Ironwood JoinSplits, which replace Ironwood
   Actions after NU9, when they were sent with the zero OVK. Before this, a swap payout to
   a one-time address after NU9 would not have been found. The record format is unchanged,

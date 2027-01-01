@@ -6,7 +6,7 @@ use zakura_server_chain::{receiver, Network, NodeClient, NodeError};
 
 pub use zakura_server_chain::receiver::{MAX_RECEIVER_BATCH_BLOCKS, MAX_RECEIVER_CONCURRENCY};
 
-/// Ironwood's mainnet activation height; earlier blocks have no Ironwood tree.
+/// Ironwood's mainnet activation height, the only one the command line and the probe use.
 pub fn ironwood_activation() -> u32 {
     Network::Mainnet.ironwood_activation()
 }
@@ -15,11 +15,11 @@ pub fn ironwood_activation() -> u32 {
 pub const FILTER_WINDOW_SECS: u32 = 7 * 24 * 3600;
 
 /// How many blocks the rolling filter window ending at `tip` retains: those spanning
-/// [`FILTER_WINDOW_SECS`] of mainnet target time (8,064 of 75 seconds before NU7, up to
+/// [`FILTER_WINDOW_SECS`] of `network`'s target time (8,064 of 75 seconds before NU7, up to
 /// 24,192 of 25 seconds after it; see [`Network::blocks_spanning`]), or `limit` if an
 /// operator set a lower one. The store's byte bound may still leave older blocks out.
-pub fn filter_window_blocks(tip: u32, limit: Option<u32>) -> u32 {
-    let spanning = Network::Mainnet.blocks_spanning(tip, FILTER_WINDOW_SECS);
+pub fn filter_window_blocks(network: Network, tip: u32, limit: Option<u32>) -> u32 {
+    let spanning = network.blocks_spanning(tip, FILTER_WINDOW_SECS);
     spanning
         .min(receiver_store::blocks::MAX_FILTER_BLOCKS)
         .min(limit.unwrap_or(u32::MAX))
@@ -27,8 +27,12 @@ pub fn filter_window_blocks(tip: u32, limit: Option<u32>) -> u32 {
 
 /// The block at `height` and the Ironwood note position after it; see
 /// [`NodeClient::receiver_boundary`].
-pub async fn boundary(rpc: &NodeClient, height: u32) -> Result<Checkpoint, NodeError> {
-    let checkpoint = rpc.receiver_boundary(height).await?;
+pub async fn boundary(
+    rpc: &NodeClient,
+    network: Network,
+    height: u32,
+) -> Result<Checkpoint, NodeError> {
+    let checkpoint = rpc.receiver_boundary(network, height).await?;
     Ok(Checkpoint {
         height: checkpoint.height,
         hash: checkpoint.hash,
@@ -41,6 +45,7 @@ pub async fn boundary(rpc: &NodeClient, height: u32) -> Result<Checkpoint, NodeE
 /// returned block in order from `previous`.
 pub async fn batch(
     rpc: &NodeClient,
+    network: Network,
     previous: &Checkpoint,
     count: u32,
     concurrency: u32,
@@ -51,7 +56,7 @@ pub async fn batch(
         position: previous.position,
     };
     Ok(rpc
-        .receiver_batch(&previous, count, concurrency)
+        .receiver_batch(network, &previous, count, concurrency)
         .await?
         .into_iter()
         .map(|block| {
@@ -86,7 +91,8 @@ mod tests {
     /// it, and an operator cap only ever shortens it.
     #[test]
     fn the_filter_window_spans_seven_target_days() {
-        use super::filter_window_blocks;
+        let filter_window_blocks =
+            |tip, limit| super::filter_window_blocks(super::Network::Mainnet, tip, limit);
         let nu7 = 3_543_405;
         assert_eq!(
             filter_window_blocks(super::ironwood_activation(), None),

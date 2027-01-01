@@ -15,6 +15,10 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[derive(Parser, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// The managed publisher's setting; the one-shot command is mainnet only.
+    #[arg(skip)]
+    #[serde(default)]
+    pub network: Network,
     #[arg(long)]
     pub data_dir: PathBuf,
     /// A node's RPC endpoint. Repeat it for more nodes: each pass runs on the mainnet
@@ -97,6 +101,7 @@ pub struct Config {
 impl From<&Config> for application::Config {
     fn from(args: &Config) -> Self {
         Self {
+            network: args.network,
             data_dir: args.data_dir.clone(),
             start_height: args.start_height,
             end_height: args.end_height,
@@ -123,7 +128,7 @@ impl Config {
         if !(60..=86_400).contains(&self.retention_seconds) {
             return Err("retention must be between one minute and one day".into());
         }
-        if self.start_height != crate::blocks::ironwood_activation() {
+        if self.start_height != self.network.ironwood_activation() {
             return Err(
                 "companion payloads and serving need history from Ironwood activation".into(),
             );
@@ -167,7 +172,7 @@ pub async fn publish(mut args: Config) -> Result<()> {
         .iter()
         .map(|url| NodeClient::new(url.clone(), args.cookie.as_deref()))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let genesis = Network::Mainnet.genesis_hash();
+    let genesis = args.network.genesis_hash();
     freshest(&nodes, genesis).await?;
     let config = application::Config::from(&args);
     application::refresh(

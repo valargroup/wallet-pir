@@ -631,7 +631,7 @@ async fn check_anchor(
 ) -> std::result::Result<Option<Failure>, NodeError> {
     rpc.check_network(Network::Mainnet.genesis_hash()).await?;
     for &(anchor, off_chain, claimed) in anchors {
-        match tree_mismatch(rpc, anchor).await? {
+        match tree_mismatch(rpc, Network::Mainnet, anchor).await? {
             None => {}
             Some(TreeMismatch::OffChain) => {
                 return Ok(Some(("answer_mismatch", json!({off_chain: anchor.height}))))
@@ -1666,6 +1666,7 @@ mod tests {
         // from, then the serving run publishes the same chain from memory.
         let dir = tempfile::tempdir().unwrap();
         let config = crate::application::Config {
+            network: Network::Mainnet,
             data_dir: dir.path().to_owned(),
             start_height: activation,
             end_height: None,
