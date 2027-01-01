@@ -28,6 +28,7 @@ def revision():
 
 
 def summary(status, activation, commit):
+    """Recovery Witness's own status, in the fields the admin page reads."""
     head = status.get("served") or {}
     return {
         "ready": status["ready"] is True and status.get("service") == "active",
@@ -89,6 +90,7 @@ def services(status):
 
 class PrivateServer(HTTPServer):
     def verify_request(self, request, client_address):
+        """Only the devnet server may ask."""
         return client_address[0] == self.peer
 
 
@@ -96,6 +98,7 @@ class Status(BaseHTTPRequestHandler):
     timeout = 4
 
     def do_GET(self):
+        """Answers /status with every service's state, or 503 if it can't be read."""
         if self.path != "/status":
             self.send_error(404)
             return
@@ -118,6 +121,7 @@ class Status(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def log_message(self, *args):
+        """Logs nothing, since the devnet server asks every few seconds."""
         pass
 
 

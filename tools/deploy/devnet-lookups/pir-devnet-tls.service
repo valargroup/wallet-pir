@@ -1,6 +1,6 @@
 [Unit]
 Description=NU9 devnet private lookups: local TLS between publisher and query server
-After=network-online.target 
+After=network-online.target
 PartOf=pir-devnet.target
 
 [Service]

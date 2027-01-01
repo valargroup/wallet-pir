@@ -34,6 +34,7 @@ def fields(data):
     at, found = 0, []
 
     def varint():
+        """The number at `at`, which moves past it."""
         nonlocal at
         value = shift = 0
         while True:
@@ -112,6 +113,7 @@ async def next_block(app, call):
 
 
 async def answer(app, call):
+    """The reply to one RPC call, from whichever server offers that method."""
     method, args = call["method"], call.get("params", [])
     if method == "getrawtransaction":
         reply = await transaction(app, args[0])
@@ -126,6 +128,7 @@ async def answer(app, call):
 
 
 async def forward(request):
+    """Answers one call or a batch, or 503 when the devnet's servers can't."""
     call = await request.json()
     try:
         if isinstance(call, list):
@@ -140,6 +143,7 @@ async def forward(request):
 
 
 async def session(app):
+    """Keeps the connections to the relay and the wallet server open while this runs."""
     async with (
         ClientSession(timeout=ClientTimeout(total=60, sock_read=15), trust_env=False,
                       connector=TCPConnector(limit=8)) as app["http"],
