@@ -2,6 +2,7 @@
 Description=Recovery-only publisher, replica and generation watcher
 After=caddy.service network-online.target
 Requires=caddy.service
+PartOf=pir-devnet.target
 
 [Service]
 User=recovery

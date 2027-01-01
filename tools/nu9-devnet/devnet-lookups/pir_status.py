@@ -1,5 +1,6 @@
 """Read-only status of the devnet's PIR services, on its private interface."""
 
+import functools
 import hashlib
 import json
 import subprocess
@@ -8,22 +9,33 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-BIN = Path("/opt/recovery-devnet")
+PROGRAMS = [
+    Path("/opt/recovery-devnet/pir-publisher"),
+    Path("/opt/recovery-devnet/pir-query-server"),
+    Path("/opt/recovery-devnet/recovery-witness-probe"),
+    Path("/opt/pir-devnet/pir-publisher"),
+    Path("/opt/pir-devnet/pir-query-server"),
+]
 DATA = Path("/var/lib/pir-devnet")
 # Bytes that Enhance stores for each note, and that transparent recovery stores for each block.
 NOTE, BLOCK = 653, 48
 
 
+@functools.lru_cache(maxsize=16)
+def digest(path, changed):
+    """A program's SHA-256, read again only when its modification time `changed` does."""
+    with path.open("rb") as program:
+        return hashlib.file_digest(program, "sha256").hexdigest()
+
+
 def revision():
-    """Only identify the source revision while all three installed binaries match."""
+    """The commit every service runs, or nothing once a program was replaced by hand."""
     manifest = Path(__file__).with_name("pir-build.json")
     if not manifest.exists():
         return None
     build = json.loads(manifest.read_text())
-    for name in ("pir-query-server", "pir-publisher", "recovery-witness-probe"):
-        with (BIN / name).open("rb") as binary:
-            if hashlib.file_digest(binary, "sha256").hexdigest() != build[name]:
-                return None
+    if any(digest(path, path.stat().st_mtime_ns) != build[path.name] for path in PROGRAMS):
+        return None
     return build["commit"]
 
 
@@ -69,6 +81,9 @@ def services(status):
     transparent = [
         ask(port + "/health").get("ready") is True for port in ("19466", "19468")
     ]
+    shards = ask("19464/transparent/v1/filters/shards").get("shards", [])
+    history = max((shard["end_height"] for shard in shards), default=None)
+    details = ask("19465/transparent/v1/txid/init").get("covered_through")
     return {
         "receiver": {"ready": receiver is not None, "height": receiver},
         "status": {"ready": waiting is not None, "height": waiting},
@@ -81,6 +96,7 @@ def services(status):
         },
         "transparent": {
             "ready": all(transparent),
+            "height": min(history, details) if history and details else None,
             "read": stored("transparent/details/blocks.bin", BLOCK),
             "of": status.get("source_height"),
             "unit": "blocks",
