@@ -34,13 +34,13 @@ If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publ
 
    ```sh
    RUSTFLAGS="-C target-cpu=x86-64-v3 -C target-feature=+pclmulqdq" cargo build --locked --profile release-fast -p pir-publisher -p pir-query-server \
-     --features pir-publisher/receiver,pir-publisher/status,pir-publisher/enhance,pir-publisher/transparent-history,pir-publisher/transparent-detail,pir-publisher/native-reinspiring,pir-query-server/receiver,pir-query-server/status,pir-query-server/enhance,pir-query-server/transparent-history,pir-query-server/transparent-detail,pir-query-server/native-reinspiring \
+     --features pir-publisher/receiver,pir-publisher/status,pir-publisher/enhance,pir-publisher/transparent-history,pir-publisher/transparent-detail,pir-publisher/rocksdb-reader,pir-publisher/native-reinspiring,pir-query-server/receiver,pir-query-server/status,pir-query-server/enhance,pir-query-server/transparent-history,pir-query-server/transparent-detail,pir-query-server/native-reinspiring \
      --bin pir-publisher --bin pir-query-server
    ```
 
 2. Create the system user `receiver-devnet`. Copy both programs and this folder to `/opt/pir-devnet`, and the units to `/etc/systemd/system`. Create a file `unused-cookie` there that holds `unused:unused`. The publishers need one to start, but the node wrapper handles access itself. Install `grpcio` with `pip install --target /opt/pir-devnet/lib grpcio`, and `python3-aiohttp` from the distribution.
-3. Start `pir-devnet-tls` once and copy its public root certificate, `/var/lib/pir-devnet/caddy/caddy/pki/authorities/local/root.crt`, to `/var/lib/pir-devnet/ca.crt`. Then enable and start `pir-devnet.target`.
-4. Build transparent's starting data as `receiver-devnet` before starting its units. `$T` is `/var/lib/pir-devnet/transparent`. Use the installed program for all three, and check that `shards.json` names the network `test`, since wallets refuse anything else.
+3. Start `pir-devnet-node` and `pir-devnet-tls`, and copy its public root certificate, `/var/lib/pir-devnet/caddy/caddy/pki/authorities/local/root.crt`, to `/var/lib/pir-devnet/ca.crt`.
+4. Build transparent's starting data as `receiver-devnet`. `$T` is `/var/lib/pir-devnet/transparent`. Use the installed program for all three, and check that `shards.json` names the network `test`, since wallets refuse anything else.
 
    ```sh
    pir-publisher ingest-events --zakura-rpc-url http://127.0.0.1:19450/ --zakura-cookie /opt/pir-devnet/unused-cookie \
@@ -54,6 +54,8 @@ If one doesn't recover, stop `pir-devnet.target`, move `/var/lib/pir-devnet/publ
    ```
 
    The reorg margin keeps the sealed transaction details at least 28,000 blocks below the tip. A reset below them would stop that service. They end at block 4,766,633, and the devnet's oldest save is at 4,793,852.
+
+   Then enable and start `pir-devnet.target`.
 5. Copy `routes.caddy` to `/etc/caddy/pir-devnet-routes.caddy` and add `import /etc/caddy/pir-devnet-routes.caddy*` to the site in `/etc/caddy/recovery-public.caddy`, above its last `handle`. Installing Recovery Witness's `wallet.caddy` again removes that line.
 6. Copy `pir_status.py` to `/opt/nu9-pir-status/` and `nu9-pir-status.service` to `/etc/systemd/system/`, then restart that unit. They replace the ones that reported Recovery Witness alone. The devnet's admin page reads this report.
 
