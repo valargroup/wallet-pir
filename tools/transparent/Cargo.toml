@@ -166,6 +166,11 @@ name = "publication_bench"
 path = "src/bin/publication_bench.rs"
 required-features = ["benchmarks", "publisher-tools"]
 
+[[bin]]
+name = "journal_bench"
+path = "src/bin/journal_bench.rs"
+required-features = ["benchmarks"]
+
 [[example]]
 name = "activity-reopen"
 path = "examples/activity-reopen.rs"
@@ -198,6 +203,10 @@ required-features = ["query-host"]
 [[test]]
 name = "service_tools"
 path = "tests/service_tools.rs"
+
+[[test]]
+name = "journal_bench"
+path = "tests/journal_bench.rs"
 
 [[test]]
 name = "simulation"

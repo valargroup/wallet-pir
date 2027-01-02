@@ -44,6 +44,8 @@
     "targets": [
       "transparent:transparent-publisher:doc:transparent_publisher",
       "transparent:transparent-tools:bin:publication_bench",
+      "transparent:transparent-tools:bin:journal_bench",
+      "transparent:transparent-tools:test:journal_bench",
       "transparent:transparent-publisher:lib:transparent_publisher",
       "transparent:transparent-publisher:test:immutable_objects",
       "transparent:pir-publisher:bin:pir-publisher",
