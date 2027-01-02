@@ -51,7 +51,19 @@ def heights():
         recovery = json.loads(subprocess.check_output(["/usr/local/bin/recovery-devnet", "status"], timeout=10))
     except (ValueError, subprocess.SubprocessError):
         recovery = {"ready": False}
-    return {**found, "recovery": recovery["served"]["height"] if recovery["ready"] else 0}
+    for name, tree in {"recovery": recovery, **recovery.get("pools", {})}.items():
+        found[name] = tree["served"]["height"] if tree["ready"] else 0
+    return found
+
+
+def expected(service, before):
+    """The products that have to catch up after `service` restarts.
+
+    Recovery's older pools count once they served `before` the update, since their first
+    read of the chain takes longer than an update should wait.
+    """
+    older = [pool for pool in ("sapling", "orchard") if before.get(pool)]
+    return [*SERVICES[service], *(older if service == "recovery-devnet" else [])]
 
 
 def restart(service):
@@ -91,16 +103,17 @@ def install(commit):
     for program in INSTALLED:
         shutil.copy2(program, previous(program))
     restarted = []
+    before = heights()
     try:
         for program in INSTALLED:
             put(STAGED / program.name, program)
-        for service, products in SERVICES.items():
+        for service in SERVICES:
             print("Restarting", service, flush=True)
             restarted.append(service)
             # A block newer than the restart, since the old answer can outlive a broken publisher.
             target = tip() + 1
             restart(service)
-            if not caught_up(products, target):
+            if not caught_up(expected(service, before), target):
                 raise RuntimeError(f"{service} didn't catch up")
     except Exception:
         print("Putting the previous programs back", flush=True)

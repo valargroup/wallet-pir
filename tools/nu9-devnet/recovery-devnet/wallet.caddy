@@ -1,5 +1,5 @@
 recovery-pir-devnet.valargroup.dev {
-	@wallet path /recovery-witness/v1/head /recovery-witness/v1/public/* /recovery-witness/v1/query
+	@wallet path_regexp ^/recovery-witness/v1/((sapling|orchard)/)?(head|public/[^/]+|query)$
 	handle @wallet {
 		header Cache-Control "no-store"
 		reverse_proxy 127.0.0.1:19445

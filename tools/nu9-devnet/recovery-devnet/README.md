@@ -2,6 +2,8 @@
 
 The test endpoint is `https://recovery-pir-devnet.valargroup.dev`. One 8-vCPU
 Droplet runs the publisher, a full query replica and a wallet access check.
+Mainnet and Testnet profiles serve the recovery trees of Ironwood, Orchard and
+Sapling. A custom network serves Ironwood alone.
 The validator stays on the selected network. This deployment is separate from
 the fleet Terraform state and has no dependency on Receiver.
 
@@ -9,7 +11,12 @@ the fleet Terraform state and has no dependency on Receiver.
 
 On the PIR Droplet, `sudo recovery-devnet status` reports the source height,
 replayed height, served head, last generation check and reason for a pause.
-The attempt ID and start time survive a normal service restart.
+The attempt ID and start time survive a normal service restart. The top level
+describes Ironwood; `pools` has the same for Sapling and Orchard.
+
+Each pool opens as soon as its own checks pass, and closes alone when one fails.
+The first read of Sapling and Orchard covers millions of blocks, so it takes
+hours. Ironwood stays open meanwhile.
 
 * For a normal reset on Evan's devnet, wait for the active generation to
   change. There is no operator step. A failed reset that leaves the existing
@@ -38,8 +45,8 @@ outage a previously verified chain can stay open for at most 30 seconds
 from the last fresh observation while RPC still agrees. A new process waits
 for a fresh check. A conflicting hash pauses access without erasing state.
 
-The first replay reads every block and its Ironwood count starting at
-activation. Check disk space for the current and replacement runs. The
+The first replay reads every block and the pool's note count starting at the
+pool's first block. Check disk space for the current and replacement runs. The
 controller compares the wallet head to the validator at the same height.
 Up to 255 notes the head suffices. With a complete group the controller
 locates the first public note by block height, makes an encrypted lookup
@@ -50,7 +57,8 @@ and verifies its path. A run that loses its generation cannot reopen the gate.
 For the shared Testnet fork, the source relay reports the height and hash
 of each saved checkpoint via authenticated `GET /checkpoints`. After a
 verified encrypted lookup the controller saves matching publisher journals
-in `/var/lib/recovery-devnet/checkpoints/<save>` on the PIR host. Each
+in `/var/lib/recovery-devnet/checkpoints/<save>` on the PIR host, and the older
+pools' in `checkpoints-sapling` and `checkpoints-orchard` beside it. Each
 directory contains just the block and leaf prefixes through the saved tip,
 plus an index manifest with the network profile, note count and checksums.
 
@@ -58,7 +66,7 @@ A new generation tries After NU9, Before NU9 and finally the original fork
 checkpoint. Only a checkpoint on the active chain with matching note count,
 profile and file digests is eligible. The publisher works on its own copy.
 The query server rebuilds its tables and the normal wallet checks still run.
-`recovery-devnet status` shows the selected save in `attempt.restored`.
+`recovery-devnet status` shows the save each pool started from in `attempt.restored`.
 A missing or invalid index falls back to an earlier save or full replay.
 An explicit `rebuild` ignores all saved indexes. A service restart on the
 same generation resumes the run in place.

@@ -8,6 +8,8 @@ https://127.0.0.1:19443 {
 	route {
 		reverse_proxy /.well-known/pir-service-discovery 127.0.0.1:19441
 		reverse_proxy /provider/recovery-witness/* 127.0.0.1:19442
+		reverse_proxy /provider/recovery-witness-sapling/* 127.0.0.1:19438
+		reverse_proxy /provider/recovery-witness-orchard/* 127.0.0.1:19439
 		respond 404
 	}
 }

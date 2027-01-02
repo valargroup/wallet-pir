@@ -10,8 +10,10 @@ from unittest.mock import AsyncMock, patch
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 
-from controller import Controller, Paused, configs
+from controller import OLD_POOLS, Controller, Paused, configs
 from source import allowed
+
+POOLS = ("ironwood", "sapling", "orchard")
 
 
 class ResetTests(unittest.IsolatedAsyncioTestCase):
@@ -22,6 +24,7 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
         self.feed = dict(generation="A", height=40, tip="hash40", synced=True,
                          updated=int(time.time()), schedule={"NU6.3": 20})
         self.notes = 256
+        self.old_pools = {}
         self.genesis = "12" * 32
         self.offline = False
 
@@ -36,7 +39,7 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
             if call["method"] == "getblockhash":
                 value = self.genesis if params[0] == 0 else f"hash{params[0]}"
             elif call["method"] == "getblock":
-                value = {"trees": {"ironwood": {"size": self.notes}}}
+                value = {"trees": {"ironwood": {"size": self.notes}, **self.old_pools}}
             else:
                 value = 41
             return web.json_response({"result": value})
@@ -63,11 +66,21 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
         c = Controller(self.profile, self.http, self.root)
         c.wait_for_discovery = AsyncMock()
 
-        async def probe(encrypted=False):
-            return dict(height=41, hash="hash41", notes=self.notes, passed=True)
+        async def probe(tree, encrypted=False):
+            notes = self.notes if tree.pool == "ironwood" else self.old_pools[tree.pool]["size"]
+            return dict(height=41, hash="hash41", notes=notes, passed=True)
 
         c.probe = AsyncMock(side_effect=probe)
         return c
+
+    def testnet(self):
+        """Switch to a profile that also serves the two older pools."""
+        self.profile["name"] = "Testnet"
+        self.old_pools = {"sapling": {"size": 300}, "orchard": {"size": 300}}
+        early = patch.dict(OLD_POOLS, Testnet=dict(sapling=5, orchard=10))
+        early.start()
+        self.addCleanup(early.stop)
+        self.c = self.controller()
 
     async def tick(self):
         try:
@@ -94,14 +107,14 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
         await self.tick()
         old = self.c.attempt["run"]
         pending = asyncio.create_task(asyncio.Event().wait())
-        self.c.requests.add(pending)
+        self.c.trees["ironwood"].requests.add(pending)
         self.feed["generation"] = "B"
         original = self.c.probe
 
-        async def reset_during_lookup(encrypted=False):
+        async def reset_during_lookup(tree, encrypted=False):
             if encrypted:
                 self.feed["generation"] = "C"
-            return await original(encrypted)
+            return await original(tree, encrypted)
 
         self.c.probe = reset_during_lookup
         await self.tick()
@@ -140,11 +153,11 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
         self.notes = 255
         await self.tick()
         self.assertTrue(self.c.admitted())
-        self.assertFalse(self.c.tested)
+        self.assertFalse(self.c.trees["ironwood"].tested)
         self.notes = 256
         await self.tick()
-        self.assertTrue(self.c.tested)
-        self.c.probe.assert_any_await(True)
+        self.assertTrue(self.c.trees["ironwood"].tested)
+        self.c.probe.assert_any_await(self.c.trees["ironwood"], True)
         self.genesis = "34" * 32
         await self.tick()
         self.assertFalse(self.c.admitted())
@@ -162,11 +175,44 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(pair), {"pir-publisher", "pir-query-server"})
         self.assertNotIn("receiver", json.dumps(pair))
 
+    async def test_an_older_pool_opens_and_closes_without_touching_ironwood(self):
+        self.testnet()
+        original = self.c.probe
+        reading = {"sapling"}
+
+        async def probe(tree, encrypted=False):
+            if tree.pool in reading:
+                raise Paused("waiting for head")
+            return await original(tree, encrypted)
+
+        self.c.probe = probe
+        await self.tick()
+        self.assertEqual([self.c.admitted(pool) for pool in POOLS], [True, False, True])
+        self.assertEqual(self.c.trees["sapling"].reason, "waiting for head")
+        reading.clear()
+        await self.tick()
+        self.assertTrue(self.c.admitted("sapling"))
+        # A table that disagrees with the chain closes that pool alone.
+        self.old_pools["orchard"] = {"size": 301}
+        self.c.probe = AsyncMock(return_value=dict(height=41, hash="hash41", notes=300))
+        self.notes = 300
+        await self.tick()
+        self.assertEqual([self.c.admitted(pool) for pool in POOLS], [True, True, False])
+        self.assertEqual(self.c.trees["orchard"].reason, "wrong note count")
+
+    async def test_every_pool_has_its_own_settings(self):
+        self.testnet()
+        pair = configs(self.profile, self.root)
+        for binary, listener in (("pir-publisher", "data_dir"), ("pir-query-server", "state_dir")):
+            sections = [pair[binary][name]["settings"] for name in (
+                "recovery_witness", "recovery_witness_sapling", "recovery_witness_orchard")]
+            self.assertEqual(len({section[listener] for section in sections}), 3)
+        self.assertEqual([section["activation_height"] for section in sections], [20, 5, 10])
+
     async def test_reset_copies_only_the_verified_prefix_and_rechecks_wallet_access(self):
         from controller import RECORD
 
-        self.profile["name"] = "Testnet"
-        self.c = self.controller()
+        self.testnet()
         digest = "ab" * 32
         self.c.checkpoint_tips = AsyncMock(return_value={
             "before-nu9": {"height": 20, "hash": digest},
@@ -177,31 +223,45 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
             if method == "getblockhash" and args == (20,):
                 return digest
             if method == "getblock" and args[0] == digest:
-                return {"trees": {"ironwood": {"size": 1}}}
+                return {"trees": dict.fromkeys(POOLS, {"size": 1})}
             return await original(generation, method, *args)
 
         self.c.call = read
         await self.c.check_source()
         await self.c.start("A")
-        journal = self.root / "runs" / self.c.attempt["run"] / "publisher/Testnet"
-        journal.mkdir(parents=True)
         record = RECORD.pack(20, bytes.fromhex(digest), 1)
-        (journal / "blocks.bin").write_bytes(record + RECORD.pack(21, bytes(32), 2))
-        (journal / "leaves.bin").write_bytes(b"x" * 32 + b"y" * 32)
+        folders = {"ironwood": "", "sapling": "-sapling", "orchard": "-orchard"}
+        prefixes = {}
+        for pool, suffix in folders.items():
+            journal = self.root / "runs" / self.c.attempt["run"] / f"publisher{suffix}/Testnet"
+            journal.mkdir(parents=True)
+            leaf = pool[:1].encode() * 32
+            # One record for every block since the pool's first, and one past the saved tip.
+            early = b"".join(RECORD.pack(height, bytes(32), 0)
+                             for height in range(self.c.trees[pool].first_height, 20))
+            prefixes[pool] = early + record
+            (journal / "blocks.bin").write_bytes(prefixes[pool] + RECORD.pack(21, bytes(32), 2))
+            (journal / "leaves.bin").write_bytes(leaf + b"y" * 32)
         await self.tick()
-        index = self.root / "checkpoints/before-nu9"
-        self.assertEqual((index / "blocks.bin").read_bytes(), record)
-        self.assertEqual((index / "leaves.bin").read_bytes(), b"x" * 32)
+        for pool, suffix in folders.items():
+            index = self.root / f"checkpoints{suffix}/before-nu9"
+            self.assertEqual((index / "blocks.bin").read_bytes(), prefixes[pool])
+            self.assertEqual((index / "leaves.bin").read_bytes(), pool[:1].encode() * 32)
         self.feed["generation"] = "B"
         await self.c.start("B")
         self.assertFalse(self.c.admitted())
-        self.assertEqual(self.c.attempt["restored"], "before-nu9")
-        copied = self.root / "runs" / self.c.attempt["run"] / "publisher/Testnet/leaves.bin"
-        self.assertFalse(copied.samefile(index / "leaves.bin"))
-        self.assertEqual(copied.read_bytes(), b"x" * 32)
+        self.assertEqual(self.c.attempt["restored"], dict.fromkeys(POOLS, "before-nu9"))
+        for pool, suffix in folders.items():
+            run = self.root / "runs" / self.c.attempt["run"]
+            copied = run / f"publisher{suffix}/Testnet/leaves.bin"
+            saved = self.root / f"checkpoints{suffix}/before-nu9/leaves.bin"
+            self.assertFalse(copied.samefile(saved))
+            self.assertEqual(copied.read_bytes(), pool[:1].encode() * 32)
         await self.tick()
-        self.assertTrue(self.c.admitted())
-        self.assertEqual(self.c.probe.await_count, 4)
+        for pool in POOLS:
+            self.assertTrue(self.c.admitted(pool))
+        # Each pool had its head and one encrypted lookup checked on both chains.
+        self.assertEqual(self.c.probe.await_count, 4 * len(POOLS))
         self.c.force.touch()
         await self.c.start("B")
         self.assertIsNone(self.c.attempt.get("restored"))
@@ -220,10 +280,11 @@ class ResetTests(unittest.IsolatedAsyncioTestCase):
         copy_index(source, index, anchor, restore=False)
         self.c.tips = {"before-nu9": anchor}
         target = self.root / "new"
+        tree = self.c.trees["ironwood"]
         for change in (dict(profile="another"), dict(hash="cd" * 32), dict(notes=2)):
             self.c.checkpoint_anchor = AsyncMock(return_value={**anchor, **change})
-            self.assertIsNone(await self.c.restore_index("B", target))
+            self.assertIsNone(await self.c.restore_index(tree, "B", target))
         (index / "leaves.bin").write_bytes(b"z" * 32)
         self.c.checkpoint_anchor = AsyncMock(return_value=anchor)
-        self.assertIsNone(await self.c.restore_index("B", target))
+        self.assertIsNone(await self.c.restore_index(tree, "B", target))
         self.assertFalse((target / "publisher/Testnet").exists())

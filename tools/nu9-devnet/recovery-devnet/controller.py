@@ -1,4 +1,8 @@
-"""Run two Recovery Witness processes and admit wallets only on a verified chain."""
+"""Run two Recovery Witness processes and admit wallets only on a verified chain.
+
+One publisher and one query server hold a recovery tree for each note pool. Every pool is
+checked and opened on its own, so a first read of Sapling or Orchard never closes Ironwood.
+"""
 import asyncio
 import hashlib
 import json
@@ -20,6 +24,13 @@ RPC = "http://127.0.0.1:19440/"
 PATH = "/recovery-witness/v1/"
 GRACE = 30
 POLL = 5
+# The first block that can add a note to each older pool, as the programs' presets have it.
+# A custom network serves Ironwood alone.
+OLD_POOLS = {
+    "Mainnet": dict(sapling=419_200, orchard=1_687_104),
+    "Testnet": dict(sapling=280_000, orchard=1_842_420),
+}
+PUBLISHER_PORTS = dict(ironwood=19442, sapling=19438, orchard=19439)
 
 
 def save(path, data):
@@ -28,26 +39,64 @@ def save(path, data):
     tmp.replace(path)
 
 
+class Tree:
+    """One pool's recovery tree: where it is kept and whether wallets may use it."""
+
+    def __init__(self, pool, first_height):
+        self.pool = pool
+        self.first_height = first_height
+        self.port = PUBLISHER_PORTS[pool]
+        # Ironwood came first and keeps the names it had when it was the only pool.
+        suffix = "" if pool == "ironwood" else "-" + pool
+        self.section = "recovery_witness" + suffix.replace("-", "_")
+        self.publisher = "publisher" + suffix
+        self.query = "query" + suffix
+        self.checkpoints = "checkpoints" + suffix
+        self.requests = set()
+        self.saved = set()
+        self.restart("starting")
+
+    def restart(self, reason):
+        """Forget what was checked, as for a new chain or new processes."""
+        self.close(reason)
+        self.saved.clear()
+        self.served = None
+        self.tested = False
+
+    def close(self, reason):
+        """Stop admitting wallets and drop the requests in progress."""
+        self.reason = reason
+        self.ready = False
+        for request in tuple(self.requests):
+            request.cancel()
+
+
+def trees(profile):
+    """Every pool this network serves, with Ironwood first."""
+    first = dict(ironwood=profile["activation_height"], **OLD_POOLS.get(profile["name"], {}))
+    return {pool: Tree(pool, height) for pool, height in first.items()}
+
+
 def configs(profile, root):
     genesis = list(bytes.fromhex(profile["genesis"])[::-1])
     name = profile["name"]
-    identity = dict(genesis=genesis, activation_height=profile["activation_height"])
-    if len(genesis) != 32 or not any(genesis) or identity["activation_height"] < 1:
+    if len(genesis) != 32 or not any(genesis) or profile["activation_height"] < 1:
         raise ValueError("invalid chain profile")
-    network = name.lower() if name in ("Mainnet", "Testnet") else {
-        "custom": dict(name=name, **identity)
-    }
     publisher = dict(
         management_listen="127.0.0.1:19441",
-        chain=dict(rpc_url=RPC, no_auth=True, poll_ms=2000),
-        recovery_witness=dict(enabled=True, settings=dict(
-            data_dir=str(root / "publisher"), network=network, bind="127.0.0.1:19442")))
-    query = dict(
-        management_listen="127.0.0.1:19447",
-        public_listen="127.0.0.1:19444",
-        recovery_witness=dict(enabled=True, settings=dict(
+        chain=dict(rpc_url=RPC, no_auth=True, poll_ms=2000))
+    query = dict(management_listen="127.0.0.1:19447", public_listen="127.0.0.1:19444")
+    for tree in trees(profile).values():
+        identity = dict(genesis=genesis, activation_height=tree.first_height)
+        network = name.lower() if name in ("Mainnet", "Testnet") else {
+            "custom": dict(name=name, **identity)
+        }
+        publisher[tree.section] = dict(enabled=True, settings=dict(
+            data_dir=str(root / tree.publisher), network=network,
+            bind=f"127.0.0.1:{tree.port}"))
+        query[tree.section] = dict(enabled=True, settings=dict(
             publisher="https://127.0.0.1:19443", publisher_ca=str(CONFIG / "ca.crt"),
-            state_dir=str(root / "query"), network=name, poll_seconds=2, **identity)))
+            state_dir=str(root / tree.query), network=name, poll_seconds=2, **identity))
     return {"pir-publisher": publisher, "pir-query-server": query}
 
 
@@ -102,6 +151,17 @@ class Paused(Exception):
     """A check has to succeed before the wallet endpoint can open."""
 
 
+# What a failed or malformed answer raises. The pool it concerns closes until a check passes.
+UNAVAILABLE = (OSError, TimeoutError, ClientError, KeyError, ValueError, TypeError)
+
+
+def notes_in(block, pool):
+    """How many notes `pool` holds after `block`. The validator leaves out an empty old pool."""
+    if pool == "ironwood":
+        return block["trees"][pool]["size"]
+    return block["trees"].get(pool, {}).get("size", 0)
+
+
 class Controller:
     def __init__(self, profile, http, state=STATE):
         self.profile = profile
@@ -109,19 +169,14 @@ class Controller:
         self.state = state
         self.key = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
         self.children = []
-        self.requests = set()
+        self.trees = trees(profile)
         self.deadline = 0
         self.generation = None
-        self.ready = False
-        self.tested = False
-        self.served = None
         self.source_height = None
         self.verified = None
-        self.reason = "starting"
         self.attempt = None
         self.calls = 0
         self.tips = {}
-        self.saved = set()
         self.options = {"headers": {"Content-Type": "application/json"}}
         if profile.get("relay"):
             self.options = dict(
@@ -130,31 +185,34 @@ class Controller:
         self.force = state / "rebuild"
 
     def close(self, reason):
-        self.reason = reason
-        self.ready = False
-        for request in tuple(self.requests):
-            request.cancel()
+        """Stop admitting wallets to every pool."""
+        for tree in self.trees.values():
+            tree.close(reason)
 
-    def admitted(self):
-        return (self.ready and time.monotonic() < self.deadline and not self.force.exists()
-                and not (self.state / "pause").exists())
+    def admitted(self, pool="ironwood"):
+        return (self.trees[pool].ready and time.monotonic() < self.deadline
+                and not self.force.exists() and not (self.state / "pause").exists())
 
     async def wallet(self, request):
-        if not self.admitted():
+        pool = request.match_info.get("pool", "ironwood")
+        if pool not in self.trees:
+            raise web.HTTPNotFound()
+        if not self.admitted(pool):
             raise web.HTTPServiceUnavailable()
+        requests = self.trees[pool].requests
         task = asyncio.current_task()
-        self.requests.add(task)
+        requests.add(task)
         try:
             body = await request.read()
             async with self.http.request(request.method, QUERY + request.path, data=body,
                                          allow_redirects=False, timeout=60) as answer:
                 payload = await answer.read()
-                if not self.admitted():
+                if not self.admitted(pool):
                     raise web.HTTPServiceUnavailable()
                 return web.Response(status=answer.status, body=payload,
                                     headers={"Cache-Control": "no-store"})
         finally:
-            self.requests.discard(task)
+            requests.discard(task)
 
     async def node(self, data, generation):
         self.calls += 1
@@ -164,7 +222,7 @@ class Controller:
                 raise Paused("RPC unavailable")
             if self.profile.get("relay") and reply.headers.get("X-Generation") != generation:
                 self.close("RPC generation changed")
-                raise Paused(self.reason)
+                raise Paused("RPC generation changed")
             return await reply.read()
 
     async def relay(self, request):
@@ -257,10 +315,10 @@ class Controller:
         except (ClientError, TimeoutError, ValueError, TypeError):
             return {}
 
-    async def checkpoint_anchor(self, generation, name):
+    async def checkpoint_anchor(self, tree, generation, name):
         tip = self.tips[name]
         height = tip["height"]
-        activation = self.profile["activation_height"]
+        activation = tree.first_height
         if not activation <= height <= self.source_height:
             return None
         digest = await self.call(generation, "getblockhash", height)
@@ -268,43 +326,43 @@ class Controller:
             return None
         block = await self.call(generation, "getblock", digest, 1)
         return dict(name=name, profile=self.key, activation=activation, height=height,
-                    hash=digest, notes=block["trees"]["ironwood"]["size"])
+                    hash=digest, notes=notes_in(block, tree.pool))
 
-    async def restore_index(self, generation, root):
+    async def restore_index(self, tree, generation, root):
         for name in self.tips:
-            source = self.state / "checkpoints" / name
+            source = self.state / tree.checkpoints / name
             if not source.is_dir():
                 continue
             try:
-                anchor = await self.checkpoint_anchor(generation, name)
+                anchor = await self.checkpoint_anchor(tree, generation, name)
                 if anchor:
-                    await asyncio.to_thread(copy_index, source, root / "publisher/Testnet",
-                                            anchor, restore=True)
+                    await asyncio.to_thread(copy_index, source,
+                                            root / tree.publisher / "Testnet", anchor, restore=True)
                     return name
             except (OSError, ValueError, KeyError, TypeError) as error:
-                print("Ignoring unusable PIR index", name, type(error).__name__, flush=True)
+                print("Ignoring unusable PIR index", tree.pool, name, type(error).__name__, flush=True)
         return None
 
-    async def save_indexes(self):
+    async def save_indexes(self, tree):
         for name, tip in self.tips.items():
-            if name in self.saved or tip["height"] > self.served["height"]:
+            if name in tree.saved or tip["height"] > tree.served["height"]:
                 continue
             try:
-                anchor = await self.checkpoint_anchor(self.generation, name)
+                anchor = await self.checkpoint_anchor(tree, self.generation, name)
                 if anchor:
-                    source = self.state / "runs" / self.attempt["run"] / "publisher/Testnet"
-                    target = self.state / "checkpoints" / name
+                    source = (self.state / "runs" / self.attempt["run"]
+                              / tree.publisher / "Testnet")
+                    target = self.state / tree.checkpoints / name
                     await asyncio.to_thread(copy_index, source, target, anchor, restore=False)
-                self.saved.add(name)
+                tree.saved.add(name)
             except (OSError, ValueError, KeyError, TypeError) as error:
-                print("Could not save PIR index", name, type(error).__name__, flush=True)
+                print("Could not save PIR index", tree.pool, name, type(error).__name__, flush=True)
 
     async def start(self, generation):
         await self.stop()
         marker = self.state / "attempt.json"
         old = json.loads(marker.read_text()) if marker.exists() else {}
         self.tips = await self.checkpoint_tips(generation)
-        self.saved.clear()
         forced = self.force.exists()
         fresh = forced or old.get("generation") != generation or old.get("profile") != self.key
         if fresh:
@@ -315,15 +373,15 @@ class Controller:
         root.mkdir(parents=True, exist_ok=True)
         if fresh:
             if not forced:
-                old["restored"] = await self.restore_index(generation, root)
+                old["restored"] = {pool: await self.restore_index(tree, generation, root)
+                                   for pool, tree in self.trees.items()}
             save(marker, old)
             if forced:
                 self.force.unlink(missing_ok=True)
         self.attempt = old
         self.generation = generation
-        self.served = None
-        self.tested = False
-        self.reason = "replaying"
+        for tree in self.trees.values():
+            tree.restart("replaying")
         for binary, config in configs(self.profile, root).items():
             if binary == "pir-query-server":
                 await self.wait_for_discovery()
@@ -346,12 +404,12 @@ class Controller:
                     pass
                 await asyncio.sleep(0.2)
 
-    async def probe(self, encrypted=False):
-        args = ["--rpc-url", RPC, "--activation-height", str(self.profile["activation_height"])] \
+    async def probe(self, tree, encrypted=False):
+        args = ["--rpc-url", RPC, "--activation-height", str(tree.first_height)] \
             if encrypted else ["--head-only"]
         proc = await asyncio.create_subprocess_exec(
             BIN / "recovery-witness-probe", "--origin", QUERY, "--network", self.profile["name"],
-            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            "--pool", tree.pool, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         try:
             data, _ = await asyncio.wait_for(proc.communicate(), 25)
         finally:
@@ -362,37 +420,43 @@ class Controller:
             raise Paused("waiting for encrypted lookup" if encrypted else "waiting for head")
         return json.loads(data)
 
-    async def verify(self):
-        head = await self.probe()
-        self.served = head
+    async def verify(self, tree):
+        """Open a pool once what wallets get from it matches the validator's chain."""
+        head = await self.probe(tree)
+        tree.served = head
         height = head["height"]
         if height < min(self.source_height, self.attempt["target"]):
             raise Paused("replaying")
         if await self.call(self.generation, "getblockhash", height) != head["hash"]:
             raise Paused("head is off chain")
         block = await self.call(self.generation, "getblock", head["hash"], 1)
-        if block["trees"]["ironwood"]["size"] != head["notes"]:
+        if notes_in(block, tree.pool) != head["notes"]:
             raise Paused("wrong note count")
-        if head["notes"] >= 256 and not self.tested:
-            self.close("checking first encrypted lookup")
-            report = await self.probe(True)
+        if head["notes"] >= 256 and not tree.tested:
+            tree.close("checking first encrypted lookup")
+            report = await self.probe(tree, True)
             if not report["passed"] or report["hash"] != await self.call(
                     self.generation, "getblockhash", report["height"]):
                 raise Paused("query check failed")
-            self.tested = True
-        if not self.ready:
+            tree.tested = True
+        if not tree.ready:
             if await self.check_source() != self.generation or self.force.exists():
                 raise Paused("recheck generation")
-            if "opened" not in self.attempt:
+            if tree.pool == "ironwood" and "opened" not in self.attempt:
                 self.attempt["opened"] = time.time()
                 save(self.state / "attempt.json", self.attempt)
-            for directory in (self.state / "runs").iterdir():
-                if (directory.name != self.attempt["run"] and directory.is_dir()
-                        and not directory.is_symlink() and len(directory.name) == 32
-                        and all(c in "0123456789abcdef" for c in directory.name)):
-                    await asyncio.to_thread(shutil.rmtree, directory)
-        self.ready = True
-        self.reason = "serving" if self.tested else "head only"
+            tree.ready = True
+            if all(other.ready for other in self.trees.values()):
+                await self.remove_old_runs()
+        tree.reason = "serving" if tree.tested else "head only"
+
+    async def remove_old_runs(self):
+        """Delete what earlier runs left, once every pool has a verified replacement."""
+        for directory in (self.state / "runs").iterdir():
+            if (directory.name != self.attempt["run"] and directory.is_dir()
+                    and not directory.is_symlink() and len(directory.name) == 32
+                    and all(c in "0123456789abcdef" for c in directory.name)):
+                await asyncio.to_thread(shutil.rmtree, directory)
 
     async def tick(self):
         if self.force.exists() or (self.state / "pause").exists():
@@ -404,9 +468,15 @@ class Controller:
             await self.start(generation)
         if any(child.returncode is not None for child in self.children):
             raise RuntimeError("recovery process stopped")
-        await self.verify()
-        if self.tested and self.admitted() and len(self.saved) < len(self.tips):
-            await self.save_indexes()
+        for tree in self.trees.values():
+            try:
+                await self.verify(tree)
+            except Paused as error:
+                tree.close(str(error))
+            except UNAVAILABLE as error:
+                tree.close(type(error).__name__)
+            if tree.tested and self.admitted(tree.pool) and len(tree.saved) < len(self.tips):
+                await self.save_indexes(tree)
 
     async def watch(self):
         while True:
@@ -414,12 +484,15 @@ class Controller:
                 await self.tick()
             except Paused as error:
                 self.close(str(error))
-            except (OSError, TimeoutError, ClientError, KeyError, ValueError, TypeError) as error:
+            except UNAVAILABLE as error:
                 self.close(type(error).__name__)
+            # The top level describes Ironwood, as it did when that was the only pool.
+            pools = {pool: dict(state=tree.reason, ready=self.admitted(pool), served=tree.served)
+                     for pool, tree in self.trees.items()}
             save(self.state / "status.json", dict(
-                state=self.reason, ready=self.admitted(), generation=self.generation,
+                **pools.pop("ironwood"), pools=pools, generation=self.generation,
                 updated=time.time(), last_verified=self.verified and self.verified["updated"],
-                source_height=self.source_height, served=self.served,
+                source_height=self.source_height,
                 attempt=self.attempt, rpc_calls=self.calls))
             await asyncio.sleep(POLL)
 
@@ -428,9 +501,10 @@ async def run():
     async with ClientSession(timeout=ClientTimeout(total=15), trust_env=False) as http:
         control = Controller(json.loads((CONFIG / "network.json").read_text()), http)
         wallet = web.Application(client_max_size=16 << 20)
-        wallet.router.add_get(PATH + "head", control.wallet, allow_head=False)
-        wallet.router.add_get(PATH + "public/{table}", control.wallet, allow_head=False)
-        wallet.router.add_post(PATH + "query", control.wallet)
+        for path in (PATH, PATH + "{pool:sapling|orchard}/"):
+            wallet.router.add_get(path + "head", control.wallet, allow_head=False)
+            wallet.router.add_get(path + "public/{table}", control.wallet, allow_head=False)
+            wallet.router.add_post(path + "query", control.wallet)
         rpc = web.Application(client_max_size=2048)
         rpc.router.add_post("/", control.relay)
         for app, port in ((rpc, 19440), (wallet, 19445)):

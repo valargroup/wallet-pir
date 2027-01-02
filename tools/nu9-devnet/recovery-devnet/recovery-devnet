@@ -9,6 +9,18 @@ import urllib.request
 from pathlib import Path
 
 state = Path("/var/lib/recovery-devnet")
+
+
+def progress(address):
+    """How far a pool's publisher has read the chain, and how many notes it published."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:" + address, timeout=1) as reply:
+            stats = json.load(reply)["stats"]
+        return {"replayed_height": stats["journal_height"], "published_notes": stats["notes"]}
+    except (OSError, KeyError, ValueError):
+        return {"replayed_height": None}
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("action", choices=["status", "rebuild", "pause", "resume"])
 args = parser.parse_args()
@@ -20,16 +32,14 @@ if args.action == "status":
     status["service"] = subprocess.run(
         ["systemctl", "is-active", "recovery-devnet"], capture_output=True, text=True,
         timeout=5).stdout.strip()
-    if status["age_seconds"] >= 30 or status["service"] != "active" or pause.exists():
-        status["ready"] = False
-    try:
-        with urllib.request.urlopen(
-                "http://127.0.0.1:19442/operator/recovery-witness/v1/metrics", timeout=3) as r:
-            stats = json.load(r)["stats"]
-        status["replayed_height"] = stats["journal_height"]
-        status["published_notes"] = stats["notes"]
-    except (OSError, KeyError, ValueError):
-        status["replayed_height"] = None
+    stopped = status["age_seconds"] >= 30 or status["service"] != "active" or pause.exists()
+    status["ready"] = status["ready"] and not stopped
+    status.update(progress("19442/operator/recovery-witness/v1/metrics"))
+    for pool, port in (("sapling", "19438"), ("orchard", "19439")):
+        entry = status.get("pools", {}).get(pool)
+        if entry:
+            entry["ready"] = entry["ready"] and not stopped
+            entry.update(progress(f"{port}/operator/recovery-witness-{pool}/v1/metrics"))
     print(json.dumps(status, indent=2))
 elif args.action == "pause":
     pause.touch()

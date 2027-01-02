@@ -15,6 +15,8 @@
 #   transaction_details  a pinned transaction's entry hash (fixtures/transaction-details.json)
 #   receiver             a pinned payment built into receiver-probe
 #   recovery_witness     the path of a pinned Ironwood action against the served head
+#   recovery_witness_sapling, recovery_witness_orchard
+#                        the same for the first note of each older pool
 # Exits non-zero naming every product that failed or took longer than 12 s.
 set -euo pipefail
 
@@ -44,9 +46,11 @@ transaction_details() { "$dir/txid-quality-canary" --url "$server" --fixture "$d
 receiver() { "$dir/receiver-probe" --origin "$server" --fixture-only; }
 
 recovery_witness() { "$dir/recovery-witness-probe" --origin "$server"; }
+recovery_witness_sapling() { "$dir/recovery-witness-probe" --origin "$server" --pool sapling; }
+recovery_witness_orchard() { "$dir/recovery-witness-probe" --origin "$server" --pool orchard; }
 
 export dir server
-export -f enhance status transparent_history transaction_details receiver recovery_witness
+export -f enhance status transparent_history transaction_details receiver recovery_witness recovery_witness_sapling recovery_witness_orchard
 ms() { local t=${EPOCHREALTIME/./}; echo $((t / 1000)); }
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT

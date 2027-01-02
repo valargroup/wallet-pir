@@ -52,6 +52,15 @@ def summary(status, activation, commit):
         "replayed_height": status.get("replayed_height"),
         "activation_height": activation,
         "served_height": head.get("height"),
+        "pools": {
+            pool: {
+                "ready": entry["ready"] is True,
+                "state": entry["state"],
+                "replayed_height": entry.get("replayed_height"),
+                "served_height": (entry.get("served") or {}).get("height"),
+            }
+            for pool, entry in status.get("pools", {}).items()
+        },
         "commit": commit,
     }
 

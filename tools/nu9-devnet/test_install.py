@@ -44,6 +44,16 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.restarts, list(install.SERVICES))
         self.assertEqual(json.loads(self.manifest.read_text())["commit"], "abc")
 
+    def test_an_older_recovery_pool_has_to_come_back_only_if_it_served_before(self):
+        self.heights |= {"sapling": 0, "orchard": 0}
+        with patch.object(install, "heights", lambda: self.heights):
+            install.install("abc")
+        self.assertEqual(self.programs(), {"new"})
+        self.heights["orchard"] = 100
+        with patch.object(install, "heights", lambda: self.heights):
+            with self.assertRaisesRegex(RuntimeError, "recovery-devnet"):
+                install.install("abc")
+
     def test_a_service_that_stays_at_the_old_block_restores_every_program(self):
         """The old answer at block 100 isn't proof that the restarted publisher works."""
         self.heights["transparent"] = 100
