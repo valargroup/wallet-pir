@@ -2,17 +2,32 @@ use super::{age, chart, escape, merged, number, timing_row, History, Point};
 use crate::quality::recovery::{Sample, View};
 use pir_apm::{
     incidents::Incident,
-    recovery::{ROUTES, STAGES},
+    recovery::{split, ROUTES, STAGES},
 };
 use std::fmt::Write;
 
-fn label(phase: &str) -> &'static str {
-    match phase {
-        "publisher" => "Shared publisher",
-        "query" => "Unified Query 02",
-        "query-edge" => "Query 02 HTTPS",
+fn label(phase: &str) -> String {
+    let (pool, role) = split(phase);
+    let what = match (pool, role) {
+        (None, "publisher") => "Shared publisher",
+        (None, "query") => "Unified Query 02",
+        (_, "publisher") => "separate publisher",
+        (_, "query") => "separate process on Query 02",
+        (_, "query-edge") => "Query 02 HTTPS",
         _ => "Unified wallet HTTPS",
+    };
+    match pool {
+        Some("sapling") => format!("Sapling: {what}"),
+        Some(_) => format!("Orchard: {what}"),
+        None => what.into(),
     }
+}
+
+/// Every Ironwood stage, and the older pools' once they were switched on.
+fn shown(view: &View) -> impl Iterator<Item = &'static str> + '_ {
+    STAGES
+        .into_iter()
+        .filter(|phase| split(phase).0.is_none() || view.stages.contains_key(*phase))
 }
 
 fn health(s: &Sample) -> &'static str {
@@ -80,7 +95,7 @@ pub(super) fn render(
     }
     out.push_str("<style>.recovery-charts{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))}.recovery-charts figure{margin:10px 0}.recovery-charts figcaption{font-size:13px}section:target{outline:2px solid var(--gold)}</style>");
     out.push_str("<p>Each probe checks a known note against the served root. The node independently verifies the block hash. No independent recovery root is available.</p><div class=table-wrap><table><tr><th>Stage</th><th>Mode</th><th>Observation</th><th>Height</th><th>Blocks behind node</th><th>Sample age</th></tr>");
-    for phase in STAGES {
+    for phase in shown(view) {
         let stage = view.stages.get(phase);
         let sample = view.samples.get(phase);
         let fresh = sample.filter(|s| s.fresh(phase, now));
@@ -103,7 +118,7 @@ pub(super) fn render(
         let _=write!(out,"<tr><th><a href='#{phase}'>{}</a></th><td>{mode}</td><td>{status}</td><td>{}</td><td>{}</td><td>{}</td></tr>",label(phase),gauge("height"),gauge("lag"),age(now,sample.map(|s|s.at as f64)));
     }
     out.push_str("</table></div><p>Blank intervals have no observations. Memory and disk cover each shared host. Request totals include probes.</p>");
-    for phase in STAGES {
+    for phase in shown(view) {
         let _ = write!(
             out,
             "<section class=card id='{phase}'><h2>{}</h2>",
@@ -168,7 +183,7 @@ pub(super) fn render(
                     n("table_bytes"),
                     number(s.values.counters.get("withdrawals").copied())
                 );
-                if phase == "publisher" {
+                if split(phase).1 == "publisher" {
                     let _ = write!(
                         out,
                         "<p>Journal height {} · {} reorgs · capacity stop height {}</p>",
@@ -203,7 +218,7 @@ pub(super) fn render(
                 ("memory_available_bytes", "shared host bytes"),
                 ("disk_available_bytes", "shared host bytes"),
             ]);
-            if phase == "query" {
+            if split(phase).1 == "query" {
                 gauges.push(("replica_lag", "blocks behind publisher"));
             } else {
                 gauges.push(("journal_height", "blocks"));
@@ -217,7 +232,7 @@ pub(super) fn render(
         }
         out.push_str("</div>");
         if !edge {
-            let timers: &[&str] = if phase == "query" {
+            let timers: &[&str] = if split(phase).1 == "query" {
                 &["fetch", "prepare", "query"]
             } else {
                 &["build"]
@@ -242,7 +257,7 @@ pub(super) fn render(
                         .flatten()
                 }));
             }
-            let rates: &[&str] = if phase == "query" {
+            let rates: &[&str] = if split(phase).1 == "query" {
                 &["query", "errors", "rejected", "prepare", "withdrawals"]
             } else {
                 &["build", "reorgs", "withdrawals"]
@@ -271,13 +286,19 @@ mod tests {
             sampled_at: 7200,
             ..Default::default()
         };
-        for key in STAGES {
+        for key in STAGES.into_iter().filter(|key| split(key).0.is_none()) {
             v.stages.insert(key.into(), Default::default());
         }
         let mut html = String::new();
         render(&mut html, &v, None, &[], 7200, 3600);
         assert_eq!(html.matches("Awaiting activation").count(), 4);
         assert!(!html.contains("At tip"));
+        assert!(!html.contains("Sapling"));
+        // An older pool appears once it was switched on.
+        v.stages.insert("sapling-query".into(), Default::default());
+        render(&mut html, &v, None, &[], 7200, 3600);
+        assert!(html.contains("Sapling: separate process on Query 02"));
+        assert!(!html.contains("Orchard"));
         let points = timeline(
             &[Point {
                 at: 4500,

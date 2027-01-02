@@ -86,14 +86,18 @@ fn log_detail(text: &str) -> String {
 }
 pub type Shared = Arc<RwLock<BTreeMap<String, Probe>>>;
 /// Services a probe may report: Status, the v12 Transparent history, the receiver
-/// directory, the one-query txid display and two Recovery origins.
-pub const SERVICES: [&str; 6] = [
+/// directory, the one-query txid display and two Recovery origins for each pool.
+pub const SERVICES: [&str; 10] = [
     "status",
     "transparent",
     "receiver",
     "txid",
     "recovery_query",
     "recovery_wallet",
+    "recovery_sapling_query",
+    "recovery_sapling_wallet",
+    "recovery_orchard_query",
+    "recovery_orchard_wallet",
 ];
 /// Parses the probe config: each service at most once, an absolute command, a
 /// 1–45 second timeout.

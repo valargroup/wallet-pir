@@ -99,10 +99,18 @@ for name in [unit] + [u for u in extra if u != unit]:
         if 'oom_kill' in events: entry['oom_kills'] = int(events['oom_kill'])
     units[name] = entry
 out['units'] = units
-if mode in ('recovery-query', 'recovery-publisher'):
+# Where each recovery process reports on itself. Sapling and Orchard run as their own processes.
+recovery = {
+    'recovery-publisher': (18381, '/operator/recovery-witness/v1/metrics'),
+    'recovery-query': (18081, '/recovery-witness/v1/metrics'),
+    'recovery-sapling-publisher': (18382, '/operator/recovery-witness-sapling/v1/metrics'),
+    'recovery-sapling-query': (18085, '/recovery-witness/v1/sapling/metrics'),
+    'recovery-orchard-publisher': (18383, '/operator/recovery-witness-orchard/v1/metrics'),
+    'recovery-orchard-query': (18085, '/recovery-witness/v1/orchard/metrics'),
+}
+if mode in recovery:
     import http.client
-    port, path = ((18081, '/recovery-witness/v1/metrics') if mode == 'recovery-query'
-                  else (18381, '/operator/recovery-witness/v1/metrics'))
+    port, path = recovery[mode]
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
     try:
         conn.request('GET', path)
@@ -126,6 +134,7 @@ print(json.dumps(out))
 # No leading `-`, so a name can never be read as a systemctl option.
 UNIT = re.compile(r'[A-Za-z0-9_.@][A-Za-z0-9_.@-]*')
 MAX_UNITS = 8
+RECOVERY = re.compile(r'recovery-((sapling|orchard)-)?(publisher|query)')
 
 
 def extra_units(target):
@@ -141,7 +150,7 @@ def sample(target, ssh):
     if not UNIT.fullmatch(target['unit']):
         raise ValueError('invalid service unit')
     mode = 'edge' if target.get('edge') else '-'
-    if target['sources'] in (['recovery-query'], ['recovery-publisher']):
+    if len(target['sources']) == 1 and RECOVERY.fullmatch(target['sources'][0]):
         mode = target['sources'][0]
     args = [target['unit'], target['data_dir'], mode, *extra_units(target)]
     if target.get('host'):

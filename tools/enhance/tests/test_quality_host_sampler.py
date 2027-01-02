@@ -159,6 +159,13 @@ class RemoteScriptTest(unittest.TestCase):
             self.assertEqual(sample['recovery'], {'height': 10})
             client.assert_called_with('127.0.0.1', 18081, timeout=2)
             conn.request.assert_called_with('GET', '/recovery-witness/v1/metrics')
+            for mode, port, path in (
+                    ('recovery-sapling-publisher', 18382, '/operator/recovery-witness-sapling/v1/metrics'),
+                    ('recovery-orchard-query', 18085, '/recovery-witness/v1/orchard/metrics')):
+                self.assertTrue(sampler.RECOVERY.fullmatch(mode))
+                self.run_remote('worker.service', '/', mode)
+                client.assert_called_with('127.0.0.1', port, timeout=2)
+                conn.request.assert_called_with('GET', path)
             conn.request.side_effect = ConnectionRefusedError()
             sample = self.run_remote('worker.service', '/', 'recovery-publisher')
             self.assertIn('disk_available_bytes', sample)

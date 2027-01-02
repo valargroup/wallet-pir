@@ -685,6 +685,12 @@ They show the shared publisher, the full Query 02 replica and two HTTPS checks.
 A passing encrypted query can coexist with a stalled replica. Check both the
 distance to the node and the distance to the publisher.
 
+Sapling and Orchard have the same four stages each, with the pool's name in front:
+`sapling-publisher`, `orchard-wallet-edge` and so on. Their publisher and query process
+are separate from the unified ones ([setup](../operations.md#orchard-and-sapling-recovery-on-their-own-processes)).
+A pool is hidden, and its missing stage files raise nothing, until its first stage file
+is written.
+
 ### Monitoring setup
 
 Use the workstation monitoring release procedure in [operations](../operations.md).
@@ -706,14 +712,16 @@ Preserve the previous binaries, configuration and stage files for rollback.
    listeners against the deployed roles. The sampler reads publisher
    `127.0.0.1:18381/operator/recovery-witness/v1/metrics` and Query 02
    `127.0.0.1:18081/recovery-witness/v1/metrics` locally on each host. No
-   wallet or provider proxy should forward these paths. The output must be
+   wallet or provider proxy should forward these paths. For Sapling and Orchard it
+   reads `127.0.0.1:18382` and `127.0.0.1:18383` on the coordinator and
+   `127.0.0.1:18085/recovery-witness/v1/{sapling,orchard}/metrics` on Query 02. The output must be
    the APM host snapshot, by default `hosts.json` beside the history database.
    Host memory and disk include the other products on that machine.
-3. On the independent monitor append [both probes](../../tools/enhance/deploy/recovery-probes.example.json)
+3. On the independent monitor append [each pool's two probes](../../tools/enhance/deploy/recovery-probes.example.json)
    to the existing `PIR_MONITOR_SERVICE_PROBES_CONFIG` array. Check the component
    name against the inventory. Preparing `monitor` with this release's pirctl
    installs the matching probe under its release directory. Check the executable,
-   revision and checksum before switching. Its public known note is compiled
+   revision and checksum before switching. One public known note per pool is compiled
    into the executable. Each command runs once per minute only when its own
    stage is enabled. No wallet inputs are recorded.
 4. Confirm all existing tabs, the four stages and both monitor status pages.

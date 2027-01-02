@@ -8,5 +8,25 @@
     "service": "recovery_wallet",
     "command": ["/opt/wallet-pir/monitor/current/probe/recovery-witness-probe", "--origin", "https://wallet-pir.valargroup.dev"],
     "timeout_seconds": 45
+  },
+  {
+    "service": "recovery_sapling_query",
+    "command": ["/opt/wallet-pir/monitor/current/probe/recovery-witness-probe", "--origin", "https://wallet-pir-query-02.valargroup.dev", "--pool", "sapling"],
+    "timeout_seconds": 45
+  },
+  {
+    "service": "recovery_sapling_wallet",
+    "command": ["/opt/wallet-pir/monitor/current/probe/recovery-witness-probe", "--origin", "https://wallet-pir.valargroup.dev", "--pool", "sapling"],
+    "timeout_seconds": 45
+  },
+  {
+    "service": "recovery_orchard_query",
+    "command": ["/opt/wallet-pir/monitor/current/probe/recovery-witness-probe", "--origin", "https://wallet-pir-query-02.valargroup.dev", "--pool", "orchard"],
+    "timeout_seconds": 45
+  },
+  {
+    "service": "recovery_orchard_wallet",
+    "command": ["/opt/wallet-pir/monitor/current/probe/recovery-witness-probe", "--origin", "https://wallet-pir.valargroup.dev", "--pool", "orchard"],
+    "timeout_seconds": 45
   }
 ]

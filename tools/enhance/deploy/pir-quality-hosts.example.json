@@ -31,6 +31,32 @@
       "data_dir": "/srv/wallet-pir-query"
     },
     {
+      "sources": ["recovery-sapling-publisher"],
+      "host_id": "wallet-pir-coordinator-01",
+      "unit": "recovery-old-pools-publisher.service",
+      "data_dir": "/srv/recovery-old-pools"
+    },
+    {
+      "sources": ["recovery-sapling-query"],
+      "host_id": "wallet-pir-query-02",
+      "host": "root@10.0.0.4",
+      "unit": "recovery-old-pools-query.service",
+      "data_dir": "/srv/wallet-pir-query"
+    },
+    {
+      "sources": ["recovery-orchard-publisher"],
+      "host_id": "wallet-pir-coordinator-01",
+      "unit": "recovery-old-pools-publisher.service",
+      "data_dir": "/srv/recovery-old-pools"
+    },
+    {
+      "sources": ["recovery-orchard-query"],
+      "host_id": "wallet-pir-query-02",
+      "host": "root@10.0.0.4",
+      "unit": "recovery-old-pools-query.service",
+      "data_dir": "/srv/wallet-pir-query"
+    },
+    {
       "sources": ["transparent-publisher"],
       "host_id": "wallet-pir-coordinator-01",
       "unit": "transparent-v12-publish-controller.service",

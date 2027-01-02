@@ -1,6 +1,9 @@
 use super::View;
 use crate::quality::Policy;
-use pir_apm::{incidents::Condition, recovery::Stage};
+use pir_apm::{
+    incidents::Condition,
+    recovery::{split, Stage},
+};
 
 pub(crate) fn conditions(
     view: &View,
@@ -85,7 +88,7 @@ pub(crate) fn conditions(
         at,
         "no approved head for 60s".into(),
     );
-    if phase == "publisher" {
+    if split(phase).1 == "publisher" {
         add(
             "capacity",
             "critical",

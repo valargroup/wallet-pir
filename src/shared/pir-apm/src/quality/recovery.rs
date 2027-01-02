@@ -1,4 +1,4 @@
-//! One publisher, one full replica and two independent encrypted checks.
+//! For each pool, one publisher, one full replica and two independent encrypted checks.
 use super::{
     data::{Histogram, Point, Reading, Values},
     SharedDashboard,
@@ -260,11 +260,11 @@ pub fn start(
                             r.values.gauges.insert("canonical".into(), f64::from(ok));
                         }
                     }
-                    if phase == "query" {
-                        if let Some(published) = view
-                            .samples
-                            .get("publisher")
-                            .and_then(|s| s.gauge("height"))
+                    if let (pool, "query") = recovery::split(phase) {
+                        let publisher =
+                            pool.map_or("publisher".into(), |pool| format!("{pool}-publisher"));
+                        if let Some(published) =
+                            view.samples.get(&publisher).and_then(|s| s.gauge("height"))
                         {
                             r.values
                                 .gauges
