@@ -1,0 +1,26 @@
+[Unit]
+Description=Private lookups of Sapling and Orchard recovery paths
+After=network-online.target wallet-pir-query-data.service
+Requires=wallet-pir-query-data.service
+AssertPathIsMountPoint=/srv/wallet-pir-query
+
+[Service]
+ExecStart=/opt/wallet-pir/recovery-old-pools-query/current/pir-query-server --config /etc/wallet-pir-query/recovery-old-pools.json
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=infinity
+Environment=RUST_LOG=info
+# Half the default weight, so the unified service keeps its latency when the CPU is busy.
+CPUWeight=50
+MemoryHigh=14G
+MemoryMax=16G
+MemorySwapMax=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/wallet-pir-query/recovery-old-pools
+ReadOnlyPaths=/etc/wallet-pir-query/recovery-old-pools.json
+
+[Install]
+WantedBy=multi-user.target

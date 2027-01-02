@@ -396,3 +396,14 @@ fn registry_and_discovery_publisher_configs_validate_independently() {
     .validate()
     .is_err());
 }
+
+#[cfg(feature = "recovery-witness")]
+#[test]
+fn the_deployed_old_pool_settings_are_accepted() {
+    let config: Config = serde_json::from_str(include_str!(
+        "../../../../tools/deploy/recovery-old-pools/publisher.example.json"
+    ))
+    .unwrap();
+    config.validate().unwrap();
+    assert_eq!(config.publishers().unwrap().len(), 2);
+}

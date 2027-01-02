@@ -652,3 +652,54 @@ For inventory-based rendering, include `recovery_witness` in the shared
 publisher's `managed_products` and set `recovery_witness` to `true` only on
 Query 02's combined role. Include the encrypted probe in both exact-check maps.
 Subsequent binary updates use the existing publisher and unified modes.
+
+## Orchard and Sapling recovery on their own processes
+
+Orchard and Sapling recovery run as two extra components: `recovery-old-pools-publisher`
+on the coordinator and `recovery-old-pools-query` on Query 02. Wallets use the same address
+as every other product. The processes are separate because the tables are large: a restart
+prepares several gigabytes, which takes longer than a unified deploy may wait. Ironwood stays
+in the unified processes. Query 02 is the only replica, so its outage makes private recovery
+unavailable.
+
+The units, settings and proxy route are in
+[`tools/deploy/recovery-old-pools`](../tools/deploy/recovery-old-pools/). Nothing installs them
+automatically.
+
+| Host | File in the repository | Installed as |
+| --- | --- | --- |
+| `coord` | `publisher.example.json` | `/etc/wallet-pir/recovery-old-pools-publisher.json` |
+| `coord` | `recovery-old-pools-publisher.service` | `/etc/systemd/system/` |
+| `coord` | `publisher.caddy` | a site in `/etc/caddy/Caddyfile` |
+| `query02` | `query-server.example.json` | `/etc/wallet-pir-query/recovery-old-pools.json` |
+| `query02` | `recovery-old-pools-query.service` | `/etc/systemd/system/` |
+
+Add one line to `/etc/wallet-pir/pirctl.conf` on each host:
+
+```
+recovery-old-pools-publisher unit=recovery-old-pools-publisher.service asset=pir-publisher config=/etc/wallet-pir/recovery-old-pools-publisher.json health=http://127.0.0.1:18085/health
+recovery-old-pools-query unit=recovery-old-pools-query.service asset=pir-query-server config=/etc/wallet-pir-query/recovery-old-pools.json health=http://127.0.0.1:18085/health probe=http://127.0.0.1:8098 products=recovery_witness_sapling,recovery_witness_orchard
+```
+
+Deploy both with `pirctl deploy <component> <sha> --cold`, since preparing the tables can take
+longer than the ordinary two minutes. `pirctl rollback <component>` restores the release before.
+
+### First activation
+
+Each step is undone by removing its route or stopping its process.
+
+1. Attach the `recovery-old-pools` volume and mount it at `/srv/recovery-old-pools` through
+   `/etc/fstab`. The publisher refuses to start while nothing is mounted there.
+2. Start the publisher and let it read the chain from each pool's first block. It runs at the
+   lowest priority. Watch `/operator/recovery-witness-{sapling,orchard}/v1/metrics` on
+   `127.0.0.1:18382` and `127.0.0.1:18383`.
+3. Compare each pool's note count and root with a node that did not feed the publisher.
+4. Add the coordinator's route on port 18444, then start the query process.
+5. Run `pir-probe --server http://127.0.0.1:8098 --products recovery_witness_sapling,recovery_witness_orchard`
+   on Query 02.
+6. Route `/recovery-witness/v1/sapling/*` and `/recovery-witness/v1/orchard/*` to
+   `127.0.0.1:8098` on Query 02, ahead of the unified matcher, then to Query 02 on the
+   coordinator. Repeat the probe against both public origins.
+
+Move the query process to its own machine when lookups take more than two seconds at the 99th
+percentile, or when the unified products slow down by more than a tenth under load.

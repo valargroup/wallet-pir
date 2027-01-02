@@ -1,0 +1,30 @@
+[Unit]
+Description=Publisher of the Sapling and Orchard recovery tables
+After=network-online.target zakurad.service
+Wants=network-online.target
+# The journals and tables need their own volume. Without it, fail instead of filling the system disk.
+RequiresMountsFor=/srv/recovery-old-pools
+AssertPathIsMountPoint=/srv/recovery-old-pools
+
+[Service]
+Type=simple
+ExecStart=/opt/wallet-pir/recovery-old-pools-publisher/current/pir-publisher --config /etc/wallet-pir/recovery-old-pools-publisher.json
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=infinity
+KillMode=mixed
+UMask=0077
+Environment=RUST_LOG=info RAYON_NUM_THREADS=2
+# Every other service on this host goes first.
+Nice=19
+CPUWeight=10
+IOWeight=10
+MemoryMax=12G
+MemorySwapMax=0
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/srv/recovery-old-pools
+
+[Install]
+WantedBy=multi-user.target

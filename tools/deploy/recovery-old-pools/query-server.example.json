@@ -1,0 +1,22 @@
+{
+  "management_listen": "127.0.0.1:18085",
+  "public_listen": "127.0.0.1:8098",
+  "recovery_witness_sapling": {
+    "enabled": true,
+    "settings": {
+      "publisher": "https://enhance-pir.valargroup.dev:18444",
+      "state_dir": "/srv/wallet-pir-query/recovery-old-pools/sapling",
+      "genesis": [8, 206, 61, 151, 49, 176, 0, 192, 131, 56, 69, 92, 138, 74, 107, 208, 93, 161, 110, 38, 177, 29, 170, 27, 145, 113, 132, 236, 232, 15, 4, 0],
+      "activation_height": 419200
+    }
+  },
+  "recovery_witness_orchard": {
+    "enabled": true,
+    "settings": {
+      "publisher": "https://enhance-pir.valargroup.dev:18444",
+      "state_dir": "/srv/wallet-pir-query/recovery-old-pools/orchard",
+      "genesis": [8, 206, 61, 151, 49, 176, 0, 192, 131, 56, 69, 92, 138, 74, 107, 208, 93, 161, 110, 38, 177, 29, 170, 27, 145, 113, 132, 236, 232, 15, 4, 0],
+      "activation_height": 1687104
+    }
+  }
+}

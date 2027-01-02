@@ -133,6 +133,15 @@ mod tests {
         assert!(config.validate().is_err());
     }
     #[test]
+    fn the_deployed_old_pool_settings_are_accepted() {
+        let config: Config = serde_json::from_str(include_str!(
+            "../../../../tools/deploy/recovery-old-pools/query-server.example.json"
+        ))
+        .unwrap();
+        let expected = ["recovery_witness_sapling", "recovery_witness_orchard"];
+        assert_eq!(config.validate().unwrap().products, expected);
+    }
+    #[test]
     fn a_replica_uses_only_the_publisher_and_its_own_cache() {
         let mut value = json!({
             "management_listen": "127.0.0.1:8812",
