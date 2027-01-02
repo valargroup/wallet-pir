@@ -224,6 +224,12 @@ async fn upgrade(
     if details && !source.details() {
         return Err("missing Details sidecars".into());
     }
+    // History journals keep scripts above the v3 10,000-byte ceiling only in
+    // display-v1. A copy that omitted that directory would convert and diff
+    // clean while dropping those events.
+    if !details && !from.join("display-v1").try_exists()? {
+        return Err("missing History sidecars".into());
+    }
     let last = limit(network)?;
     let stop = stop.unwrap_or(old.covered_through().ok_or("empty journal")?.min(last));
     if stop > last {
