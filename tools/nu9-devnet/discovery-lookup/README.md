@@ -4,7 +4,7 @@ Wallets find post-quantum payments at `https://nu9-pir.valargroup.org`, which ru
 
 ## Devnet resets
 
-`nu9-discovery-pir-reset-watch` asks the node for its height every 5 seconds. When the tables end more than 20 blocks above it, the chain was reset. The watcher then stops both services, deletes `/var/lib/nu9-discovery-pir/data` and starts them again. Lookups come back about a minute later.
+`nu9-discovery-pir-reset-watch` asks the node for its height every 5 seconds. When the tables end more than 20 blocks above it, the chain was reset. The watcher then stops both services, moves `/var/lib/nu9-discovery-pir/data` to `data.old`, starts them again and deletes the old tables. If it is interrupted, it goes on from `data.old`. Lookups come back about a minute later.
 
 Without it they stay away. The publisher never changes a span that it has published as final, which the first one is within 4,456 blocks of NU9. After a reset that span holds other payments, so the publisher refuses its own new tables.
 

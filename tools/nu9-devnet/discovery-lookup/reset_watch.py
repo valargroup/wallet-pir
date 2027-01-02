@@ -39,14 +39,18 @@ def published(data):
 
 
 def check(node, data):
-    """Clears the tables if they end at a block that the chain no longer reaches."""
-    height, covered = tip(node), published(data)
-    if height is None or covered is None or covered <= height + REORG:
-        return
-    print(f"chain is at {height}, but the tables end at {covered}. Starting over.", flush=True)
-    subprocess.run(["systemctl", "stop", *UNITS], check=True)
-    shutil.rmtree(data)
+    """Starts over if the tables end at a block that the chain no longer reaches."""
+    # It stays until both services run again, so an interrupted pass is finished by the next one.
+    old = data.with_name("data.old")
+    if not old.exists():
+        height, covered = tip(node), published(data)
+        if height is None or covered is None or covered <= height + REORG:
+            return
+        print(f"chain is at {height}, but the tables end at {covered}. Starting over.", flush=True)
+        subprocess.run(["systemctl", "stop", *UNITS], check=True)
+        data.rename(old)
     subprocess.run(["systemctl", "start", *UNITS], check=True)
+    shutil.rmtree(old)
 
 
 if __name__ == "__main__":

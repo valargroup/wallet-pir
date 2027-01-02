@@ -78,6 +78,14 @@ class ResetTests(unittest.TestCase):
         self.publish({"map": {"anchor_height": 4_795_298}})
         self.assertEqual(self.changes(4_795_301), [], "the new chain goes on")
 
+    def test_an_interrupted_reset_goes_on(self):
+        self.publish({"map": {"anchor_height": 4_799_695}})
+        with patch.object(reset_watch.subprocess, "run", side_effect=[None, InterruptedError]):
+            with self.assertRaises(InterruptedError):
+                self.changes(4_795_300)
+        self.assertEqual(self.changes(4_795_300), ["start empty"])
+        self.assertEqual(self.changes(4_795_301), [], "done")
+
 
 if __name__ == "__main__":
     unittest.main()
