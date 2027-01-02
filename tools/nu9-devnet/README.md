@@ -31,4 +31,4 @@ The command makes one build for both folders, so they can't end up reading block
 - The previous programs stay beside the new ones, as `<program>.previous`.
 - It installs programs only. Copy changed units, settings and scripts by hand, as each folder's README describes.
 
-Run the tests with `python3 -m unittest test_install` in this folder.
+Run the tests with `python3 -m unittest test_install` in this folder and `python3 -m unittest test_reset_watch` in `devnet-lookups`.

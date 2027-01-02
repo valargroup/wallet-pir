@@ -1,4 +1,4 @@
-"""Clears what the lookup services remember of the old chain after a devnet reset.
+"""Helps the lookup services back after a devnet reset or a restart.
 
 A reset leaves the new chain shorter than the old one. The services handle a reorg, where
 the new chain ends up longer, but two of their checks wait for that to happen:
@@ -9,6 +9,10 @@ the new chain ends up longer, but two of their checks wait for that to happen:
 
 The highest block seen is saved, and lowered only once a cleanup is finished. So a reset
 during a restart is still noticed, and an interrupted cleanup runs again.
+
+After a restart, Status answers only once it has rebuilt everything between two blocks. At
+its usual processor share Transparent's work can keep it from ever finishing in time, so
+its publisher gets a larger share until Status is ready.
 """
 import json
 import shutil
@@ -24,6 +28,9 @@ REORG = 20
 CALL = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "getblockcount", "params": []}).encode()
 PROVIDERS = ("http://127.0.0.1:19462/provider/v1/current", "http://127.0.0.1:19463/provider/txid/v1/current")
 LOOKUPS = ("history", "details")
+PUBLISHER_HEALTH = "http://127.0.0.1:19451/health"
+# The publisher's CPUWeight from its unit, and the one it gets while Status rebuilds.
+USUAL, REBUILDING = "400", "5000"
 
 
 def ask(url, body=None):
@@ -55,6 +62,16 @@ def systemctl(action, *units):
     subprocess.run(["systemctl", action, *units], check=True)
 
 
+def share_processor():
+    """Gives the publisher the larger share until Status is ready, then its usual one."""
+    health = ask(PUBLISHER_HEALTH)
+    wanted = USUAL if health and health["products"]["status"]["ready"] else REBUILDING
+    show = ["systemctl", "show", "--property=CPUWeight", "--value", "pir-devnet-publisher"]
+    if subprocess.check_output(show, text=True).strip() != wanted:
+        systemctl("set-property", "--runtime", "pir-devnet-publisher", f"CPUWeight={wanted}")
+        print(f"publisher's processor share is now {wanted}", flush=True)
+
+
 def clear_status(data):
     """Makes Status read its newest blocks again."""
     systemctl("stop", "pir-devnet-publisher")
@@ -69,6 +86,7 @@ def clear_lookups(data, node):
     for name in LOOKUPS:
         shutil.rmtree(data / "query" / name, ignore_errors=True)
     while not on_new_chain(node):
+        share_processor()
         time.sleep(2)
     systemctl("start", *units)
 
@@ -90,4 +108,5 @@ if __name__ == "__main__":
             new = saved.with_suffix(".new")
             new.write_text(str(height))
             new.replace(saved)
+        share_processor()
         time.sleep(5)

@@ -1,5 +1,5 @@
 [Unit]
-Description=NU9 devnet private lookups: clear what the services remember after a reset
+Description=NU9 devnet private lookups: help the services back after a reset or a restart
 After=pir-devnet-node.service pir-devnet-publisher.service pir-devnet-transparent.service
 PartOf=pir-devnet.target
 
