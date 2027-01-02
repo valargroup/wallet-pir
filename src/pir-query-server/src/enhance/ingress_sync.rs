@@ -951,6 +951,10 @@ async fn serve(r: QueryIngress, request: Request) -> Result<Response, ApiError> 
 }
 
 #[cfg(test)]
+#[path = "ingress_sync_tests.rs"]
+mod publication_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use enhance_shared::publication::METADATA_LIMIT;

@@ -271,3 +271,25 @@ async fn long_preparation_keeps_peer_promises_alive_without_restarting_it() {
     assert_eq!(result, 42);
     assert_eq!(renewals.load(Ordering::SeqCst), 3);
 }
+
+#[tokio::test(start_paused = true)]
+async fn slow_work_holding_a_lock_that_maintenance_needs_still_finishes() {
+    let shared = tokio::sync::Mutex::new(());
+    let result = tokio::time::timeout(
+        Duration::from_secs(600),
+        super::maintain_during(
+            async {
+                let _held = shared.lock().await;
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                42
+            },
+            Duration::from_secs(5),
+            || async {
+                let _held = shared.lock().await;
+            },
+        ),
+    )
+    .await
+    .expect("maintenance waited for a lock held by the work it had paused");
+    assert_eq!(result, 42);
+}

@@ -144,6 +144,11 @@ impl<T: SyncTask> SyncManager<T> {
 }
 /// Maintain peer promises while one owned phase runs. The operation is never
 /// cancelled by a timer, and maintenance does not start another consumer pass.
+///
+/// The operation keeps running during maintenance: both may need the same lock,
+/// and an operation paused while holding it, or next in line for it, would never
+/// let maintenance finish. Maintenance that has started always finishes, also
+/// when the operation ends first.
 pub async fn maintain_during<T, F, M, MF>(operation: F, interval: Duration, mut maintain: M) -> T
 where
     F: Future<Output = T>,
@@ -157,7 +162,16 @@ where
     loop {
         tokio::select! {
             result = &mut operation => return result,
-            _ = timer.tick() => maintain().await,
+            _ = timer.tick() => {}
+        }
+        let maintenance = maintain();
+        tokio::pin!(maintenance);
+        tokio::select! {
+            result = &mut operation => {
+                maintenance.await;
+                return result;
+            }
+            _ = &mut maintenance => {}
         }
     }
 }
