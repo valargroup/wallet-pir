@@ -14,7 +14,7 @@ tools keep their existing Cargo package names and CLI flags.
 | `scripts/` | Shared operator commands, including `wallet-pir-deploy.py` |
 | `lib/wallet_pir_ops/` | Shared deployment, locking, release and recovery implementation |
 | `deploy/`, `infra/` | Shared deployment resources and Terraform roots |
-| [`nu9-devnet/`](nu9-devnet/README.md) | Setup of the NU9 devnet's PIR server, to delete with that network |
+| [`nu9-devnet/`](nu9-devnet/README.md) | Setup of the NU9 devnet's PIR servers, to delete with that network |
 | `tests/operations/` | Shared operations and deployment tests |
 
 The [fleet operator guide](../docs/operations.md) describes deployment and
