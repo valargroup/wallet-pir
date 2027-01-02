@@ -26,10 +26,10 @@ and each other: the Cargo writers use different target directories, recovery
 keeps two build jobs and the fixture and hint commands keep four, so
 the writers stay inside the fast runner's memory cap. Fixtures compile
 before recovery on that side target, so the fixtures feature set stays warm.
-A lockfile change rebuilds the stable graph first, then compiles recovery,
-fixtures and the hint command in that warm directory. Their executables
-move to the side target and the stable artifacts are restored, so those
-commands reuse the rebuilt third-party crates.
+A lockfile change rebuilds the stable graph first, then copies that graph
+onto the side targets. Recovery, fixtures and the hint command compile
+there beside each other, so those commands reuse the rebuilt third-party
+crates and the hint harness does not wait for recovery.
 Receiver, status, and
 RocksDB chain-node targets stay in qualification.
 The Enhance and Transparent reader targets stay on this command: dropping
@@ -665,6 +665,36 @@ def stable_target_dir(environment=None):
     return Path(env.get('CARGO_TARGET_DIR', ROOT / 'target'))
 
 
+def seed_side_targets_from_stable(environment=None, *, recovery=False, hint=False):
+    """Replace stale side targets with the rebuilt stable graph.
+
+    A lockfile change leaves those directories on the previous third-party
+    crates. Copying the rebuilt stable artifacts lets recovery, fixtures and
+    the hint command compile on their own targets at the same time.
+    """
+    env = os.environ if environment is None else environment
+    stable = stable_target_dir(env)
+
+    def seed(destination):
+        snapshot_target(stable, destination)
+        incremental = destination / 'release-fast' / 'incremental'
+        if incremental.is_dir() and not incremental.is_symlink():
+            shutil.rmtree(incremental)
+        return destination
+
+    destinations = []
+    if recovery:
+        destinations.append(recovery_target_dir(env))
+    if hint:
+        destinations.append(hint_target_dir(env))
+    if len(destinations) == 1:
+        seed(destinations[0])
+        return
+    if destinations:
+        with ThreadPoolExecutor(max_workers=len(destinations)) as pool:
+            list(pool.map(seed, destinations))
+
+
 def snapshot_target(source, destination):
     """Copy one Cargo target directory, replacing any previous snapshot."""
     source = Path(source)
@@ -678,11 +708,6 @@ def snapshot_target(source, destination):
     else:
         destination.mkdir(parents=True, exist_ok=True)
     return destination
-
-
-def restore_target(snapshot, destination):
-    """Put a previously snapshotted Cargo target back in place."""
-    return snapshot_target(snapshot, destination)
 
 
 def relocate_executables(artifacts, source, destination):
@@ -703,9 +728,8 @@ def relocate_executables(artifacts, source, destination):
 def query_server_bin_env(package, target_name, executable):
     """Environment that makes operator tests spawn the query host built beside them.
 
-    Each harness has its host's absolute path compiled in. After a lockfile
-    change the hint harness is compiled in the stable target and then moved, so
-    that path names the stable host, which has no Enhance role.
+    Each harness has its host's absolute path compiled in. Operator tests must
+    start the query server from the same target that produced the harness.
     """
     if package != 'pir-query-server' or target_name != 'operator':
         return None
@@ -959,8 +983,9 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
     side_indices = recovery_indices + hint_indices
     try:
         # A lockfile change leaves the side targets on the previous graph.
-        # Rebuild the stable artifacts first, then copy them, so recovery,
-        # fixtures and the hint command do not compile those crates again.
+        # Rebuild the stable artifacts first, then copy them onto the side
+        # targets so recovery, fixtures and the hint command reuse those
+        # crates and compile beside each other.
         refresh_side = bool(side_indices) and side_lock_stale(env)
 
         def compile_indices(indices, side_env):
@@ -970,16 +995,8 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                                      collect_tests=not compile_only, test_details=True) or [])
             return collected
 
-        def install_side_artifacts(side_artifacts, side_dir):
-            if side_dir.is_symlink():
-                raise ValueError(f'side target must be a real directory: {side_dir}')
-            snapshot_target(stable_target_dir(env), side_dir)
-            incremental = side_dir / 'release-fast' / 'incremental'
-            if incremental.is_dir() and not incremental.is_symlink():
-                shutil.rmtree(incremental)
-            return relocate_executables(side_artifacts, stable_target_dir(env), side_dir)
-
-        if side_indices and not refresh_side:
+        def start_side_compiles():
+            nonlocal side_pool
             side_pool = ThreadPoolExecutor(max_workers=2)
             if recovery_indices:
                 def compile_recovery():
@@ -991,33 +1008,21 @@ def execute(selected, *, offline=False, compile_only=False, jobs=3,
                     hint_dir = prepare_hint_target(env)
                     return compile_indices(hint_indices, dict(env, CARGO_TARGET_DIR=str(hint_dir)))
                 side_futures.append(side_pool.submit(compile_hint))
+
+        if side_indices and not refresh_side:
+            start_side_compiles()
         for index, command in enumerate(commands):
             if index in side_indices:
                 continue
             artifacts.extend(run(command, env=env, stage='compile:fast', collect_tests=not compile_only,
                                  test_details=True) or [])
         if refresh_side:
-            # Compile the side commands in the warm stable directory, keep
-            # those executables on their side targets, then restore the stable
-            # artifacts for this run and the next one.
-            stable = stable_target_dir(env)
-            snapshot = stable.parent / f'{stable.name}-stable-snapshot'
-            snapshot_target(stable, snapshot)
-            try:
-                if recovery_indices:
-                    artifacts.extend(install_side_artifacts(
-                        compile_indices(recovery_indices, env), recovery_target_dir(env)))
-                    restore_target(snapshot, stable)
-                if hint_indices:
-                    artifacts.extend(install_side_artifacts(
-                        compile_indices(hint_indices, env), hint_target_dir(env)))
-            finally:
-                restore_target(snapshot, stable)
-                shutil.rmtree(snapshot, ignore_errors=True)
-        else:
-            for future in side_futures:
-                artifacts.extend(future.result() or [])
-            side_futures = []
+            seed_side_targets_from_stable(
+                env, recovery=bool(recovery_indices), hint=bool(hint_indices))
+            start_side_compiles()
+        for future in side_futures:
+            artifacts.extend(future.result() or [])
+        side_futures = []
         if side_indices:
             write_side_lock_stamp(env)
         if compile_only:

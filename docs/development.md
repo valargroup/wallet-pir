@@ -101,10 +101,10 @@ the selected recovery tests run. Those side compiles
 overlap the stable commands and each other. Recovery keeps two build jobs,
 fixtures and the hint command keep four. Fixtures compile before
 recovery on that side target, so the fixtures feature set stays warm. After a
-lockfile change the stable commands rebuild first, then recovery, fixtures
-and the hint command compile in that warm directory. Their executables move
-to the matching side target and the stable artifacts are restored, so those
-commands reuse the rebuilt third-party crates. The publisher host, the
+lockfile change the stable commands rebuild first, then that graph is copied
+onto the side targets. Recovery, fixtures and the hint command compile there
+beside each other, so those commands reuse the rebuilt third-party crates
+and the hint harness does not wait for recovery. The publisher host, the
 end-to-end test package, the Transparent publisher fixture harness and the
 other large fast libraries that a workspace rebuild still compiles use
 the same fast compile profile as the query host. The Enhance runtime

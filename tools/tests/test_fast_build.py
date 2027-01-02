@@ -754,8 +754,57 @@ class FastBuildTests(unittest.TestCase):
                          str(side / 'release-fast' / 'deps' / 'case'))
         self.assertEqual((side / 'release-fast' / '.fingerprint' / 'unit').read_text(),
                          'side-rebuild')
-        fast_build.restore_target(snapshot, stable)
+        fast_build.snapshot_target(snapshot, stable)
         self.assertEqual((fingerprints / 'unit').read_text(), 'stable')
+
+    def test_a_lockfile_change_compiles_side_commands_on_the_reseeded_targets(self):
+        recorded = []
+        recorded_lock = threading.Lock()
+        target = Path(self.directory.name) / 'target'
+        fingerprints = target / 'release-fast' / '.fingerprint'
+        fingerprints.mkdir(parents=True)
+        (fingerprints / 'unit').write_text('rebuilt-stable')
+
+        def run(command, **kwargs):
+            with recorded_lock:
+                recorded.append((command, dict(kwargs.get('env') or {})))
+            return []
+
+        with patch.object(fast_build, 'run', side_effect=run), \
+                patch.object(fast_build, 'side_lock_stale', return_value=True), \
+                patch.dict(os.environ, CARGO_TARGET_DIR=str(target)):
+            fast_build.execute(
+                ['pir-e2e-tests', 'pir-query-server', 'transparent-publisher',
+                 'recovery-witness-publisher', 'recovery-witness-shared'],
+                offline=True, compile_only=True,
+                products={'enhance', 'transparent', 'recovery-witness'})
+        cargo = [(command, env) for command, env in recorded if command[:2] == ['cargo', 'test']]
+        self.assertTrue(cargo)
+        stable = str(target)
+        recovery = str(target.parent / 'target-recovery-witness')
+        hint = str(target.parent / 'target-hint')
+        side_dirs = set()
+        for command, env in cargo:
+            directory = env.get('CARGO_TARGET_DIR')
+            if ('recovery_follow' in command
+                    or 'transparent-publisher/fixtures' in command
+                    or any(name in command for name in (
+                        'recovery-witness-publisher', 'recovery-witness-shared'))):
+                self.assertEqual(directory, recovery)
+                side_dirs.add(directory)
+            elif 'ci_hint' in command:
+                self.assertEqual(directory, hint)
+                side_dirs.add(directory)
+            else:
+                self.assertEqual(directory, stable)
+        self.assertEqual(side_dirs, {recovery, hint})
+        self.assertEqual((fingerprints / 'unit').read_text(), 'rebuilt-stable')
+        self.assertEqual(
+            (Path(recovery) / 'release-fast' / '.fingerprint' / 'unit').read_text(),
+            'rebuilt-stable')
+        self.assertEqual(
+            (Path(hint) / 'release-fast' / '.fingerprint' / 'unit').read_text(),
+            'rebuilt-stable')
 
     def test_moved_operator_tests_spawn_the_query_server_from_their_own_target(self):
         root = Path(self.directory.name)

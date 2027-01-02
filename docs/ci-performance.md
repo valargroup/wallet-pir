@@ -241,10 +241,10 @@ only the selected recovery tests run. Those side compiles overlap the
 stable commands and each other. Recovery keeps two build jobs, fixtures
 keep four, and the hint command keeps four. Fixtures compile before
 recovery on that side target, so the fixtures feature set stays warm.
-After a lockfile change the stable commands rebuild first, then recovery,
-fixtures and the hint command compile in that warm directory. Their
-executables move to the matching side target and the stable artifacts are
-restored, so those commands reuse the rebuilt third-party crates.
+After a lockfile change the stable commands rebuild first, then that graph
+is copied onto the side targets. Recovery, fixtures and the hint command
+compile there beside each other, so those commands reuse the rebuilt
+third-party crates and the hint harness does not wait for recovery.
 Publisher chain-node fixtures stay
 in qualification. The reader's receiver, status, and RocksDB targets stay in
 full qualification; the reader's Enhance and Transparent targets stay on the
