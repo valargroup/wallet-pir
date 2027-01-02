@@ -5,13 +5,12 @@ mod support;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use support::World;
-use zakura_pir_client::recovery_witness::{query_bytes, Error, MAGIC, MAX_ROWS};
+use zakura_pir_client::recovery_witness::{query_bytes, Error, Pool, MAGIC, MAX_ROWS, SET_MAGIC};
 
 /// At every block, a new wallet gets the paths of old, recent and the newest notes, and a
 /// wallet that never stops asking gets every answer, also while a table is built.
-#[tokio::test(flavor = "multi_thread")]
-async fn every_note_has_a_path_at_every_block() {
-    let world = World::new().await;
+async fn every_note_has_a_path_at_every_block(pool: Pool) {
+    let world = World::of(pool).await;
     world.chain().push(5, 0);
     let mut head = world.newest_head().await;
 
@@ -56,11 +55,11 @@ async fn every_note_has_a_path_at_every_block() {
         };
         for (url, operation) in [
             (
-                format!("{}/operator/recovery-witness/v1/metrics", world.provider),
+                format!("{}{}", world.provider, world.names().publisher_metrics),
                 "build",
             ),
             (
-                format!("{}/recovery-witness/v1/metrics", replica.management),
+                format!("{}{}/metrics", replica.management, world.names().wallet),
                 "prepare",
             ),
         ] {
@@ -73,8 +72,9 @@ async fn every_note_has_a_path_at_every_block() {
         for prefix in ["", "/provider", "/operator"] {
             assert_eq!(
                 reqwest::get(format!(
-                    "{}{prefix}/recovery-witness/v1/metrics",
-                    replica.origin
+                    "{}{prefix}{}/metrics",
+                    replica.origin,
+                    world.names().wallet
                 ))
                 .await
                 .unwrap()
@@ -110,6 +110,21 @@ async fn every_note_has_a_path_at_every_block() {
     assert!(busy.await.unwrap() > 6);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn every_ironwood_note_has_a_path_at_every_block() {
+    every_note_has_a_path_at_every_block(Pool::Ironwood).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_orchard_note_has_a_path_at_every_block() {
+    every_note_has_a_path_at_every_block(Pool::Orchard).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_sapling_note_has_a_path_at_every_block() {
+    every_note_has_a_path_at_every_block(Pool::Sapling).await;
+}
+
 /// The service starts with the notes of an earlier run. A note needs its row when its group
 /// fills and once more when its section fills. Every other block needs only a new head.
 #[tokio::test(flavor = "multi_thread")]
@@ -128,9 +143,8 @@ async fn paths_stay_complete_across_a_restart_and_a_section_end() {
 
 /// A reorg inside the unfinished group keeps the table. One that changes a full group ends the
 /// tables of the old chain.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reorg_replaces_the_notes_of_the_old_chain() {
-    let world = World::new().await;
+async fn a_reorg_replaces_the_notes_of_the_old_chain(pool: Pool) {
+    let world = World::of(pool).await;
     world.chain().reorg(0, &[200, 100, 50, 40], 0);
     let first = world.check_newest().await;
     let leaf = world.wallet().leaf(1);
@@ -153,6 +167,12 @@ async fn a_reorg_replaces_the_notes_of_the_old_chain() {
     let second = world.check_newest().await;
     assert_eq!(second.block().table_id, first.block().table_id);
     assert_ne!(second.root(), first.root());
+    // The withdrawal ended every view, but the same rows are not prepared again.
+    let management = &world.query.as_ref().unwrap().management;
+    let metrics = reqwest::get(format!("{management}{}/metrics", world.names().wallet));
+    let metrics = metrics.await.unwrap().bytes().await.unwrap();
+    let metrics: serde_json::Value = serde_json::from_slice(&metrics).unwrap();
+    assert_eq!(metrics["stats"]["prepare"]["count"], 1);
 
     let wallet = world.wallet();
     let checked_second = wallet.checked(&second).unwrap();
@@ -171,11 +191,25 @@ async fn a_reorg_replaces_the_notes_of_the_old_chain() {
     assert!(matches!(asked.await, Err(Error::Revision)));
 
     // This query names a table that is served, but has the size of a query for a larger one.
-    let mut query = [MAGIC.as_slice(), &third.block().table_id].concat();
+    let magic = match pool {
+        Pool::Ironwood => MAGIC,
+        Pool::Sapling | Pool::Orchard => SET_MAGIC,
+    };
+    let mut query = [magic.as_slice(), &third.block().table_id].concat();
     query.resize(query_bytes(MAX_ROWS), 0);
-    let url = format!("{}/recovery-witness/v1/query", world.origin);
+    let url = format!("{}{}/query", world.origin, world.names().wallet);
     let request = reqwest::Client::new().post(url).body(query);
     assert_eq!(request.send().await.unwrap().status(), 400);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reorg_replaces_the_ironwood_notes_of_the_old_chain() {
+    a_reorg_replaces_the_notes_of_the_old_chain(Pool::Ironwood).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reorg_replaces_the_orchard_notes_of_the_old_chain() {
+    a_reorg_replaces_the_notes_of_the_old_chain(Pool::Orchard).await;
 }
 
 /// A disconnected replica can answer private queries until it learns of a
@@ -262,6 +296,7 @@ async fn custom_network_checks_the_first_table_and_rejects_a_different_wallet_ne
             genesis: [31; 32],
             activation_height: 123_456,
         },
+        Pool::Ironwood,
         0,
     )
     .await;
@@ -270,15 +305,22 @@ async fn custom_network_checks_the_first_table_and_rejects_a_different_wallet_ne
     let head = world.check_newest().await;
     assert_eq!(head.block().height, 123_456);
     assert!(world.wallet().open(&head).await.unwrap().is_none());
-    assert!(verify_network(&world.origin, "Testnet", None)
-        .await
-        .is_err());
+    assert!(
+        verify_network(&world.origin, "Testnet", Pool::Ironwood, None)
+            .await
+            .is_err()
+    );
     world.chain().push(1, 0);
     world.check_newest().await;
     let leaf = world.wallet().leaf(1);
-    let report = verify_network(&world.origin, "Ironwood-dev", Some((1, &leaf)))
-        .await
-        .unwrap();
+    let report = verify_network(
+        &world.origin,
+        "Ironwood-dev",
+        Pool::Ironwood,
+        Some((1, &leaf)),
+    )
+    .await
+    .unwrap();
     assert_eq!(report["height"], 123_457);
     world.stop().await;
 }

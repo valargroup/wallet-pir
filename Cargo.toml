@@ -66,12 +66,14 @@ zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "
 zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "7876b5ae17858673419f44d13a27b506033bb485" }
 zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "7876b5ae17858673419f44d13a27b506033bb485" }
 
-zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
-zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
-zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
-zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
-zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
-zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515" }
+# The revision before this pin plus the split Sapling and Orchard recovery tables
+# (wallet-libraries#795), so the other services keep the library they run.
+zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34" }
+zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34" }
+zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34" }
+zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34" }
+zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34" }
+zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34" }
 
 
 # spiral-rs's Barrett reduction is intentionally wrapping: `barrett_raw_u128`

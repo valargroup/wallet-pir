@@ -204,6 +204,8 @@ fn contract_info_reports_compiled_products_without_configuration() {
         "transaction_details",
         "receiver",
         "recovery_witness",
+        "recovery_witness_sapling",
+        "recovery_witness_orchard",
         "registry",
         "discovery",
     ]

@@ -4,6 +4,7 @@
 use axum::{extract::State, routing::post, Json, Router};
 use pir_pipeline::service::Shutdown;
 use recovery_witness_publisher::{store::*, Network};
+use recovery_witness_shared::{names, Names};
 #[path = "../../../../src/pir-query-server/tests/support/status_tls.rs"]
 mod tls;
 use serde_json::{json, Value};
@@ -16,11 +17,14 @@ use zakura_pir_client::recovery_witness::{
 };
 use zakura_server_chain::{
     hash,
-    recovery_witness::NoteAction,
-    testing::{recovery_witness::note_block, serve},
+    recovery_witness::{Note, NoteAction},
+    testing::{
+        recovery_witness::{note_block, orchard_ephemeral_key},
+        serve,
+    },
 };
 
-/// The height of the first block.
+/// The height of the first block, for Ironwood.
 pub const FIRST: u32 = 3_428_143;
 
 struct Block {
@@ -33,12 +37,12 @@ struct Block {
 }
 
 /// The node's chain, and the contents of every note in it.
-#[derive(Default)]
 pub struct Chain {
+    pool: Pool,
     first: u32,
     genesis: [u8; 32],
     blocks: Vec<Block>,
-    notes: Vec<NoteAction>,
+    notes: Vec<Note>,
     leaf_hashes: Vec<[u8; 32]>,
     /// Heights of the blocks the service has read.
     pub read: Vec<u32>,
@@ -47,8 +51,21 @@ pub struct Chain {
 }
 
 impl Chain {
+    fn new(network: &Network, pool: Pool) -> Self {
+        Self {
+            pool,
+            first: network.first_height(pool),
+            genesis: network.genesis_hash(),
+            blocks: Vec::new(),
+            notes: Vec::new(),
+            leaf_hashes: Vec::new(),
+            read: Vec::new(),
+            extra_notes: 0,
+        }
+    }
+
     fn tip(&self) -> u32 {
-        // Before the first block, the node is still below the Ironwood activation.
+        // Before the first block, the node is still below the pool's activation.
         self.first + self.blocks.len() as u32 - 1
     }
 
@@ -71,16 +88,41 @@ impl Chain {
     fn grow(&mut self, count: usize, branch: u8) {
         for position in self.notes.len()..self.notes.len() + count {
             let field = |kind: u8| {
-                let mut bytes = tree_hash(0, 0, &[&[kind, branch], &position.to_le_bytes()]);
+                let parts: [&[u8]; 2] = [&[kind, branch], &position.to_le_bytes()];
+                let mut bytes = tree_hash(self.pool, 0, 0, &parts);
                 bytes[31] &= 0x3f;
                 bytes
             };
-            let note = NoteAction {
-                cmx: field(0),
-                nullifier: field(1),
+            let ciphertext = [branch ^ position as u8; 52];
+            let (note, contents) = match self.pool {
+                Pool::Sapling => {
+                    let (cmu, ephemeral_key) = (field(0), field(1));
+                    let note = Note::Sapling {
+                        cmu,
+                        ephemeral_key,
+                        ciphertext,
+                    };
+                    (note, [&cmu[..], &ephemeral_key, &ciphertext].concat())
+                }
+                Pool::Orchard => {
+                    let (cmx, rho) = (field(0), field(1));
+                    let ephemeral_key = orchard_ephemeral_key();
+                    let note = Note::Orchard {
+                        cmx,
+                        rho,
+                        ephemeral_key,
+                        ciphertext,
+                    };
+                    (note, [&cmx[..], &rho, &ephemeral_key, &ciphertext].concat())
+                }
+                Pool::Ironwood => {
+                    let (cmx, nullifier) = (field(0), field(1));
+                    let note = Note::Ironwood(NoteAction { cmx, nullifier });
+                    (note, [cmx, nullifier].concat())
+                }
             };
             self.leaf_hashes
-                .push(tree_hash(0xff, position, &[&note.cmx, &note.nullifier]));
+                .push(tree_hash(self.pool, 0xff, position, &[&contents]));
             self.notes.push(note);
         }
     }
@@ -91,7 +133,7 @@ impl Chain {
             hash,
             raw,
             notes: self.notes.len(),
-            root: root(&self.leaf_hashes),
+            root: root(self.pool, &self.leaf_hashes),
         });
     }
 
@@ -127,16 +169,22 @@ impl Chain {
     }
 }
 
-/// The root of the tree of all `leaf_hashes`: every level is hashed in full, up to level 32.
-fn root(leaf_hashes: &[[u8; 32]]) -> [u8; 32] {
+/// The root of the tree of all `leaf_hashes`: every level is hashed in full, up to the top.
+fn root(pool: Pool, leaf_hashes: &[[u8; 32]]) -> [u8; 32] {
+    let levels = if pool == Pool::Ironwood { 32 } else { 27 };
     let mut nodes = leaf_hashes.to_vec();
-    for level in 0..32u8 {
+    for level in 0..levels {
         nodes = nodes
             .chunks(2)
             .enumerate()
             .map(|(index, children)| {
                 let position = ((index as u64) << (level + 1)) as usize;
-                tree_hash(level.into(), position, &[children.as_flattened()])
+                tree_hash(
+                    pool,
+                    u32::from(level as u8),
+                    position,
+                    &[children.as_flattened()],
+                )
             })
             .collect();
     }
@@ -145,12 +193,16 @@ fn root(leaf_hashes: &[[u8; 32]]) -> [u8; 32] {
 
 /// The hash rule of the tree, written out separately from the library. The salt is the layer and
 /// the position of the leftmost leaf below the node.
-fn tree_hash(layer: u32, position: usize, parts: &[&[u8]]) -> [u8; 32] {
+fn tree_hash(pool: Pool, layer: u32, position: usize, parts: &[&[u8]]) -> [u8; 32] {
     let position = u32::try_from(position).unwrap();
     let salt = [layer.to_le_bytes(), position.to_le_bytes()].concat();
     let mut state = blake2s_simd::Params::new()
         .hash_length(32)
-        .personal(b"ZcashIRW")
+        .personal(match pool {
+            Pool::Sapling => b"ZcashSAP",
+            Pool::Orchard => b"ZcashORC",
+            Pool::Ironwood => b"ZcashIRW",
+        })
         .salt(&salt)
         .to_state();
     for part in parts {
@@ -182,7 +234,12 @@ async fn answer(State(chain): State<Arc<Mutex<Chain>>>, Json(call): Json<Value>)
             match (block, params[1].as_u64().unwrap()) {
                 (None, _) => Value::Null,
                 (Some(block), 1) => {
-                    json!({"trees": {"ironwood": {"size": block.notes + chain.extra_notes}}})
+                    let tree = match chain.pool {
+                        Pool::Sapling => "sapling",
+                        Pool::Orchard => "orchard",
+                        Pool::Ironwood => "ironwood",
+                    };
+                    json!({"trees": {tree: {"size": block.notes + chain.extra_notes}}})
                 }
                 (Some(block), _) => {
                     let (height, raw) = (block.height, hex::encode(&block.raw));
@@ -205,6 +262,7 @@ static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// A node and, while it runs, the service that follows it.
 pub struct World {
     network: Network,
+    pool: Pool,
     _turn: tokio::sync::MutexGuard<'static, ()>,
     chain: Arc<Mutex<Chain>>,
     node_url: String,
@@ -226,16 +284,22 @@ impl World {
 
     /// A node whose first block holds `count` notes, with a service that has read it before.
     pub async fn with_old_notes(count: usize) -> Self {
-        Self::on_network(Network::Mainnet, count).await
+        Self::on_network(Network::Mainnet, Pool::Ironwood, count).await
     }
 
-    pub async fn on_network(network: Network, count: usize) -> Self {
+    /// A node without blocks and the service for `pool`.
+    pub async fn of(pool: Pool) -> Self {
+        Self::on_network(Network::Mainnet, pool, 0).await
+    }
+
+    /// The names of the service's routes.
+    pub fn names(&self) -> &'static Names {
+        names(self.pool)
+    }
+
+    pub async fn on_network(network: Network, pool: Pool, count: usize) -> Self {
         let turn = TURN.lock().await;
-        let mut chain = Chain {
-            first: network.ironwood_activation(),
-            genesis: network.genesis_hash(),
-            ..Chain::default()
-        };
+        let mut chain = Chain::new(&network, pool);
         let data = tempfile::tempdir().unwrap();
         if count > 0 {
             chain.grow(count, 0);
@@ -259,6 +323,7 @@ impl World {
         let (node_url, node) = serve(router).await;
         let mut world = Self {
             network,
+            pool,
             _turn: turn,
             chain,
             node_url,
@@ -350,13 +415,13 @@ impl World {
         let config = serde_json::from_value(json!({
             "management_listen": management,
             "public_listen": public,
-            "recovery_witness": {"enabled": true, "settings": {
+            self.names().product: {"enabled": true, "settings": {
                 "publisher": tls.origin,
                 "publisher_ca": tls.certificate,
                 "state_dir": self.data.path().join(name),
                 "genesis": self.network.genesis_hash(),
                 "network": self.network.name(),
-                "activation_height": self.network.ironwood_activation(),
+                "activation_height": self.network.first_height(self.pool),
                 "poll_seconds": 1
             }}
         }))
@@ -364,7 +429,7 @@ impl World {
         let shutdown = Shutdown::default();
         let task = tokio::spawn(pir_query_server::run(config, shutdown.clone()));
         let origin = format!("http://{public}");
-        wait_http(&format!("{origin}/recovery-witness/v1/head")).await;
+        wait_http(&format!("{origin}{}/head", self.names().wallet)).await;
         Replica {
             origin,
             management: format!("http://{management}"),
@@ -379,7 +444,7 @@ impl World {
         let config = serde_json::from_value(json!({
             "management_listen": management,
             "chain": {"rpc_url": self.node_url, "no_auth": true, "poll_ms": 50},
-            "recovery_witness": {"enabled": true, "settings": {
+            self.names().product: {"enabled": true, "settings": {
                 "data_dir": self.data.path().join("journal"),
                 "network": match &self.network {
                     Network::Custom { name, genesis, activation_height } => json!({"custom": {
@@ -395,8 +460,9 @@ impl World {
         let task = tokio::spawn(pir_publisher::run(config, shutdown.clone()));
         self.publisher = Some((shutdown, task));
         wait_http(&format!(
-            "{}/provider/recovery-witness/v1/current",
-            self.provider
+            "{}{}current",
+            self.provider,
+            self.names().provider
         ))
         .await;
         let replica = match self.previous.take() {
@@ -415,6 +481,7 @@ impl World {
     pub fn wallet(&self) -> Wallet {
         Wallet {
             network: self.network.name().to_owned(),
+            pool: self.pool,
             chain: self.chain.clone(),
             origin: self.origin.clone(),
             http: Http(reqwest::Client::new()),
@@ -493,6 +560,7 @@ impl transport::Transport for Http {
 /// A wallet that owns every note it asks for, and keeps what it downloaded.
 pub struct Wallet {
     network: String,
+    pool: Pool,
     chain: Arc<Mutex<Chain>>,
     pub origin: String,
     pub http: Http,
@@ -501,7 +569,7 @@ pub struct Wallet {
 
 impl Wallet {
     pub async fn head(&self) -> Result<Head, Error> {
-        transport::head(&self.origin, &self.http, &self.network, Pool::Ironwood).await
+        transport::head(&self.origin, &self.http, &self.network, self.pool).await
     }
 
     pub fn checked<'a>(&self, head: &'a Head) -> Result<CheckedHead<'a>, Error> {
@@ -534,7 +602,7 @@ impl Wallet {
 
     pub fn leaf(&self, position: u32) -> Leaf {
         let note = self.chain.lock().unwrap().notes[position as usize];
-        Leaf::ironwood(&note.cmx, &note.nullifier)
+        Leaf::from_bytes(self.pool, &note.leaf_bytes()).unwrap()
     }
 
     /// Gets the paths of the notes at `positions` under `head`, and checks that each leads to

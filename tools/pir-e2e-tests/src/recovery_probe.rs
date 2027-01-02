@@ -39,13 +39,14 @@ pub async fn verify(
     position: u32,
     leaf: &Leaf,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    verify_network(origin, "Mainnet", Some((position, leaf))).await
+    verify_network(origin, "Mainnet", leaf.pool(), Some((position, leaf))).await
 }
 
 pub async fn verify_network(
     origin: &str,
     network: &str,
-    action: Option<(u32, &Leaf)>,
+    pool: Pool,
+    note: Option<(u32, &Leaf)>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let http = Http(
         reqwest::Client::builder()
@@ -53,8 +54,8 @@ pub async fn verify_network(
             .timeout(Duration::from_secs(10))
             .build()?,
     );
-    let head = transport::head(origin, &http, network, Pool::Ironwood).await?;
-    let Some((position, leaf)) = action else {
+    let head = transport::head(origin, &http, network, pool).await?;
+    let Some((position, leaf)) = note else {
         let mut hash = head.block().block_hash;
         hash.reverse();
         return Ok(

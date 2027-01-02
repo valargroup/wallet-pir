@@ -15,13 +15,13 @@ async fn a_new_head_reuses_the_prepared_table_before_first_install() -> Result<(
         poll_seconds: 1,
         bootstrap_max_bytes: 1 << 30,
     };
-    let mut source = config.source(false)?;
+    let mut source = config.source(Pool::Ironwood, false)?;
     let cache = ObjectCache::open(dir.path().join("objects"))?;
     let mut objects = ObjectFetcher::new(&mut source, &cache);
     let mut replica = Recovery {
         _owner: pir_pipeline::service::lock(&config.state_dir)?,
         config,
-        served: Arc::default(),
+        served: Arc::new(Served::new(Pool::Ironwood)),
     };
     let save = |data: &[u8]| -> Result<ObjectReference, Error> {
         let reference = ObjectReference::for_bytes(data);
@@ -33,7 +33,7 @@ async fn a_new_head_reuses_the_prepared_table_before_first_install() -> Result<(
     let built = tree.rows().unwrap().build()?;
     let rows = distribution::Rows {
         manifest: built.table().manifest.encode()?,
-        data: save(&built.table().data)?,
+        data: distribution::RowData::Table(save(&built.table().data)?),
     };
     let publish = |tree: &NoteTree, height: u32, rows| -> Result<Envelope<Recovery>, Error> {
         let hash = [height as u8; 32];
@@ -49,7 +49,7 @@ async fn a_new_head_reuses_the_prepared_table_before_first_install() -> Result<(
             rows: Some(rows),
         };
         Ok(Envelope::<Recovery> {
-            scope: distribution::scope([1; 32], 1),
+            scope: distribution::scope([1; 32], 1, Pool::Ironwood),
             sequence: height.into(),
             eligible: true,
             fence: AuthorityFence {
@@ -98,8 +98,13 @@ async fn a_new_head_reuses_the_prepared_table_before_first_install() -> Result<(
     assert_eq!(replica.resumable_view(&loaded, &replaced), None);
 
     // Even a same-sized replacement with the same group count needs a fresh load.
-    let mut changed = rows;
-    changed.data.sha256 = "ab".repeat(32);
+    let changed = distribution::Rows {
+        manifest: rows.manifest,
+        data: distribution::RowData::Table(ObjectReference {
+            sha256: "ab".repeat(32),
+            bytes: built.table().data.len() as u64,
+        }),
+    };
     let replacement = publish(&tree, 3, changed)?;
     let loaded = replica.rebind(&replacement, loaded, &mut objects).await?;
     assert!(replica.revalidate(&replacement, &loaded).is_err());

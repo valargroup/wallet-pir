@@ -1,6 +1,6 @@
 //! Product hooks; envelope succession, transfers and authority belong to the
 //! shared lifecycle. Cached material alone never opens serving admission.
-use super::served::{Served, Table, View};
+use super::served::{Evaluator, Served, Table, View};
 use super::Config;
 use pir_pipeline::consumer::{ConsumerEngine, ConsumerPass, PeerHandover, PeerReservation};
 use pir_publication::{AuthorityFloor, ObjectCache, ObjectReference, SourceBinding, ViewIdentity};
@@ -9,18 +9,24 @@ use pir_sync_manager::publication::{
     ViewRequirement,
 };
 use pir_sync_manager::Error;
-use recovery_witness_shared::{self as distribution, protocol, Descriptor, Inventory, Subject};
+use recovery_witness_shared::{
+    self as distribution, names, protocol, Descriptor, Inventory, RowManifest, Subject,
+};
 use std::{collections::BTreeSet, sync::Arc};
-use zakura_pir_query_server::recovery_witness::server::Server;
+use zakura_pir_query_server::recovery_witness::server::{Server, SetServer};
 pub(super) type Lifecycle = ConsumerEngine<EnvelopeConsumer<Recovery>>;
-pub(super) fn synchronization(config: &Config, served: Arc<Served>) -> Result<Lifecycle, Error> {
+pub(super) fn synchronization(
+    pool: protocol::Pool,
+    config: &Config,
+    served: Arc<Served>,
+) -> Result<Lifecycle, Error> {
     let owner = pir_pipeline::service::lock(&config.state_dir)?;
-    let source = config.source(true)?;
+    let source = config.source(pool, true)?;
     let floor = AuthorityFloor::open(
         config.state_dir.join("authority-floor.json"),
         SourceBinding {
             publisher_origin: source.origin().to_string(),
-            product_namespace: distribution::PREFIX.into(),
+            product_namespace: names(pool).provider.into(),
             chain: config.genesis,
         },
     )?;
@@ -66,7 +72,12 @@ impl PublicationAdapter for Recovery {
         }
     }
     fn validate_envelope(&self, envelope: &Envelope<Self>) -> Result<(), Error> {
-        if envelope.scope != distribution::scope(self.config.genesis, self.config.activation_height)
+        if envelope.scope
+            != distribution::scope(
+                self.config.genesis,
+                self.config.activation_height,
+                self.served.pool,
+            )
         {
             return Err("wrong recovery chain or activation".into());
         }
@@ -133,7 +144,7 @@ impl PublicationAdapter for Recovery {
         if !matches_network {
             return Err("unexpected recovery network".into());
         }
-        inventory.validate(self.config.activation_height)?;
+        inventory.validate(self.config.activation_height, self.served.pool)?;
         if inventory.reference(object.clone()) != *reference {
             return Err("wrong recovery inventory".into());
         }
@@ -157,28 +168,47 @@ impl PublicationAdapter for Recovery {
         tokio::task::spawn_blocking(move || -> Result<Loaded, Error> {
             let inventory = &candidate.inventory;
             let bytes = objects.read(&inventory.head)?;
-            let head = inventory.decode(&bytes, activation)?;
+            let head = inventory.decode(&bytes, activation, served.pool)?;
             let table = if let Some(id) = protocol::expected_table(&head)? {
                 let rows = inventory.rows.as_ref().ok_or("missing recovery rows")?;
-                if let Some(previous) = served.table(&id).filter(|t| t.rows == *rows) {
+                let last = served.prepared();
+                let same = |t: &Arc<Table>| t.server.id() == id && t.rows == *rows;
+                if let Some(previous) = served.table(&id).into_iter().chain(last.clone()).find(same)
+                {
                     Some(previous)
                 } else {
                     let manifest = inventory
-                        .validate(activation)?
+                        .validate(activation, served.pool)?
                         .ok_or("missing recovery manifest")?;
                     let start = std::time::Instant::now();
-                    let server = Server::new(protocol::Table {
-                        manifest,
-                        data: objects.read(&rows.data)?,
-                    })?;
+                    let tables = rows.objects();
+                    let server = match manifest {
+                        RowManifest::Table(manifest) => {
+                            Evaluator::Table(Server::new(protocol::Table {
+                                manifest,
+                                data: objects.read(&tables[0])?,
+                            })?)
+                        }
+                        RowManifest::Set(manifest) => {
+                            let earlier = last.as_ref().and_then(|table| match &table.server {
+                                Evaluator::Set(set) => Some(set),
+                                Evaluator::Table(_) => None,
+                            });
+                            Evaluator::Set(SetServer::new::<Error>(manifest, earlier, |table| {
+                                Ok(objects.read(&tables[table])?)
+                            })?)
+                        }
+                    };
                     served.stats.lock().unwrap().prepare.record(start.elapsed());
                     if server.id() != id {
                         return Err("recovery table ID differs from the head".into());
                     }
-                    Some(Arc::new(Table {
+                    let table = Arc::new(Table {
                         rows: rows.clone(),
                         server,
-                    }))
+                    });
+                    served.keep_prepared(&table);
+                    Some(table)
                 }
             } else {
                 None
@@ -224,9 +254,12 @@ impl PublicationAdapter for Recovery {
             return Ok(loaded);
         }
         let bytes = objects
-            .fetch_metadata(&inventory.head, protocol::MAX_HEAD_BYTES as u64)
+            .fetch_metadata(
+                &inventory.head,
+                protocol::max_head_bytes(self.served.pool) as u64,
+            )
             .await?;
-        let head = inventory.decode(&bytes, self.config.activation_height)?;
+        let head = inventory.decode(&bytes, self.config.activation_height, self.served.pool)?;
         if protocol::expected_table(&head)? != loaded.view.table.as_ref().map(|t| t.server.id()) {
             return Err("replacement recovery head names a different table".into());
         }

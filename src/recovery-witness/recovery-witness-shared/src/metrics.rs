@@ -72,13 +72,14 @@ impl Metrics {
         &self,
         block: Option<crate::Subject>,
         blocked: Option<u32>,
+        pool: crate::protocol::Pool,
     ) -> serde_json::Value {
         serde_json::json!({
             "sampled_at":now().as_secs(),
             "height":block.map(|b| b.0),
             "hash":block.map(|(_,mut hash)|{ hash.reverse(); hash.map(|b|format!("{b:02x}")).concat() }),
             "capacity_exceeded_at":blocked,
-            "max_notes":crate::protocol::LAYOUT.max_notes(),
+            "max_notes":crate::protocol::LAYOUT.max_notes(pool),
             "stats":self
         })
     }

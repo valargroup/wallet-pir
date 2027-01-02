@@ -1,7 +1,9 @@
-//! Ironwood journal driven by the publisher's shared live and backfill schedulers.
+//! One pool's note journal, driven by the publisher's shared live and backfill schedulers.
 #![forbid(unsafe_code)]
+mod built;
 mod distribution;
 pub mod store;
+use built::Built;
 use distribution::{Distribution, Export};
 use futures_util::{StreamExt, stream};
 use pir_pipeline::{
@@ -14,12 +16,12 @@ use pir_pipeline::{
     },
     service::Shutdown,
 };
-use recovery_witness_shared::{PREFIX, Rows};
+use recovery_witness_shared::{Rows, names};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf};
 use store::{Store, StoredBlock};
-use zakura_pir_publisher::recovery_witness::{BuiltTable, LAYOUT, Leaf, NoteTree, Pool};
-use zakura_server_chain::{NodeClient, hash};
+use zakura_pir_publisher::recovery_witness::{LAYOUT, Leaf, NoteTree, Pool};
+use zakura_server_chain::{NodeClient, hash, recovery_witness::NotePool};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
@@ -29,6 +31,7 @@ pub enum Network {
     Custom {
         name: String,
         genesis: [u8; 32],
+        /// The first block that can add a note to the configured pool.
         activation_height: u32,
     },
 }
@@ -50,10 +53,12 @@ impl Network {
         }
     }
 
-    pub fn ironwood_activation(&self) -> u32 {
+    /// The first block that can add a note to `pool`.
+    pub fn first_height(&self, pool: Pool) -> u32 {
+        let pool = note_pool(pool);
         match self {
-            Self::Mainnet => zakura_server_chain::Network::Mainnet.ironwood_activation(),
-            Self::Testnet => zakura_server_chain::Network::Testnet.ironwood_activation(),
+            Self::Mainnet => pool.first_height(zakura_server_chain::Network::Mainnet),
+            Self::Testnet => pool.first_height(zakura_server_chain::Network::Testnet),
             Self::Custom {
                 activation_height, ..
             } => *activation_height,
@@ -81,6 +86,14 @@ impl Network {
     }
 }
 
+fn note_pool(pool: Pool) -> NotePool {
+    match pool {
+        Pool::Sapling => NotePool::Sapling,
+        Pool::Orchard => NotePool::Orchard,
+        Pool::Ironwood => NotePool::Ironwood,
+    }
+}
+
 #[test]
 fn custom_network_is_a_distinct_safe_directory() {
     for name in ["Mainnet", "testNET", "../other", "", "a/b", "."] {
@@ -101,14 +114,42 @@ pub struct Config {
     pub bind: SocketAddr,
 }
 
-pub fn configure<E: PublisherExecutor + IngestionExecutor>(
+/// The publisher of Ironwood's recovery table, a product of its own.
+pub fn ironwood<E: PublisherExecutor + IngestionExecutor>(
+    config: Config,
+    chain: Option<&ChainSettings>,
+    executor: E,
+) -> Result<PublisherDefinition<axum::Router>> {
+    configure(Pool::Ironwood, config, chain, executor)
+}
+
+/// The publisher of Sapling's recovery tables, a product of its own.
+pub fn sapling<E: PublisherExecutor + IngestionExecutor>(
+    config: Config,
+    chain: Option<&ChainSettings>,
+    executor: E,
+) -> Result<PublisherDefinition<axum::Router>> {
+    configure(Pool::Sapling, config, chain, executor)
+}
+
+/// The publisher of Orchard's recovery tables, a product of its own.
+pub fn orchard<E: PublisherExecutor + IngestionExecutor>(
+    config: Config,
+    chain: Option<&ChainSettings>,
+    executor: E,
+) -> Result<PublisherDefinition<axum::Router>> {
+    configure(Pool::Orchard, config, chain, executor)
+}
+
+fn configure<E: PublisherExecutor + IngestionExecutor>(
+    pool: Pool,
     config: Config,
     chain: Option<&ChainSettings>,
     executor: E,
 ) -> Result<PublisherDefinition<axum::Router>> {
     let chain = chain
         .cloned()
-        .ok_or("recovery_witness needs the root chain settings")?;
+        .ok_or_else(|| format!("{} needs the root chain settings", names(pool).product))?;
     config.network.validate()?;
     if !config.data_dir.is_absolute() {
         return Err("recovery data_dir must be absolute".into());
@@ -118,14 +159,14 @@ pub fn configure<E: PublisherExecutor + IngestionExecutor>(
         writable_paths: vec![config.data_dir.clone()],
         probes: vec![ReadinessProbe {
             address: config.bind,
-            path: "/provider/recovery-witness/v1/health",
+            path: names(pool).provider_health,
             rule: ReadinessRule::HttpSuccess,
         }],
     };
     Ok(
-        PublisherDefinition::new("recovery_witness", resources, move |context| {
+        PublisherDefinition::new(names(pool).product, resources, move |context| {
             pir_pipeline::publisher::dedicated_runtime("recovery-witness", move || {
-                run(config, chain, executor, context)
+                run(pool, config, chain, executor, context)
             })
         })
         .following_chain(),
@@ -133,6 +174,7 @@ pub fn configure<E: PublisherExecutor + IngestionExecutor>(
 }
 
 async fn run<E: PublisherExecutor + IngestionExecutor>(
+    pool: Pool,
     config: Config,
     chain: ChainSettings,
     executor: E,
@@ -141,20 +183,21 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
     let feed = context.chain.ok_or("missing recovery chain feed")?;
     let _lock = pir_pipeline::service::lock(&config.data_dir)?;
     let network = config.network;
-    let first = network.ironwood_activation();
+    let first = network.first_height(pool);
     let dir = config.data_dir.join(network.name());
     let (store, leaves) = Store::open(&dir, first)?;
-    let mut tree = NoteTree::new(network.name(), Pool::Ironwood)?;
-    check_size(store.notes())?;
+    let mut tree = NoteTree::new(network.name(), pool)?;
+    check_size(pool, store.notes())?;
     tree.append(0, &leaves)?;
     drop(leaves);
 
     let rpc = NodeClient::new(chain.rpc_url, chain.rpc_cookie.as_deref())?
         .with_request_id("recovery-witness");
-    let distribution = Distribution::open(dir, network, rpc.clone())?;
+    let distribution = Distribution::open(pool, dir, network, rpc.clone())?;
     distribution.metrics.lock().unwrap().journal_height = store.last().map(|b| b.height);
     let stop = context.shutdown;
     let writer = Writer {
+        pool,
         rpc,
         tree,
         store,
@@ -166,7 +209,10 @@ async fn run<E: PublisherExecutor + IngestionExecutor>(
         stop: stop.clone(),
     };
     let router = axum::Router::new()
-        .nest(PREFIX.trim_end_matches('/'), distribution.router())
+        .nest(
+            names(pool).provider.trim_end_matches('/'),
+            distribution.router(),
+        )
         .merge(distribution.operator());
     let serving = async {
         let result = tokio::select! {
@@ -219,6 +265,7 @@ async fn guard(distribution: Distribution, mut feed: ChainFeed, stop: Shutdown) 
 }
 
 struct Writer<E> {
+    pool: Pool,
     rpc: NodeClient,
     tree: NoteTree,
     store: Store,
@@ -226,7 +273,7 @@ struct Writer<E> {
     // A failed mutation may leave the files and the tree at different heights.
     // Only reopening the store can establish the last complete block again.
     journal_dirty: bool,
-    table: Option<(BuiltTable, Rows)>,
+    table: Option<(Built, Rows)>,
     distribution: Distribution,
     executor: E,
     stop: Shutdown,
@@ -237,8 +284,8 @@ fn block(b: &StoredBlock) -> BlockId {
         hash: hash::display(&b.hash),
     }
 }
-fn check_size(notes: u64) -> Result<()> {
-    if notes > LAYOUT.max_notes() {
+fn check_size(pool: Pool, notes: u64) -> Result<()> {
+    if notes > LAYOUT.max_notes(pool) {
         return Err("recovery tree capacity exceeded".into());
     }
     Ok(())
@@ -312,7 +359,7 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
             return Err("recovery range is not contiguous".into());
         }
         let mut read = stream::iter(u32::try_from(from)?..=u32::try_from(through)?)
-            .map(|height| self.rpc.note_block(height))
+            .map(|height| self.rpc.note_block(height, note_pool(self.pool)))
             .buffered(16);
         let first = self.store.notes();
         let mut previous = self.store.last().copied();
@@ -322,7 +369,7 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
             let (block, size) = answer?;
             let start = first + hashes.len() as u64;
             if previous.is_some_and(|p| p.hash != block.parent)
-                || start + block.actions.len() as u64 != size
+                || start + block.notes.len() as u64 != size
             {
                 return Err(format!(
                     "block {} does not continue the recovery journal",
@@ -332,10 +379,9 @@ impl<E: PublisherExecutor> Ingestion for Writer<E> {
             }
             self.distribution
                 .check_capacity((block.height, block.hash), size)?;
-            for (position, action) in (start..).zip(&block.actions) {
-                hashes.push(
-                    Leaf::ironwood(&action.cmx, &action.nullifier).hash(u32::try_from(position)?),
-                );
+            for (position, note) in (start..).zip(&block.notes) {
+                let leaf = Leaf::from_bytes(self.pool, &note.leaf_bytes())?;
+                hashes.push(leaf.hash(u32::try_from(position)?));
             }
             let stored = StoredBlock {
                 height: block.height,

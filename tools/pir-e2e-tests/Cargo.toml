@@ -17,7 +17,7 @@ recovery-witness = [
     "recovery-witness-probe",
     "dep:pir-publisher", "pir-publisher/recovery-witness",
     "dep:pir-query-server", "pir-query-server/recovery-witness",
-    "dep:recovery-witness-publisher", "dep:zakura-server-chain",
+    "dep:recovery-witness-publisher", "dep:recovery-witness-shared", "dep:zakura-server-chain",
     "zakura-server-chain/recovery-witness", "zakura-server-chain/testing-node",
 ]
 # The copied query-host entrypoint selects its diagnostic subcommands with this feature.
@@ -122,10 +122,11 @@ wallet-recovery-tests = [
 ]
 
 [dependencies]
+recovery-witness-shared = { path = "../../src/recovery-witness/recovery-witness-shared", optional = true }
 recovery-witness-publisher = { path = "../../src/recovery-witness/recovery-witness-publisher", optional = true }
-zcash_client_sqlite = { package = "zakura-client-sqlite", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515", features = ["orchard", "test-dependencies", "transparent-inputs", "unstable"], optional = true }
-zcash_client_backend = { package = "zakura-client-backend", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515", features = ["orchard", "test-dependencies"], optional = true }
-zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "749476a0a588aef41502af98116421fd7fb37515", optional = true }
+zcash_client_sqlite = { package = "zakura-client-sqlite", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34", features = ["orchard", "test-dependencies", "transparent-inputs", "unstable"], optional = true }
+zcash_client_backend = { package = "zakura-client-backend", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34", features = ["orchard", "test-dependencies"], optional = true }
+zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "998024c94141715fd00f3a464963efd13d31ae34", optional = true }
 zcash_protocol = { package = "zakura-protocol", version = "8.0.0-alpha.10", optional = true }
 zcash_primitives = { package = "zakura-primitives", version = "8.0.0-alpha.10", optional = true }
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }

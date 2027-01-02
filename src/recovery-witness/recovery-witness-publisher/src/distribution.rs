@@ -1,6 +1,8 @@
 //! Publisher-only HTTPS distribution, with durable shared authority.
 use crate::{
-    BuiltTable, ChainObservation, Network, NodeClient, NoteTree, Shutdown, StoredBlock, hash,
+    ChainObservation, Network, NodeClient, NoteTree, Pool, Shutdown, StoredBlock,
+    built::{Built, Copied},
+    hash,
 };
 use axum::{
     Json, Router,
@@ -15,7 +17,7 @@ use pir_publication::{
     PublishedObjectStore, SubjectAnswer,
 };
 use recovery_witness_shared::{
-    Descriptor, Error, Inventory, METADATA_LIMIT, RETENTION, Rows, Subject, scope,
+    Descriptor, Error, Inventory, METADATA_LIMIT, RETENTION, Rows, Subject, names, scope,
 };
 use std::{
     path::PathBuf,
@@ -24,6 +26,7 @@ use std::{
 
 #[derive(Clone)]
 pub(super) struct Distribution {
+    pool: Pool,
     authority: Arc<Mutex<PublicationAuthority<Descriptor>>>,
     objects: Arc<PublishedObjectStore>,
     network: Network,
@@ -32,15 +35,21 @@ pub(super) struct Distribution {
     blocked: Arc<Mutex<Option<Subject>>>,
 }
 impl Distribution {
-    pub fn open(dir: PathBuf, network: Network, rpc: NodeClient) -> Result<Self, Error> {
+    pub fn open(
+        pool: Pool,
+        dir: PathBuf,
+        network: Network,
+        rpc: NodeClient,
+    ) -> Result<Self, Error> {
         let root = dir.join("distribution");
         std::fs::create_dir_all(&root)?;
         let chain = &network;
         let authority = PublicationAuthority::open(
             root.join("authority.json"),
-            scope(chain.genesis_hash(), chain.ironwood_activation()),
+            scope(chain.genesis_hash(), chain.first_height(pool), pool),
         )?;
         Ok(Self {
+            pool,
             authority: Arc::new(Mutex::new(authority)),
             objects: Arc::new(PublishedObjectStore::open(root.join("objects"))?),
             network,
@@ -58,7 +67,7 @@ impl Distribution {
         })
     }
     pub fn check_capacity(&self, block: Subject, notes: u64) -> Result<(), Error> {
-        crate::check_size(notes).inspect_err(|_| {
+        crate::check_size(self.pool, notes).inspect_err(|_| {
             *self.blocked.lock().unwrap() = Some(block);
             tracing::error!(
                 height = block.0,
@@ -109,7 +118,7 @@ impl Distribution {
     }
     pub fn operator(&self) -> Router {
         Router::new()
-            .route("/operator/recovery-witness/v1/metrics", get(metrics))
+            .route(names(self.pool).publisher_metrics, get(metrics))
             .with_state(self.clone())
     }
     pub fn router(&self) -> Router {
@@ -130,7 +139,7 @@ async fn metrics(State(s): State<Distribution>) -> Json<serde_json::Value> {
         .filter(|_| current.eligible)
         .map(|p| p.descriptor.block);
     let blocked = s.blocked_at().map(|b| b.0);
-    let data = s.metrics.lock().unwrap().snapshot(block, blocked);
+    let data = s.metrics.lock().unwrap().snapshot(block, blocked, s.pool);
     Json(data)
 }
 fn now_ms() -> u64 {
@@ -149,7 +158,7 @@ async fn health(State(s): State<Distribution>) -> Response {
             Json(serde_json::json!({
                 "error": "capacity_exceeded",
                 "height": height,
-                "max_notes": crate::LAYOUT.max_notes(),
+                "max_notes": crate::LAYOUT.max_notes(s.pool),
             })),
         )
             .into_response();
@@ -230,7 +239,7 @@ pub(super) struct Export<'a> {
     pub distribution: Distribution,
     pub descriptor: Descriptor,
     pub tree: &'a NoteTree,
-    pub table: &'a mut Option<(BuiltTable, Rows)>,
+    pub table: &'a mut Option<(Built, Rows)>,
     pub stop: Shutdown,
 }
 
@@ -262,25 +271,15 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
         self.check_current(self.distribution.authority.lock().unwrap().current())
     }
     async fn build(&mut self) -> Result<Vec<u8>, Error> {
-        let covered = self
-            .table
-            .as_ref()
-            .map_or(0, |(t, _)| t.table().manifest.groups);
+        let covered = self.table.as_ref().map_or(0, |(built, _)| built.groups());
         if covered != self.tree.tree().full_groups() {
             let started = std::time::Instant::now();
-            let rows = self.tree.rows().ok_or("missing recovery rows")?;
+            let pool = self.distribution.pool;
+            let rows = Copied::of(self.tree, pool).ok_or("missing recovery rows")?;
             let objects = self.distribution.objects.clone();
-            *self.table = Some(
-                tokio::task::spawn_blocking(move || -> Result<_, Error> {
-                    let built = rows.build()?;
-                    let rows = Rows {
-                        manifest: built.table().manifest.encode()?,
-                        data: objects.store(&built.table().data)?,
-                    };
-                    Ok((built, rows))
-                })
-                .await??,
-            );
+            let earlier = self.table.take().map(|(built, _)| built);
+            *self.table =
+                Some(tokio::task::spawn_blocking(move || rows.build(earlier, &objects)).await??);
             self.distribution
                 .metrics
                 .lock()
@@ -289,9 +288,8 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
                 .record(started.elapsed());
         }
         let (height, hash) = self.descriptor.block;
-        let head = self
-            .tree
-            .head(self.table.as_ref().map(|(t, _)| t), height, hash)?;
+        let built = self.table.as_ref().map(|(built, _)| built);
+        let head = Built::head(built, self.tree, height, hash)?;
         Ok(head.encode(self.tree.network())?)
     }
     async fn store(&mut self, bytes: Vec<u8>) -> Result<Inventory, Error> {
@@ -303,7 +301,8 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
         })
     }
     async fn verify(&mut self, inventory: Inventory) -> Result<Inventory, Error> {
-        inventory.validate(self.distribution.network.ironwood_activation())?;
+        let pool = self.distribution.pool;
+        inventory.validate(self.distribution.network.first_height(pool), pool)?;
         Ok(inventory)
     }
     async fn assemble(&mut self, inventory: Inventory) -> Result<Candidate, Error> {
@@ -347,7 +346,7 @@ impl pir_pipeline::publisher::Publication for Export<'_> {
         }
         self.distribution.metrics.lock().unwrap().advance(
             self.tree.tree().notes(),
-            self.table.as_ref().map_or(0, |(_, r)| r.data.bytes),
+            self.table.as_ref().map_or(0, |(_, r)| r.bytes()),
         );
         Ok(())
     }
@@ -362,13 +361,14 @@ mod tests {
         use pir_publication::{ObjectReference, PublicationReference};
         let dir = tempfile::tempdir()?;
         let d = Distribution::open(
+            Pool::Ironwood,
             dir.path().to_owned(),
             Network::Mainnet,
             NodeClient::new("http://127.0.0.1:1".into(), None)?,
         )?;
         let probe = || health(State(d.clone()));
         assert_eq!(probe().await.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let limit = crate::LAYOUT.max_notes();
+        let limit = crate::LAYOUT.max_notes(Pool::Ironwood);
         let last = StoredBlock {
             height: 3_428_143,
             hash: [3; 32],
@@ -419,6 +419,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let open = || {
             Distribution::open(
+                Pool::Ironwood,
                 dir.path().to_owned(),
                 Network::Mainnet,
                 NodeClient::new("http://127.0.0.1:1".into(), None).unwrap(),

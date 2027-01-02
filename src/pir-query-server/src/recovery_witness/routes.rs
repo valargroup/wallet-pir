@@ -9,12 +9,28 @@ use axum::{
     Json, Router,
 };
 use pir_control::admission::{read_body, spawn_admitted, BodyError, Queue};
-use recovery_witness_shared::protocol::{query_bytes, Error, HEADER_BYTES, MAGIC, MAX_ROWS};
+use recovery_witness_shared::{
+    names,
+    protocol::{query_bytes, Error, Pool, HEADER_BYTES, MAGIC, MAX_ROWS, SET_MAGIC},
+};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Queries answered at once. Each uses every core for a few milliseconds.
-const ANSWERING: usize = 4;
+/// Queries answered at once. Each uses every core for a few milliseconds, and several times as
+/// long for Sapling and Orchard, which have more rows.
+const fn answering(pool: Pool) -> usize {
+    match pool {
+        Pool::Ironwood => 4,
+        Pool::Sapling | Pool::Orchard => 2,
+    }
+}
+/// What every query for the pool starts with.
+const fn magic(pool: Pool) -> &'static [u8; 4] {
+    match pool {
+        Pool::Ironwood => MAGIC,
+        Pool::Sapling | Pool::Orchard => SET_MAGIC,
+    }
+}
 /// Queries that may wait for their turn, and for how long.
 const WAITING: usize = 64;
 const WAIT: Duration = Duration::from_secs(5);
@@ -30,18 +46,20 @@ struct Service {
 }
 
 pub(super) fn router(served: Arc<Served>) -> Router {
+    let answering = answering(served.pool);
+    let path = |operation: &str| format!("{}/{operation}", names(served.pool).wallet);
     Router::new()
-        .route("/recovery-witness/v1/head", get(head))
-        .route("/recovery-witness/v1/public/:table", get(public))
-        .route("/recovery-witness/v1/query", post(query))
-        .route("/recovery-witness/v1/health", get(health))
+        .route(&path("head"), get(head))
+        .route(&path("public/:table"), get(public))
+        .route(&path("query"), post(query))
+        .route(&path("health"), get(health))
         .route(
-            "/recovery-witness/v1/metrics",
+            &path("metrics"),
             get(|State(s): State<Service>| async move { Json(s.served.metrics()) }),
         )
         .with_state(Service {
             served,
-            queue: Arc::new(Queue::new(ANSWERING, WAITING, WAIT, true)),
+            queue: Arc::new(Queue::new(answering, WAITING, WAIT, true)),
         })
 }
 
@@ -92,7 +110,7 @@ async fn answer(service: &Service, body: Body) -> Result<Response, StatusCode> {
         })?;
     let header = body.get(..HEADER_BYTES).ok_or(StatusCode::BAD_REQUEST)?;
     let id = header
-        .strip_prefix(MAGIC)
+        .strip_prefix(magic(service.served.pool))
         .and_then(|rest| rest.first_chunk::<32>())
         .ok_or(StatusCode::BAD_REQUEST)?;
     let server = service.served.table(id).ok_or(StatusCode::GONE)?;

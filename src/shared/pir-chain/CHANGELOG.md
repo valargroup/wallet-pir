@@ -6,9 +6,9 @@
   this, and the reader used to refuse the whole block, which stopped every service at
   the block before it. Publishers must be running this when NU9 activates.
 
-- `recovery_witness`, behind the `recovery-witness` feature: every Ironwood Action's note
-  commitment and nullifier in block order, coinbase included, with the node's tree
-  size after the block.
+- `recovery_witness`, behind the `recovery-witness` feature: what the recovery tree of
+  Sapling, Orchard or Ironwood commits to for every note a block adds to that pool, in
+  block order and coinbase included, with the node's tree size after the block.
 
 - The optional direct database reader decodes stored block and previous-transaction
   bytes with the lightweight wire reader instead of constructing full node

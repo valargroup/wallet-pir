@@ -130,11 +130,12 @@ pub fn status() -> Mount {
 }
 
 #[cfg(feature = "recovery-witness")]
-pub fn recovery_witness() -> Mount {
+pub fn recovery_witness(pool: recovery_witness_shared::protocol::Pool) -> Mount {
+    let names = recovery_witness_shared::names(pool);
     Mount {
-        product: "recovery_witness",
+        product: names.product,
         paths: ["head", "public/*operation", "query"]
-            .map(|s| format!("/recovery-witness/v1/{s}"))
+            .map(|s| format!("{}/{s}", names.wallet))
             .to_vec(),
         slot: Slot::default(),
     }

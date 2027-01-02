@@ -1,37 +1,82 @@
-//! Every Ironwood Action of a block, read through a node double.
+//! Every note a block adds to one pool, read through a node double.
 use axum::{Json, Router, routing::post};
 use serde_json::{Value, json};
 use zakura_server_chain::{
     NodeClient, NodeError, hash,
-    recovery_witness::{NoteAction, NoteBlock, read_block},
-    testing::{recovery_witness::note_block, serve},
+    recovery_witness::{Note, NoteAction, NoteBlock, NotePool, read_block},
+    testing::{
+        recovery_witness::{note_block, orchard_ephemeral_key},
+        serve,
+    },
 };
 
 const HEIGHT: u32 = 3_428_143;
 
-fn actions(count: u8) -> Vec<NoteAction> {
+fn actions(count: u8) -> Vec<Note> {
     (0..count)
-        .map(|i| NoteAction {
-            cmx: [i % 0x40; 32],
-            nullifier: [(i + 1) % 0x40; 32],
+        .map(|i| {
+            Note::Ironwood(NoteAction {
+                cmx: [i % 0x40; 32],
+                nullifier: [(i + 1) % 0x40; 32],
+            })
         })
         .collect()
 }
 
+/// Notes that differ in every part their tree commits to.
+fn notes(pool: NotePool, count: u8) -> Vec<Note> {
+    let notes = (0..count).map(|i| match pool {
+        NotePool::Sapling => Note::Sapling {
+            cmu: [i % 0x40; 32],
+            ephemeral_key: [i + 2; 32],
+            ciphertext: [i + 3; 52],
+        },
+        NotePool::Orchard => Note::Orchard {
+            cmx: [i % 0x40; 32],
+            rho: [(i + 1) % 0x40; 32],
+            ephemeral_key: orchard_ephemeral_key(),
+            ciphertext: [i + 3; 52],
+        },
+        NotePool::Ironwood => actions(i + 1)[usize::from(i)],
+    });
+    notes.collect()
+}
+
 #[test]
-fn every_action_is_read_in_order_with_the_coinbase_first() {
-    for count in [0, 1, 2, 200] {
-        let actions = actions(count);
-        let (raw, hash) = note_block(HEIGHT, [7; 32], &actions);
-        let expected = NoteBlock {
-            height: HEIGHT,
-            hash,
-            parent: [7; 32],
-            actions,
-        };
-        assert_eq!(read_block(&raw, HEIGHT).unwrap(), expected);
-        assert!(read_block(&raw, HEIGHT + 1).is_err());
-        assert!(read_block(&raw[..raw.len() - 1], HEIGHT).is_err());
+fn every_note_is_read_in_order_for_its_own_pool_only() {
+    use NotePool::{Ironwood, Orchard, Sapling};
+    for pool in [Sapling, Orchard, Ironwood] {
+        for count in [0, 1, 2, 200] {
+            let notes = notes(pool, count);
+            let (raw, hash) = note_block(HEIGHT, [7; 32], &notes);
+            let expected = NoteBlock {
+                height: HEIGHT,
+                hash,
+                parent: [7; 32],
+                notes,
+            };
+            assert_eq!(read_block(&raw, HEIGHT, pool).unwrap(), expected);
+            for other in [Sapling, Orchard, Ironwood] {
+                if other != pool {
+                    assert_eq!(read_block(&raw, HEIGHT, other).unwrap().notes, []);
+                }
+            }
+            assert!(read_block(&raw, HEIGHT + 1, pool).is_err());
+            assert!(read_block(&raw[..raw.len() - 1], HEIGHT, pool).is_err());
+        }
+    }
+}
+
+#[test]
+fn each_pool_starts_at_its_own_activation() {
+    use zakura_server_chain::Network::{Mainnet, Testnet};
+    for (pool, mainnet, testnet) in [
+        (NotePool::Sapling, 419_200, 280_000),
+        (NotePool::Orchard, 1_687_104, 1_842_420),
+        (NotePool::Ironwood, HEIGHT, Testnet.ironwood_activation()),
+    ] {
+        assert_eq!(pool.first_height(Mainnet), mainnet);
+        assert_eq!(pool.first_height(Testnet), testnet);
     }
 }
 
@@ -59,16 +104,33 @@ async fn the_tree_size_is_read_for_the_same_block() {
             }),
         )
     };
-    let (url, _task) = serve(node(json!({"ironwood": {"size": 12}}))).await;
-    let (block, size) = NodeClient::new(url, None)
-        .unwrap()
-        .note_block(HEIGHT)
-        .await
-        .unwrap();
-    assert_eq!((block.hash, block.actions.len(), size), (hash, 3, 12));
+    let read = async |trees: Value, pool: NotePool| {
+        let (url, _task) = serve(node(trees)).await;
+        NodeClient::new(url, None)
+            .unwrap()
+            .note_block(HEIGHT, pool)
+            .await
+    };
+    let trees = json!({
+        "sapling": {"size": 10}, "orchard": {"size": 11}, "ironwood": {"size": 12}
+    });
+    for (pool, notes, expected) in [
+        (NotePool::Sapling, 0, 10),
+        (NotePool::Orchard, 0, 11),
+        (NotePool::Ironwood, 3, 12),
+    ] {
+        let (block, size) = read(trees.clone(), pool).await.unwrap();
+        assert_eq!(
+            (block.hash, block.notes.len(), size),
+            (hash, notes, expected)
+        );
+    }
 
-    let (url, _task) = serve(node(json!({}))).await;
-    let missing = NodeClient::new(url, None).unwrap().note_block(HEIGHT).await;
+    // The node leaves out an empty tree, and the Ironwood tree before its activation.
+    for pool in [NotePool::Sapling, NotePool::Orchard] {
+        assert_eq!(read(json!({}), pool).await.unwrap().1, 0);
+    }
+    let missing = read(json!({}), NotePool::Ironwood).await;
     assert!(matches!(missing, Err(NodeError::MissingTreeSize(_))));
 }
 
@@ -113,14 +175,17 @@ fn ironwood_joinsplit_pairs_follow_coinbase_and_are_bound_to_the_header() {
             for i in 0..count {
                 let input = nf + i * 32;
                 let output = cm + i * 724;
-                expected.push(NoteAction {
+                expected.push(Note::Ironwood(NoteAction {
                     nullifier: tx[input..input + 32].try_into().unwrap(),
                     cmx: tx[output..output + 32].try_into().unwrap(),
-                });
+                }));
             }
         }
-        assert_eq!(read_block(&raw, HEIGHT).unwrap().actions, expected);
+        assert_eq!(
+            read_block(&raw, HEIGHT, NotePool::Ironwood).unwrap().notes,
+            expected
+        );
         raw[36] ^= 1;
-        assert!(read_block(&raw, HEIGHT).is_err());
+        assert!(read_block(&raw, HEIGHT, NotePool::Ironwood).is_err());
     }
 }

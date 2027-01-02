@@ -121,6 +121,10 @@ const PRODUCTS: &[&str] = &[
     "receiver",
     #[cfg(feature = "recovery-witness")]
     "recovery_witness",
+    #[cfg(feature = "recovery-witness")]
+    "recovery_witness_sapling",
+    #[cfg(feature = "recovery-witness")]
+    "recovery_witness_orchard",
     #[cfg(feature = "ironwood")]
     "registry",
     #[cfg(feature = "ironwood")]

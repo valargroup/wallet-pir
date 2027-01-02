@@ -1,15 +1,47 @@
 //! Publish a complete local snapshot under one lock. Retain at most one view
 //! per table even when many consecutive heads refer to it.
+//!
+//! Apart from the views, the last prepared table stays in memory, but is not served. After a
+//! reorganization withdraws every view, the next one usually has the same rows, and can then
+//! be served at once.
 use axum::body::Bytes;
 use pir_publication::ViewIdentity;
-use recovery_witness_shared::{Rows, Subject, RETENTION};
+use recovery_witness_shared::{
+    protocol::{Error, Pool},
+    Rows, Subject, RETENTION,
+};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::time::Instant;
-use zakura_pir_query_server::recovery_witness::server::Server;
+use zakura_pir_query_server::recovery_witness::server::{Server, SetServer};
 
 pub(super) struct Table {
     pub rows: Rows,
-    pub server: Server,
+    pub server: Evaluator,
+}
+/// One table for Ironwood, a table set for Sapling and Orchard.
+pub(super) enum Evaluator {
+    Table(Server),
+    Set(SetServer),
+}
+impl Evaluator {
+    pub fn id(&self) -> [u8; 32] {
+        match self {
+            Self::Table(table) => table.id(),
+            Self::Set(set) => set.id(),
+        }
+    }
+    pub fn session_file(&self) -> Vec<u8> {
+        match self {
+            Self::Table(table) => table.session_file(),
+            Self::Set(set) => set.session_file(),
+        }
+    }
+    pub fn respond(&self, body: &[u8]) -> Result<Vec<u8>, Error> {
+        match self {
+            Self::Table(table) => table.respond(body),
+            Self::Set(set) => set.respond(body),
+        }
+    }
 }
 #[derive(Clone)]
 pub(super) struct View {
@@ -20,12 +52,28 @@ pub(super) struct View {
     pub table: Option<Arc<Table>>,
 }
 
-#[derive(Default)]
 pub(super) struct Served {
+    pub pool: Pool,
     views: Mutex<Vec<(View, Option<Instant>)>>,
+    prepared: Mutex<Option<Arc<Table>>>,
     pub stats: Mutex<recovery_witness_shared::metrics::Metrics>,
 }
 impl Served {
+    pub fn new(pool: Pool) -> Self {
+        Self {
+            pool,
+            views: Mutex::default(),
+            prepared: Mutex::default(),
+            stats: Mutex::default(),
+        }
+    }
+    /// The last table prepared here, whether or not it may still be served.
+    pub fn prepared(&self) -> Option<Arc<Table>> {
+        self.prepared.lock().unwrap().clone()
+    }
+    pub fn keep_prepared(&self, table: &Arc<Table>) {
+        *self.prepared.lock().unwrap() = Some(table.clone());
+    }
     fn state(&self) -> MutexGuard<'_, Vec<(View, Option<Instant>)>> {
         let mut state = self.views.lock().unwrap();
         state.retain(|(_, replaced)| replaced.is_none_or(|start| start.elapsed() < RETENTION));
@@ -37,7 +85,7 @@ impl Served {
             .iter()
             .find(|(_, t)| t.is_none())
             .map(|(v, _)| v.block);
-        self.stats.lock().unwrap().snapshot(block, None)
+        self.stats.lock().unwrap().snapshot(block, None, self.pool)
     }
     pub fn head(&self) -> Option<View> {
         self.state()
@@ -72,7 +120,7 @@ impl Served {
         }
         self.stats.lock().unwrap().advance(
             view.notes,
-            view.table.as_ref().map_or(0, |t| t.rows.data.bytes),
+            view.table.as_ref().map_or(0, |t| t.rows.bytes()),
         );
         state.push((view, None));
     }
@@ -92,7 +140,7 @@ impl Served {
 mod tests {
     use super::*;
     use pir_publication::ObjectReference;
-    use recovery_witness_shared::protocol::{self, Pool};
+    use recovery_witness_shared::{protocol, RowData};
     use std::time::Duration;
     use zakura_pir_publisher::recovery_witness::NoteTree;
 
@@ -105,13 +153,15 @@ mod tests {
         let active = Arc::new(Table {
             rows: Rows {
                 manifest: table.manifest.encode().unwrap(),
-                data: ObjectReference::for_bytes(&table.data),
+                data: RowData::Table(ObjectReference::for_bytes(&table.data)),
             },
-            server: Server::new(protocol::Table {
-                manifest: table.manifest.clone(),
-                data: table.data.clone(),
-            })
-            .unwrap(),
+            server: Evaluator::Table(
+                Server::new(protocol::Table {
+                    manifest: table.manifest.clone(),
+                    data: table.data.clone(),
+                })
+                .unwrap(),
+            ),
         });
         let view = |n, table| View {
             id: ViewIdentity([n; 32]),
@@ -120,7 +170,7 @@ mod tests {
             bytes: Bytes::new(),
             table,
         };
-        let served = Served::default();
+        let served = Served::new(Pool::Ironwood);
         served.publish(view(1, Some(active.clone())));
         served.publish(view(2, Some(active.clone())));
         assert_eq!(served.subjects().len(), 1);

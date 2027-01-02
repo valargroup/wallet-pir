@@ -4,13 +4,14 @@
     feature = "transparent-history",
     feature = "transparent-detail",
     feature = "receiver",
-    feature = "recovery-witness",
     feature = "ironwood"
 ))]
 use crate::config::active;
 use crate::{config::Config, readiness::Readiness, Result};
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
 use pir_pipeline::service::{Http, Shutdown, Tasks};
+#[cfg(feature = "recovery-witness")]
+use recovery_witness_shared::protocol::Pool;
 use serde_json::{json, Value};
 #[cfg(any(
     feature = "enhance",
@@ -163,7 +164,11 @@ fn public_mounts(products: &[&'static str]) -> Vec<crate::public::Mount> {
             #[cfg(feature = "receiver")]
             "receiver" => Some(crate::public::receiver()),
             #[cfg(feature = "recovery-witness")]
-            "recovery_witness" => Some(crate::public::recovery_witness()),
+            "recovery_witness" => Some(crate::public::recovery_witness(Pool::Ironwood)),
+            #[cfg(feature = "recovery-witness")]
+            "recovery_witness_sapling" => Some(crate::public::recovery_witness(Pool::Sapling)),
+            #[cfg(feature = "recovery-witness")]
+            "recovery_witness_orchard" => Some(crate::public::recovery_witness(Pool::Orchard)),
             #[cfg(feature = "ironwood")]
             "registry" => Some(crate::public::registry()),
             #[cfg(feature = "ironwood")]
@@ -211,8 +216,8 @@ async fn discover(config: &Config) -> Result<()> {
         role.source(true)?.discover().await?;
     }
     #[cfg(feature = "recovery-witness")]
-    if let Some(role) = active(&config.recovery_witness)? {
-        role.source(true)?.discover().await?;
+    for (pool, role) in config.recovery_witnesses()? {
+        role.source(pool, true)?.discover().await?;
     }
     #[cfg(feature = "ironwood")]
     if let Some(role) = active(&config.registry)? {
@@ -265,7 +270,11 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
     #[cfg(feature = "receiver")]
     let receiver_operator = crate::public::Slot::default();
     #[cfg(feature = "recovery-witness")]
-    let recovery_witness_operator = crate::public::Slot::default();
+    let recovery_witnesses: Vec<_> = config
+        .recovery_witnesses()?
+        .into_iter()
+        .map(|(pool, role)| (pool, role.clone(), crate::public::Slot::default()))
+        .collect();
     let routes = Router::new()
         .route(
             "/health",
@@ -308,21 +317,18 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
         routes
     };
     #[cfg(feature = "recovery-witness")]
-    let routes = if active(&config.recovery_witness)?.is_some() {
-        let health = recovery_witness_operator.clone();
-        let metrics = recovery_witness_operator.clone();
-        routes
-            .route(
-                "/recovery-witness/v1/health",
-                get(move |request: axum::extract::Request| health.clone().forward(request)),
+    let routes = recovery_witnesses
+        .iter()
+        .flat_map(|(pool, _, slot)| {
+            let wallet = recovery_witness_shared::names(*pool).wallet;
+            ["health", "metrics"].map(|name| (format!("{wallet}/{name}"), slot.clone()))
+        })
+        .fold(routes, |routes, (path, slot)| {
+            routes.route(
+                &path,
+                get(move |request: axum::extract::Request| slot.clone().forward(request)),
             )
-            .route(
-                "/recovery-witness/v1/metrics",
-                get(move |request: axum::extract::Request| metrics.clone().forward(request)),
-            )
-    } else {
-        routes
-    };
+        });
     // The host stops each listener and product itself, in drain order, once
     // `shutdown` is requested or a fatal failure ends the loop below.
     let management_stop = Shutdown::default();
@@ -475,20 +481,18 @@ pub async fn run(config: Config, shutdown: Shutdown) -> Result<()> {
         );
     }
     #[cfg(feature = "recovery-witness")]
-    if let Some(role) = active(&config.recovery_witness)? {
+    for (pool, role, operator) in recovery_witnesses {
+        let product = recovery_witness_shared::names(pool).product;
         let stop = Shutdown::default();
-        state
-            .phases
-            .lock()
-            .unwrap()
-            .insert("recovery_witness", "running");
+        state.phases.lock().unwrap().insert(product, "running");
         spawn(
-            "recovery_witness",
+            product,
             crate::recovery_witness::run(
-                role.clone(),
-                slots["recovery_witness"].clone(),
-                recovery_witness_operator,
-                state.readiness["recovery_witness"].clone(),
+                pool,
+                role,
+                slots[product].clone(),
+                operator,
+                state.readiness[product].clone(),
                 stop.clone(),
             ),
             stop,

@@ -36,6 +36,10 @@ pub struct Config {
     pub public_listen: Option<SocketAddr>,
     #[cfg(feature = "recovery-witness")]
     pub recovery_witness: Option<Product<crate::recovery_witness::Config>>,
+    #[cfg(feature = "recovery-witness")]
+    pub recovery_witness_sapling: Option<Product<crate::recovery_witness::Config>>,
+    #[cfg(feature = "recovery-witness")]
+    pub recovery_witness_orchard: Option<Product<crate::recovery_witness::Config>>,
     #[cfg(feature = "receiver")]
     pub receiver: Option<Product<crate::receiver::Config>>,
     #[cfg(feature = "ironwood")]
@@ -211,6 +215,28 @@ fn normalize(path: &Path) -> Result<PathBuf> {
 }
 
 impl Config {
+    /// The enabled recovery sections. Each pool's tree is a product of its own.
+    #[cfg(feature = "recovery-witness")]
+    pub fn recovery_witnesses(
+        &self,
+    ) -> Result<
+        Vec<(
+            recovery_witness_shared::protocol::Pool,
+            &crate::recovery_witness::Config,
+        )>,
+    > {
+        use recovery_witness_shared::protocol::Pool;
+        let mut roles = Vec::new();
+        for (pool, section) in [
+            (Pool::Ironwood, &self.recovery_witness),
+            (Pool::Sapling, &self.recovery_witness_sapling),
+            (Pool::Orchard, &self.recovery_witness_orchard),
+        ] {
+            roles.extend(active(section)?.map(|role| (pool, role)));
+        }
+        Ok(roles)
+    }
+
     /// Select the sole enabled compiled Transparent section for one-shot
     /// verification. Any other enabled product is refused, so a verification
     /// run cannot start serving work.
@@ -224,10 +250,12 @@ impl Config {
             );
         }
         #[cfg(feature = "recovery-witness")]
-        if self.recovery_witness.as_ref().is_some_and(|p| p.enabled) {
-            return Err(
-                "--verify-only accepts only a Transparent section; disable recovery_witness".into(),
-            );
+        if let Some((pool, _)) = self.recovery_witnesses()?.first() {
+            let product = recovery_witness_shared::names(*pool).product;
+            return Err(format!(
+                "--verify-only accepts only a Transparent section; disable {product}"
+            )
+            .into());
         }
         #[cfg(feature = "ironwood")]
         if self.registry.as_ref().is_some_and(|p| p.enabled) {
@@ -283,11 +311,12 @@ impl Config {
             layout.product("receiver");
         }
         #[cfg(feature = "recovery-witness")]
-        if let Some(role) = active(&self.recovery_witness)? {
-            role.validate()?;
-            layout.wallets("recovery_witness", self.public_listen, true)?;
-            layout.root("recovery_witness", &role.state_dir)?;
-            layout.product("recovery_witness");
+        for (pool, role) in self.recovery_witnesses()? {
+            let product = recovery_witness_shared::names(pool).product;
+            role.validate(pool)?;
+            layout.wallets(product, self.public_listen, true)?;
+            layout.root(product, &role.state_dir)?;
+            layout.product(product);
         }
         #[cfg(feature = "ironwood")]
         if let Some(role) = active(&self.registry)? {

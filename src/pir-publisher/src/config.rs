@@ -35,6 +35,10 @@ pub struct Config {
     pub transaction_details: Option<Product<transparent_publisher::service::DetailConfig>>,
     #[cfg(feature = "recovery-witness")]
     pub recovery_witness: Option<Product<recovery_witness_publisher::Config>>,
+    #[cfg(feature = "recovery-witness")]
+    pub recovery_witness_sapling: Option<Product<recovery_witness_publisher::Config>>,
+    #[cfg(feature = "recovery-witness")]
+    pub recovery_witness_orchard: Option<Product<recovery_witness_publisher::Config>>,
     #[cfg(feature = "receiver")]
     pub receiver: Option<Product<receiver_indexer::managed::Config>>,
     #[cfg(feature = "ironwood")]
@@ -175,7 +179,21 @@ impl Config {
         #[cfg(feature = "recovery-witness")]
         register!(
             recovery_witness,
-            recovery_witness_publisher::configure,
+            recovery_witness_publisher::ironwood,
+            chain,
+            crate::publisher::PublisherEngine
+        );
+        #[cfg(feature = "recovery-witness")]
+        register!(
+            recovery_witness_sapling,
+            recovery_witness_publisher::sapling,
+            chain,
+            crate::publisher::PublisherEngine
+        );
+        #[cfg(feature = "recovery-witness")]
+        register!(
+            recovery_witness_orchard,
+            recovery_witness_publisher::orchard,
             chain,
             crate::publisher::PublisherEngine
         );

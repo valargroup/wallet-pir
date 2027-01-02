@@ -708,75 +708,110 @@ mod node {
     }
 }
 
-/// Blocks with as many Ironwood Actions as a test asks for.
+/// Blocks with as many notes of one pool as a test asks for.
 #[cfg(feature = "recovery-witness")]
 pub mod recovery_witness {
     use super::*;
-    use crate::recovery_witness::NoteAction;
+    use crate::recovery_witness::Note;
     use std::sync::Arc;
-    use zakura_chain::orchard::Action;
+    use zakura_chain::{
+        orchard::{self, Action},
+        sapling::{OutputPrefixInTransactionV5, TransferData},
+    };
 
-    /// Where an encoded Action holds its nullifier and its note commitment.
+    /// Where an encoded Action holds its nullifier, its note commitment, its ephemeral key and
+    /// the first 52 bytes of its note ciphertext.
     const NULLIFIER: std::ops::Range<usize> = 32..64;
     const CMX: std::ops::Range<usize> = 96..128;
+    const ACTION_KEY: std::ops::Range<usize> = 128..160;
+    const ACTION_CIPHERTEXT: std::ops::Range<usize> = 160..212;
+    /// The same of an encoded Sapling output.
+    const CMU: std::ops::Range<usize> = 32..64;
+    const OUTPUT_KEY: std::ops::Range<usize> = 64..96;
+    const OUTPUT_CIPHERTEXT: std::ops::Range<usize> = 96..148;
 
     /// The serialized block at `height` after `parent`, and its hash, both in protocol
-    /// byte order. The coinbase transaction carries the first of `actions` and a second
-    /// transaction the rest. About 600 Actions fit in a block.
+    /// byte order. All `notes` are of one pool. The coinbase transaction carries the first
+    /// Ironwood Action; a second transaction carries every other note. About 600 Actions fit
+    /// in a block.
     ///
     /// The commitments and nullifiers have to be canonical field elements, which every
-    /// 32 bytes with a last byte below `0x40` are.
-    pub fn note_block(
-        height: u32,
-        parent: [u8; 32],
-        actions: &[NoteAction],
-    ) -> (Vec<u8>, [u8; 32]) {
-        let mut transactions = Vec::new();
-        match actions.split_first() {
-            None => transactions.push(coinbase(height, &[(100_000, &[0x51])])),
-            Some((first, rest)) => {
-                transactions.push(with_actions(ironwood_coinbase(height), &[*first]));
-                if !rest.is_empty() {
-                    transactions.push(with_actions(ironwood_fixture(), rest));
-                }
+    /// 32 bytes with a last byte below `0x40` are, and an Orchard ephemeral key has to be a
+    /// point, such as [`orchard_ephemeral_key`].
+    pub fn note_block(height: u32, parent: [u8; 32], notes: &[Note]) -> (Vec<u8>, [u8; 32]) {
+        let transactions = match notes {
+            [] => vec![coinbase(height, &[(100_000, &[0x51])])],
+            [first @ Note::Ironwood(_), rest @ ..] => {
+                let coinbase = with_notes(ironwood_coinbase(height), &[*first]);
+                let others = (!rest.is_empty()).then(|| with_notes(ironwood_fixture(), rest));
+                std::iter::once(coinbase).chain(others).collect()
             }
-        }
+            _ => {
+                let mut fixture = Mixed::new(Vec::new(), &[1_000], 0);
+                fixture.orchard = Some(0);
+                fixture.sapling = Some(0);
+                vec![
+                    coinbase(height, &[(100_000, &[0x51])]),
+                    with_notes(fixture.build(), notes),
+                ]
+            }
+        };
         let (raw, _) = block(&transactions, 0);
         let mut block = Block::zcash_deserialize(hex::decode(raw).unwrap().as_slice()).unwrap();
         Arc::make_mut(&mut block.header).previous_block_hash = zakura_chain::block::Hash(parent);
         (block.zcash_serialize_to_vec().unwrap(), block.hash().0)
     }
 
-    /// `tx` with its Ironwood Actions replaced by copies of its first one that have the
-    /// commitments and nullifiers of `actions`.
-    fn with_actions(tx: Tx, actions: &[NoteAction]) -> Tx {
+    /// The ephemeral key of the fixture's first Action.
+    pub fn orchard_ephemeral_key() -> [u8; 32] {
+        let tx = ironwood_fixture().0;
+        let action = tx.ironwood_actions().next().unwrap();
+        (&action.ephemeral_key).into()
+    }
+
+    /// `tx` with only the shielded bundle the pool of `notes` needs, holding copies of that
+    /// bundle's first Action or output with the contents of `notes`.
+    fn with_notes(tx: Tx, notes: &[Note]) -> Tx {
         let Transaction::V6 {
             network_upgrade,
             lock_time,
             expiry_height,
             inputs,
             outputs,
-            sapling_shielded_data,
-            orchard_shielded_data,
-            ironwood_shielded_data: Some(mut shielded),
+            mut sapling_shielded_data,
+            mut orchard_shielded_data,
+            mut ironwood_shielded_data,
         } = tx.0
         else {
-            panic!("the fixture is V6 with Ironwood Actions");
+            panic!("the fixture is V6");
         };
-        let mut template = shielded.actions.first().clone();
-        let mut encoded = template.action.zcash_serialize_to_vec().unwrap();
-        let copies: Vec<_> = actions
-            .iter()
-            .map(|action| {
-                encoded[NULLIFIER].copy_from_slice(&action.nullifier);
-                encoded[CMX].copy_from_slice(&action.cmx);
-                template.action = Action::zcash_deserialize(encoded.as_slice()).unwrap();
-                template.clone()
-            })
-            .collect();
-        // A proof is 2,720 bytes and 2,272 more for each Action.
-        shielded.proof.0.resize(2_720 + 2_272 * copies.len(), 0);
-        shielded.actions = copies.try_into().unwrap();
+        match notes[0] {
+            Note::Sapling { .. } => {
+                let bundle = sapling_shielded_data.as_mut().expect("a Sapling bundle");
+                let template = bundle.outputs().next().expect("a Sapling output").clone();
+                let outputs: Vec<_> = notes
+                    .iter()
+                    .map(|note| output_of(&template, note))
+                    .collect();
+                bundle.transfers = TransferData::JustOutputs {
+                    outputs: outputs.try_into().unwrap(),
+                };
+                (orchard_shielded_data, ironwood_shielded_data) = (None, None);
+            }
+            Note::Orchard { .. } => {
+                fill(
+                    orchard_shielded_data.as_mut().expect("an Orchard bundle"),
+                    notes,
+                );
+                (sapling_shielded_data, ironwood_shielded_data) = (None, None);
+            }
+            Note::Ironwood(_) => {
+                fill(
+                    ironwood_shielded_data.as_mut().expect("an Ironwood bundle"),
+                    notes,
+                );
+            }
+        }
         reparse(Transaction::V6 {
             network_upgrade,
             lock_time,
@@ -785,8 +820,62 @@ pub mod recovery_witness {
             outputs,
             sapling_shielded_data,
             orchard_shielded_data,
-            ironwood_shielded_data: Some(shielded),
+            ironwood_shielded_data,
         })
+    }
+
+    fn output_of(
+        template: &zakura_chain::sapling::Output,
+        note: &Note,
+    ) -> zakura_chain::sapling::Output {
+        let Note::Sapling {
+            cmu,
+            ephemeral_key,
+            ciphertext,
+        } = note
+        else {
+            panic!("notes of two pools");
+        };
+        let (prefix, proof) = template.clone().into_v5_parts();
+        let mut encoded = prefix.zcash_serialize_to_vec().unwrap();
+        encoded[CMU].copy_from_slice(cmu);
+        encoded[OUTPUT_KEY].copy_from_slice(ephemeral_key);
+        encoded[OUTPUT_CIPHERTEXT].copy_from_slice(ciphertext);
+        zakura_chain::sapling::Output::from_v5_parts(
+            OutputPrefixInTransactionV5::zcash_deserialize(encoded.as_slice()).unwrap(),
+            proof,
+        )
+    }
+
+    fn fill(bundle: &mut orchard::ShieldedData, notes: &[Note]) {
+        let mut template = bundle.actions.first().clone();
+        let mut encoded = template.action.zcash_serialize_to_vec().unwrap();
+        let copies: Vec<_> = notes
+            .iter()
+            .map(|note| {
+                let (cmx, nullifier) = match note {
+                    Note::Ironwood(action) => (&action.cmx, &action.nullifier),
+                    Note::Orchard {
+                        cmx,
+                        rho,
+                        ephemeral_key,
+                        ciphertext,
+                    } => {
+                        encoded[ACTION_KEY].copy_from_slice(ephemeral_key);
+                        encoded[ACTION_CIPHERTEXT].copy_from_slice(ciphertext);
+                        (cmx, rho)
+                    }
+                    Note::Sapling { .. } => panic!("notes of two pools"),
+                };
+                encoded[NULLIFIER].copy_from_slice(nullifier);
+                encoded[CMX].copy_from_slice(cmx);
+                template.action = Action::zcash_deserialize(encoded.as_slice()).unwrap();
+                template.clone()
+            })
+            .collect();
+        // A proof is 2,720 bytes and 2,272 more for each Action.
+        bundle.proof.0.resize(2_720 + 2_272 * copies.len(), 0);
+        bundle.actions = copies.try_into().unwrap();
     }
 }
 
