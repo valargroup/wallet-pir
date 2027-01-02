@@ -694,7 +694,7 @@ Each step is undone by removing its route or stopping its process.
    lowest priority. Watch `/operator/recovery-witness-{sapling,orchard}/v1/metrics` on
    `127.0.0.1:18382` and `127.0.0.1:18383`.
 3. Compare each pool's note count and root with a node that did not feed the publisher.
-4. Add the coordinator's route on port 18444, then start the query process.
+4. Add the coordinator's route on port 18445, then start the query process.
 5. Run `pir-probe --server http://127.0.0.1:8098 --products recovery_witness_sapling,recovery_witness_orchard`
    on Query 02.
 6. Route `/recovery-witness/v1/sapling/*` and `/recovery-witness/v1/orchard/*` to

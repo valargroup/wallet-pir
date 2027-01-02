@@ -1,6 +1,6 @@
 # On the coordinator. Query 02 reads the older pools' tables from this port, since the
 # usual origin's discovery document describes the unified publisher.
-enhance-pir.valargroup.dev:18444 {
+enhance-pir.valargroup.dev:18445 {
 	handle /.well-known/pir-service-discovery {
 		reverse_proxy 127.0.0.1:18085
 	}
